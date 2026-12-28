@@ -198,6 +198,18 @@ def _node_miner_ipc_call(endpoint: str, node_ipc_token: str, req_payload: dict) 
         s.close()
 
 
+def testnet_ready(code, status):
+    return (
+        code == 200
+        and status.get("network") == "UPOW-TESTNET-1"
+        and status.get("chain_id") == "7a49eb71fab842291c5837d8f100022afeaf95c2b26644cfa00dd6d36f6f8076"
+        and status.get("genesis_id") == "d48d1a5e73d671009dd206c7237cc355582e2ef2b159530dce37073689d82e01a8808540b3a8f9af0400cb01872ca2d6"
+        and status.get("ready") is True
+        and status.get("peer_count", 0) > 0
+        and status.get("active_tip", {}).get("height", 0) > 0
+    )
+
+
 def make_handler(node_api_url: str, node_bearer: str, gateway_read_token: str,
                  gateway_submit_token: str, node_id: str, role: str,
                  node_ipc: str = "", node_ipc_token: str = "",
@@ -301,6 +313,15 @@ def make_handler(node_api_url: str, node_bearer: str, gateway_read_token: str,
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+
+            if self.path == "/readyz":
+                try:
+                    code, status = self._fetch_node("/v1/status")
+                    ok = testnet_ready(code, status)
+                except Exception:
+                    ok = False
+                self._send_json(200 if ok else 503, {"ready": ok})
                 return
 
             if self.path == "/healthz":

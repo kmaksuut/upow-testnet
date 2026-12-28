@@ -2,7 +2,7 @@
 
 Universal Proof of Work is an experimental CPU-mined blockchain. Run your own validator on a PC, check its chain locally and mine solo. A phone can keep its keys on device and request work from a trusted private gateway without storing block history.
 
-**Network status** — The default build is a private devnet. The separate public testnet candidate is CLI-only. No public bootstrap service or mainnet is announced here. Test balances have no monetary value.
+**Network status** — The default build is a private devnet. For isolated public testnet builds, see [client staging and gateway operations](TESTNET-CLIENTS.md). No public bootstrap service or mainnet is announced here. Test balances have no monetary value.
 
 | Client | Network | What it does |
 | --- | --- | --- |

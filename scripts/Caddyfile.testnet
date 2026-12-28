@@ -1,0 +1,27 @@
+{$UPOW_HOST} {
+    header X-Content-Type-Options nosniff
+    header Referrer-Policy no-referrer
+    request_body {
+        max_size 4MB
+    }
+    handle /mine/* {
+        basic_auth {
+            {$UPOW_WEB_USER} {$UPOW_WEB_HASH}
+        }
+        reverse_proxy 127.0.0.1:48809 {
+            header_up -Authorization
+            header_up X-Upow-User {http.auth.user.id}
+        }
+    }
+    @gateway path /api/wallet/* /api/tx/* /api/work/* /api/pilot-status
+    handle @gateway {
+        reverse_proxy 127.0.0.1:48808 {
+            header_up -Tailscale-User-Login
+        }
+    }
+    @read method GET HEAD
+    handle @read {
+        reverse_proxy 127.0.0.1:48800
+    }
+    respond 405
+}

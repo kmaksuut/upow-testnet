@@ -12,6 +12,7 @@
 mod bench;
 mod net_cli;
 mod remote;
+mod discovery;
 mod tps_bench;
 
 use std::path::{Path, PathBuf};

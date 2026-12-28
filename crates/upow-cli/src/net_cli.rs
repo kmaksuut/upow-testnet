@@ -263,6 +263,7 @@ pub fn run_node_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
                 .map_err(|e| e.to_string())?;
             rt.block_on(async move {
                 let node = RunningNode::start(cfg).await.map_err(|e| e.to_string())?;
+                crate::discovery::start(node.handle.clone());
                 println!("network={}",upow_primitives::NETWORK_NAME);
                 println!(
                     "NODE_READY p2p={} peer_id={} archive={} owner_index={} profile={}",

@@ -1383,6 +1383,10 @@ impl NodeHandle {
     }
 
     /// Returns after the Noise handshake and Hello admission, before sync completes.
+    pub fn connected_to(&self, addr: SocketAddr) -> bool {
+        self.net.connected_peer_addrs().contains(&addr)
+    }
+
     pub async fn dial_peer(&self, addr: SocketAddr) -> Result<(), NodeError> {
         let stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
             .await

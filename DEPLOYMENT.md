@@ -88,7 +88,7 @@ The default example does not configure a write token. Use `--bearer-token-file` 
 
 From the server use `curl --fail http://127.0.0.1:14201/v1/status`. Compare tip ID and work between independent nodes. A working health endpoint alone does not demonstrate synchronization.
 
-Private explorer routes are `/api/dashboard`, `/api/blocks`, `/api/search`, `/api/addresses` and `/api/mempool`. Live updates use `/api/live` (WebSocket) or `/api/events` (SSE). The current explorer and mobile wallet target devnet. A public frontend requires explicit testnet identity and address support, a separate read-only adapter, origin checks, rate limits, request timeouts and connection budgets. Never reverse-proxy the whole node API.
+Private explorer routes are `/api/dashboard`, `/api/blocks`, `/api/search`, `/api/addresses` and `/api/mempool`. Live updates use `/api/live` (WebSocket) or `/api/events` (SSE). Default clients target devnet. Use [separate testnet builds](TESTNET-CLIENTS.md) for rehearsals. A public frontend requires explicit testnet identity and address support, a separate read-only adapter, origin checks, rate limits, request timeouts and connection budgets. Never reverse-proxy the whole node API.
 
 ## Launch gates
 
