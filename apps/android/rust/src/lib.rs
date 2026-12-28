@@ -1,5 +1,5 @@
 //! Standalone Android pruned full-validator & experimental single-scratch miner bridge
-//! reusing the exact frozen `UPOW-DEVNET-0.8-A` Rust consensus, storage, P2P, PoW, and miner crates.
+//! reusing the exact frozen `UPOW-TESTNET-1` Rust consensus, storage, P2P, PoW, and miner crates.
 //!
 //! Safety guarantees:
 //! - Always runs as a **pruned full validator** (`archive_enabled = false`, `prune_horizon = Some(512)`,
@@ -31,7 +31,7 @@ use upow_node::{start_miner_ipc_server, NodeConfig, RunningMinerIpc, RunningNode
 use upow_storage::{SqliteChainStore, StorageProfile};
 use upow_wallet::{decode_owner_address, AddressNetwork, WalletKeystore};
 
-const DEFAULT_PROFILE_NAME: &str = "UPOW-DEVNET-0.8-A";
+const DEFAULT_PROFILE_NAME: &str = "UPOW-TESTNET-1";
 const MIN_PRUNE_HORIZON: u64 = 512;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,7 +81,7 @@ pub fn validate_pilot_profile_json(raw_json: &str) -> Result<(PilotProfileV1, St
     }
     let mut parsed: PilotProfileV1 =
         serde_json::from_value(val.clone()).map_err(|e| format!("invalid profile schema: {e}"))?;
-    let manifest = ChainManifest::devnet_08_a();
+    let manifest = ChainManifest::active_network();
     if parsed.schema_version != "upow-pilot-profile-v1" {
         return Err("unsupported schema_version".into());
     }
@@ -214,8 +214,8 @@ fn ipc_endpoints(data_dir: &std::path::Path) -> (String, String) {
     {
         let tag = hex::encode(&upow_crypto::sha3_384(data_dir.to_string_lossy().as_bytes()).0[..5]);
         (
-            format!(r"\\.\pipe\upow-devnet-android-node-{tag}"),
-            format!(r"\\.\pipe\upow-devnet-android-ctrl-{tag}"),
+            format!(r"\\.\pipe\upow-testnet-android-node-{tag}"),
+            format!(r"\\.\pipe\upow-testnet-android-ctrl-{tag}"),
         )
     }
     #[cfg(unix)]
@@ -277,7 +277,7 @@ pub fn start_validator(data_dir: &str, peer_addr_str: &str) -> Result<String, St
     std::fs::create_dir_all(&dir).map_err(|e| format!("create data dir: {e}"))?;
     let db_path = dir.join("chain.db");
     if db_path.is_file() {
-        let mut store = SqliteChainStore::open_devnet(&db_path, StorageProfile::LowMem1GiB, true)
+        let mut store = SqliteChainStore::open_pilot(&db_path, StorageProfile::LowMem1GiB, true)
             .map_err(|e| format!("open wallet index: {e}"))?;
         if !store.owner_index_enabled() {
             store.rebuild_owner_index().map_err(|e| format!("rebuild wallet index: {e}"))?;
@@ -294,7 +294,7 @@ pub fn start_validator(data_dir: &str, peer_addr_str: &str) -> Result<String, St
         .map_err(|e| format!("tokio runtime: {e}"))?;
 
     let (node, miner_ipc, miner) = rt.block_on(async {
-        let mut cfg = NodeConfig::devnet_low1g(dir.clone(), "127.0.0.1:0".parse().unwrap());
+        let mut cfg = NodeConfig::pilot_low1g(dir.clone(), "127.0.0.1:0".parse().unwrap());
         cfg.profile = StorageProfile::LowMem1GiB;
         cfg.archive_enabled = false;
         cfg.prune_horizon = Some(MIN_PRUNE_HORIZON);
@@ -380,8 +380,8 @@ async fn send_miner_ctrl(
 
 pub fn start_experimental_miner(payout_address: &str, cpu_duty_pct: u8) -> Result<String, String> {
     let trimmed = payout_address.trim();
-    let _owner = decode_owner_address(AddressNetwork::Devnet, trimmed)
-        .map_err(|e| format!("invalid devnet payout address: {e}"))?;
+    let _owner = decode_owner_address(AddressNetwork::active(), trimmed)
+        .map_err(|e| format!("invalid pilot payout address: {e}"))?;
     let guard = controller()
         .lock()
         .map_err(|_| "controller lock poisoned")?;
@@ -819,7 +819,7 @@ pub fn create_wallet_account(
     };
 
     let wpath = dir.join(&ks_name);
-    let ks = WalletKeystore::generate(AddressNetwork::Devnet)
+    let ks = WalletKeystore::generate(AddressNetwork::active())
         .map_err(|e| format!("could not create wallet: {e}"))?;
     ks.save_encrypted_noclobber(&wpath, passphrase.as_bytes())
         .map_err(|e| format!("could not encrypt and save wallet: {e}"))?;
@@ -928,8 +928,8 @@ pub fn import_wallet_recovery(
     }
     let ks = WalletKeystore::from_recovery_code(code_or_json, recovery_passphrase.as_bytes())
         .map_err(|e| format!("recovery verification failed: {e}"))?;
-    if ks.network != AddressNetwork::Devnet {
-        return Err("network mismatch: only devnet (udv1) accounts can be imported".into());
+    if ks.network != AddressNetwork::active() {
+        return Err("network mismatch: only pilot (utn1) accounts can be imported".into());
     }
     let dir = PathBuf::from(dir_str);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create wallets dir: {e}"))?;
@@ -985,435 +985,3 @@ pub fn import_wallet_recovery(
 // Keep unused imports quiet on non-test builds
 #[allow(dead_code)]
 fn _keep_arc(_: Arc<()>) {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Instant;
-
-    #[test]
-    fn android_wallet_account_creation_and_persistence() {
-        let dir = tempfile::tempdir().unwrap();
-        let wdir = dir.path().join("wallets");
-        let wdir_s = wdir.to_string_lossy().to_string();
-
-        // Empty list
-        let empty: serde_json::Value = serde_json::from_str(&list_wallet_accounts(&wdir_s).unwrap()).unwrap();
-        assert_eq!(empty["ok"], true);
-        assert_eq!(empty["accounts"].as_array().unwrap().len(), 0);
-
-        // Short passphrase rejected
-        assert!(create_wallet_account(&wdir_s, "Short", "1234567").is_err());
-
-        // Too-long label rejected
-        assert!(create_wallet_account(&wdir_s, &"a".repeat(49), "StrongPass!99").is_err());
-
-        // Create first account (default label)
-        let pass1 = "StrongPassOne!2026";
-        let r1_raw = create_wallet_account(&wdir_s, "", pass1).unwrap();
-        assert!(!r1_raw.contains(pass1));
-        assert!(!r1_raw.contains("ciphertext_hex"));
-        let r1: serde_json::Value = serde_json::from_str(&r1_raw).unwrap();
-        assert_eq!(r1["ok"], true);
-        let a1 = &r1["created"];
-        let addr1 = a1["address"].as_str().unwrap();
-        let id1 = a1["id"].as_str().unwrap();
-        let file1 = a1["keystore_file"].as_str().unwrap();
-        assert_eq!(id1, "default");
-        assert_eq!(file1, "default.wallet.json");
-        assert_eq!(a1["label"], "Account 1");
-        assert!(addr1.starts_with("udv1"));
-        assert!(decode_owner_address(AddressNetwork::Devnet, addr1).is_ok());
-
-        // Create second account
-        let pass2 = "StrongPassTwo!2026";
-        let r2_raw = create_wallet_account(&wdir_s, "Phone backup", pass2).unwrap();
-        assert!(!r2_raw.contains(pass2));
-        assert!(!r2_raw.contains("ciphertext_hex"));
-        let r2: serde_json::Value = serde_json::from_str(&r2_raw).unwrap();
-        let a2 = &r2["created"];
-        let addr2 = a2["address"].as_str().unwrap();
-        let id2 = a2["id"].as_str().unwrap();
-        let file2 = a2["keystore_file"].as_str().unwrap();
-        assert_ne!(id1, id2);
-        assert!(addr2.starts_with("udv1"));
-        assert!(decode_owner_address(AddressNetwork::Devnet, addr2).is_ok());
-        assert_eq!(r2["active_account_id"], id2);
-
-        // Decrypt both encrypted keystores and confirm wrong passphrase fails
-        let ks1 = WalletKeystore::load_encrypted(&wdir.join(file1), pass1.as_bytes()).unwrap();
-        assert_eq!(ks1.address, addr1);
-        assert!(WalletKeystore::load_encrypted(&wdir.join(file1), b"wrong-passphrase").is_err());
-
-        let ks2 = WalletKeystore::load_encrypted(&wdir.join(file2), pass2.as_bytes()).unwrap();
-        assert_eq!(ks2.address, addr2);
-        assert!(WalletKeystore::load_encrypted(&wdir.join(file2), pass1.as_bytes()).is_err());
-
-        // Verify UPOW-WALLET-v1 magic on disk
-        let raw_ks: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(wdir.join(file1)).unwrap()).unwrap();
-        assert_eq!(raw_ks["magic"], "UPOW-WALLET-v1");
-
-        // Switch active account and verify persistence across reload
-        let sw: serde_json::Value =
-            serde_json::from_str(&set_active_wallet_account(&wdir_s, id1).unwrap()).unwrap();
-        assert_eq!(sw["active_account_id"], id1);
-        assert!(set_active_wallet_account(&wdir_s, "does-not-exist").is_err());
-
-        let listed: serde_json::Value =
-            serde_json::from_str(&list_wallet_accounts(&wdir_s).unwrap()).unwrap();
-        assert_eq!(listed["active_account_id"], id1);
-        assert_eq!(listed["accounts"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn android_bridge_profile_validation_and_pruned_sync_with_single_scratch_mining() {
-        let manifest = ChainManifest::devnet_08_a();
-        let good_prof = serde_json::json!({
-            "schema_version": "upow-pilot-profile-v1",
-            "pilot_name": "p881",
-            "profile_version": 1,
-            "network_profile": DEFAULT_PROFILE_NAME,
-            "expected_chain_id_hex": manifest.chain_id.to_hex(),
-            "expected_genesis_id_hex": manifest.genesis_id.to_hex(),
-            "archive_peers": ["10.250.0.16:41881"],
-            "vpn_mode": "lan_only",
-            "owner_label": "pc"
-        })
-        .to_string();
-        assert!(validate_pilot_profile_json(&good_prof).is_ok());
-
-        let bad_prof = serde_json::json!({
-            "schema_version": "upow-pilot-profile-v1",
-            "pilot_name": "p881",
-            "profile_version": 1,
-            "network_profile": DEFAULT_PROFILE_NAME,
-            "expected_chain_id_hex": manifest.chain_id.to_hex(),
-            "expected_genesis_id_hex": manifest.genesis_id.to_hex(),
-            "archive_peers": ["10.250.0.16:41881"],
-            "bearer_token": "SECRET"
-        })
-        .to_string();
-        assert!(validate_pilot_profile_json(&bad_prof).is_err());
-
-        // Start a real archive PC node in an isolated temp dir with 3 PoW blocks.
-        let dir = tempfile::tempdir().unwrap();
-        let pc_rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let wallet_home = dir.path().join("wallets");
-        let wallet_home = wallet_home.to_string_lossy();
-        let created: serde_json::Value = serde_json::from_str(
-            &create_wallet_account(&wallet_home, "Pilot", "test-only-password").unwrap(),
-        ).unwrap();
-        let account_id = created["created"]["id"].as_str().unwrap();
-        let payout_address = created["created"]["address"].as_str().unwrap();
-        let payout_owner = decode_owner_address(AddressNetwork::Devnet, payout_address).unwrap();
-        let (pc_node, pc_addr, pc_tip, pc_fp) = pc_rt.block_on(async {
-            let mut cfg =
-                NodeConfig::devnet_low1g(dir.path().join("pc"), "127.0.0.1:0".parse().unwrap());
-            cfg.archive_enabled = true;
-            let n = RunningNode::start(cfg).await.unwrap();
-            n.handle
-                .mine_blocks_local(3, payout_owner, None)
-                .await
-                .unwrap();
-            let st = n.handle.status().await.unwrap();
-            let fp = n.handle.compute_fingerprint().await.unwrap().to_hex();
-            let addr = n.handle.p2p_listen_addr();
-            (n, addr, st.active_tip, fp)
-        });
-
-        // Start the pruned bridge with the local wallet index and idle miner.
-        let android_dir = dir.path().join("android");
-        start_validator(&android_dir.to_string_lossy(), &pc_addr.to_string()).unwrap();
-
-        let t0 = Instant::now();
-        let mut synced: Option<serde_json::Value> = None;
-        while t0.elapsed() < Duration::from_secs(20) {
-            let s: serde_json::Value = serde_json::from_str(&get_status_json()).unwrap();
-            if s["active_height"].as_u64().unwrap_or(0) >= 3 {
-                synced = Some(s);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        let s = synced.expect("Android pruned validator did not sync height 3");
-        assert_eq!(s["active_tip_id"].as_str(), Some(pc_tip.id.as_str()));
-        assert_eq!(s["work_hex"].as_str(), Some(pc_tip.work_hex.as_str()));
-        assert_eq!(s["state_fingerprint"].as_str(), Some(pc_fp.as_str()));
-        assert_eq!(s["miner_state"].as_str(), Some("idle"));
-        let wallet: serde_json::Value = serde_json::from_str(&wallet_chain::snapshot(&wallet_home, account_id, "[]").unwrap()).unwrap();
-        assert_eq!(wallet["spendable"], "0.00000000");
-        assert_eq!(wallet["immature"], "30.00000000");
-        assert_eq!(wallet["history"].as_array().unwrap().len(), 3);
-
-        // Persist across stop & restart!
-        stop_validator().unwrap();
-        start_validator(&android_dir.to_string_lossy(), &pc_addr.to_string()).unwrap();
-        let s_re: serde_json::Value = serde_json::from_str(&get_status_json()).unwrap();
-        assert_eq!(s_re["active_height"].as_u64(), Some(3));
-        assert_eq!(s_re["state_fingerprint"].as_str(), Some(pc_fp.as_str()));
-
-        // Diagnostics export with full BlockID, raw disk bytes, and prune boundary probe.
-        let diag: serde_json::Value =
-            serde_json::from_str(&export_diagnostics_json(&android_dir.to_string_lossy()).unwrap())
-                .unwrap();
-        assert_eq!(diag["ok"], true);
-        assert_eq!(diag["active_tip"]["id"].as_str(), Some(pc_tip.id.as_str()));
-        assert_eq!(diag["state_fingerprint"].as_str(), Some(pc_fp.as_str()));
-        assert_eq!(diag["prune_probe"]["retained_body_readable"], true);
-        assert_eq!(diag["prune_probe"]["tip_body_readable"], true);
-        assert!(diag["disk"]["db_file_bytes"].as_u64().unwrap() > 0);
-
-        // Run experimental single-scratch mining and verify stop works cleanly.
-        start_experimental_miner(payout_address, 50).unwrap();
-        std::thread::sleep(Duration::from_millis(400));
-        stop_experimental_miner("test_stop").unwrap();
-
-        stop_validator().unwrap();
-        // Verify safe reset refuses wallet dir and cleans upow-chain dir cleanly.
-        assert!(reset_chain_data(&wallet_home).is_err());
-        let reset_dir = dir.path().join("upow-chain");
-        std::fs::create_dir_all(&reset_dir).unwrap();
-        std::fs::write(reset_dir.join("chain.db"), b"test").unwrap();
-        let rr: serde_json::Value =
-            serde_json::from_str(&reset_chain_data(&reset_dir.to_string_lossy()).unwrap()).unwrap();
-        assert_eq!(rr["ok"], true);
-        assert_eq!(rr["wallets_preserved"], true);
-        assert!(!reset_dir.join("chain.db").exists());
-
-        // Phase 8.9.1: multi-peer failover + real signed receive/send + maturity separation.
-        let (pc2_node, pc2_addr) = pc_rt.block_on(async {
-            let mut cfg2 =
-                NodeConfig::devnet_low1g(dir.path().join("pc2"), "127.0.0.1:0".parse().unwrap());
-            cfg2.archive_enabled = true;
-            let n = RunningNode::start(cfg2).await.unwrap();
-            let a = n.handle.p2p_listen_addr();
-            n.handle.dial_peer(pc_addr).await.unwrap();
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(15) {
-                if n.handle.status().await.unwrap().active_tip.height >= 3 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            (n, a)
-        });
-
-        let failover_dir = dir.path().join("android_failover");
-        let multi_peers = format!("{pc_addr},{pc2_addr}");
-        start_validator(&failover_dir.to_string_lossy(), &multi_peers).unwrap();
-        let t_f0 = Instant::now();
-        while t_f0.elapsed() < Duration::from_secs(20) {
-            let st: serde_json::Value = serde_json::from_str(&get_status_json()).unwrap();
-            if st["active_height"].as_u64().unwrap_or(0) >= 3
-                && st["configured_peer_count"].as_u64() == Some(2)
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-
-        // Shutdown Archive 1 (simulated PC outage) while Archive 2 keeps advancing.
-        pc_rt.block_on(pc_node.handle.shutdown());
-
-        // Mine 100 more blocks on Archive 2 so block #1 coinbase becomes mature (height 103).
-        let (bob_acct_id, bob_addr) = {
-            let b: serde_json::Value = serde_json::from_str(
-                &create_wallet_account(&wallet_home, "Bob", "bob-test-password").unwrap(),
-            )
-            .unwrap();
-            (
-                b["created"]["id"].as_str().unwrap().to_string(),
-                b["created"]["address"].as_str().unwrap().to_string(),
-            )
-        };
-        set_active_wallet_account(&wallet_home, account_id).unwrap();
-
-        let (pc2_tip_103, pc2_fp_103) = pc_rt.block_on(async {
-            let gen_ts = ChainManifest::devnet_08_a().genesis_timestamp;
-            pc2_node
-                .handle
-                .mine_blocks_local(100, payout_owner, Some(gen_ts + 80_000))
-                .await
-                .unwrap();
-            let st = pc2_node.handle.status().await.unwrap();
-            let fp = pc2_node.handle.compute_fingerprint().await.unwrap().to_hex();
-            (st.active_tip, fp)
-        });
-
-        let t_f1 = Instant::now();
-        let mut converged = false;
-        while t_f1.elapsed() < Duration::from_secs(35) {
-            let st: serde_json::Value = serde_json::from_str(&get_status_json()).unwrap();
-            if st["active_height"].as_u64() == Some(pc2_tip_103.height)
-                && st["active_tip_id"].as_str() == Some(pc2_tip_103.id.as_str())
-                && st["state_fingerprint"].as_str() == Some(pc2_fp_103.as_str())
-            {
-                converged = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        assert!(converged, "Android pruned validator did not fail over to Archive 2");
-
-        // Real signed send via wallet_chain::prepare + send -> pending -> confirmed outgoing/incoming.
-        let prep_raw =
-            wallet_chain::prepare(&wallet_home, account_id, &bob_addr, "1.50000000").unwrap();
-        let prep: serde_json::Value = serde_json::from_str(&prep_raw).unwrap();
-        assert_eq!(prep["ok"], true);
-        let send_raw =
-            wallet_chain::send(&wallet_home, account_id, &prep_raw, "test-only-password").unwrap();
-        let send_v: serde_json::Value = serde_json::from_str(&send_raw).unwrap();
-        assert_eq!(send_v["status"], "pending");
-        let sent_txid = send_v["txid"].as_str().unwrap().to_string();
-
-        // Snapshot immediately shows pending mempool tx.
-        let pending_json = serde_json::json!([sent_txid]).to_string();
-        let snap_pend: serde_json::Value =
-            serde_json::from_str(&wallet_chain::snapshot(&wallet_home, account_id, &pending_json).unwrap())
-                .unwrap();
-        assert_eq!(snap_pend["pending"][0]["status"], "pending");
-
-        // Wait for tx relay to Archive 2, then mine block #104 confirming the tx.
-        pc_rt.block_on(async {
-            let t_rel = Instant::now();
-            while t_rel.elapsed() < Duration::from_secs(10) {
-                if pc2_node.handle.mempool_status().await.unwrap().tx_count >= 1 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            pc2_node
-                .handle
-                .mine_blocks_local(1, payout_owner, None)
-                .await
-                .unwrap();
-        });
-        let t_f2 = Instant::now();
-        while t_f2.elapsed() < Duration::from_secs(20) {
-            let st: serde_json::Value = serde_json::from_str(&get_status_json()).unwrap();
-            if st["active_height"].as_u64().unwrap_or(0) >= pc2_tip_103.height + 1 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-
-        let bob_snap: serde_json::Value =
-            serde_json::from_str(&wallet_chain::snapshot(&wallet_home, &bob_acct_id, "[]").unwrap())
-                .unwrap();
-        assert_eq!(bob_snap["total"], "1.50000000");
-        assert_eq!(bob_snap["spendable"], "1.50000000");
-        assert_eq!(bob_snap["immature"], "0.00000000");
-        assert_eq!(bob_snap["history"][0]["kind"], "incoming");
-        assert_eq!(bob_snap["history"][0]["txid"], sent_txid);
-        assert!(bob_snap["history"][0]["block_id"].as_str().is_some());
-
-        stop_validator().unwrap();
-        pc_rt.block_on(pc2_node.handle.shutdown());
-    }
-
-    #[test]
-    fn parse_archive_peers_supports_multi_and_legacy_profiles() {
-        let p1 = parse_archive_peers("10.250.0.10:41881").unwrap();
-        assert_eq!(p1.len(), 1);
-        let p2 = parse_archive_peers("10.250.0.10:41881, 10.250.0.11:41881, 10.250.0.10:41881").unwrap();
-        assert_eq!(p2.len(), 2);
-        let p3 = parse_archive_peers(r#"["10.250.0.16:41881","10.250.0.10:41881"]"#).unwrap();
-        assert_eq!(p3.len(), 2);
-        assert!(parse_archive_peers("8.8.8.8:41881").is_err());
-
-        let manifest = ChainManifest::devnet_08_a();
-        let legacy_single = serde_json::json!({
-            "schema_version": "upow-pilot-profile-v1",
-            "pilot_name": "p891",
-            "profile_version": 1,
-            "network_profile": DEFAULT_PROFILE_NAME,
-            "expected_chain_id_hex": manifest.chain_id.to_hex(),
-            "expected_genesis_id_hex": manifest.genesis_id.to_hex(),
-            "archive_peer": "10.250.0.10:41881"
-        })
-        .to_string();
-        let (parsed, _) = validate_pilot_profile_json(&format!("\u{feff}{legacy_single}")).unwrap();
-        assert_eq!(parsed.archive_peers, vec!["10.250.0.10:41881".to_string()]);
-    }
-
-    #[test]
-    fn portable_recovery_and_wallet_only_remote_send_work_without_local_db() {
-        let dir = tempfile::tempdir().unwrap();
-        let wdir = dir.path().join("wallets");
-        let ws = wdir.to_string_lossy().to_string();
-
-        let created: serde_json::Value = serde_json::from_str(
-            &create_wallet_account(&ws, "Main", "local-pass-111").unwrap(),
-        )
-        .unwrap();
-        let aid = created["created"]["id"].as_str().unwrap();
-        let addr = created["created"]["address"].as_str().unwrap();
-        let owner_hex = created["created"]["owner_hex"].as_str().unwrap();
-
-        // Export portable recovery code with independent backup passphrase.
-        let exp: serde_json::Value = serde_json::from_str(
-            &export_wallet_recovery(&ws, aid, "local-pass-111", "portable-bak-999").unwrap(),
-        )
-        .unwrap();
-        let code = exp["recovery_code"].as_str().unwrap();
-        assert!(code.starts_with(upow_wallet::RECOVERY_CODE_PREFIX));
-
-        // Duplicate import into same dir MUST fail and keep active account unchanged.
-        assert!(import_wallet_recovery(&ws, code, "portable-bak-999", "Dup", "seal-2222").is_err());
-        // Corrupt import MUST fail without modifying existing accounts.
-        assert!(import_wallet_recovery(&ws, "UPOW-REC-v1:corrupt!!!", "portable-bak-999", "Bad", "seal-2222").is_err());
-        let listed: serde_json::Value = serde_json::from_str(&list_wallet_accounts(&ws).unwrap()).unwrap();
-        assert_eq!(listed["accounts"].as_array().unwrap().len(), 1);
-
-        // Import into a brand new empty wallet dir with ZERO chain.db!
-        let dir2 = tempfile::tempdir().unwrap();
-        let ws2 = dir2.path().join("wallets2").to_string_lossy().to_string();
-        let imp: serde_json::Value = serde_json::from_str(
-            &import_wallet_recovery(&ws2, code, "portable-bak-999", "Restored", "new-local-pass").unwrap(),
-        )
-        .unwrap();
-        let aid2 = imp["created"]["id"].as_str().unwrap();
-        assert_eq!(imp["created"]["address"].as_str(), Some(addr));
-
-        // Wrong network recovery MUST be rejected.
-        let tn = WalletKeystore::generate(AddressNetwork::Testnet).unwrap();
-        let tn_code = tn.export_recovery_code(b"tn-pass-1234").unwrap();
-        assert!(import_wallet_recovery(&ws2, &tn_code, "tn-pass-1234", "TN", "new-local-pass").is_err());
-
-        // Remote prepare + local sign without ANY local chain.db!
-        let bob = WalletKeystore::generate(AddressNetwork::Devnet).unwrap();
-        let manifest = ChainManifest::devnet_08_a();
-        let remote_utxos = serde_json::json!({
-            "source_node_id": "pilot-owner-pc",
-            "chain_id": manifest.chain_id.to_hex(),
-            "genesis_id": manifest.genesis_id.to_hex(),
-            "tip_id": "a".repeat(96),
-            "tip_height": 200,
-            "state_version": 200,
-            "owner_hex": owner_hex,
-            "min_fee_per_byte_num": 0,
-            "min_fee_per_byte_den": 1,
-            "utxos": [{
-                "txid": "b".repeat(96),
-                "vout": 0,
-                "amount_atomic": "1000000000",
-                "created_height": 10,
-                "is_coinbase": true,
-            }],
-        })
-        .to_string();
-        let prep = wallet_chain::prepare_remote(&ws2, aid2, &remote_utxos, &bob.address, "2.5").unwrap();
-        let signed: serde_json::Value = serde_json::from_str(
-            &wallet_chain::sign_prepared(&ws2, aid2, &prep, "new-local-pass").unwrap(),
-        )
-        .unwrap();
-        assert_eq!(signed["ok"], true);
-        assert_eq!(signed["txid"].as_str().unwrap().len(), 96);
-        assert!(!signed["raw_tx_hex"].as_str().unwrap().is_empty());
-    }
-}

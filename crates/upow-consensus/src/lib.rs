@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Deterministic consensus rules, shared transition engine, and in-memory reference ledger
-//! for `UPOW-DEVNET-0.8-A`.
+//! for `UPOW-TESTNET-1`.
 
 pub mod contracts;
 pub mod difficulty;
@@ -22,9 +22,8 @@ pub use difficulty::{
     check_local_future_drift, expected_next_target, median_time_past, FutureDriftVerdict,
 };
 pub use fingerprint::StateFingerprintHasher;
-pub use genesis::{devnet_genesis_block, devnet_genesis_id};
-#[cfg(feature = "test-harness")]
-pub use ledger::sim_harness;
+pub use genesis::{pilot_genesis_block, pilot_genesis_id};
+
 pub use ledger::{
     build_block_template, build_block_template_from_view,
     build_multi_output_block_template_from_view, build_signed_tx,

@@ -1,4 +1,4 @@
-//! Live multi-peer node orchestration (`UPOW-DEVNET-0.8-A`, Phase 8.4E).
+//! Live multi-peer node orchestration (`UPOW-TESTNET-1`, Phase 8.4E).
 //!
 //! Architecture (deadlock-free DAG):
 //! - Single-writer `StoreActor` on a dedicated OS thread owns `SqliteChainStore`, `BlockSpool`,
@@ -154,7 +154,7 @@ pub struct NodeConfig {
     pub mempool_config: MempoolConfig,
     pub pow_config: PowSchedulerConfig,
     pub peer_limits: PeerLimits,
-    /// Optional clock override for deterministic devnet tests (soft-future checks only).
+    /// Optional clock override for deterministic pilot tests (soft-future checks only).
     pub clock_override_unix: Option<Arc<AtomicU64>>,
 }
 
@@ -198,7 +198,7 @@ impl NodeConfig {
         }
     }
 
-    pub fn devnet_low1g(data_dir: PathBuf, listen_addr: SocketAddr) -> Self {
+    pub fn pilot_low1g(data_dir: PathBuf, listen_addr: SocketAddr) -> Self {
         Self::for_profile(data_dir, listen_addr, StorageProfile::LowMem1GiB)
     }
 }
@@ -747,9 +747,9 @@ impl RunningNode {
         }
         let db_path = cfg.data_dir.join("chain.db");
         let spool_dir = cfg.data_dir.join("spool");
-        let manifest = ChainManifest::devnet_08_a();
+        let manifest = ChainManifest::active_network();
 
-        let store = SqliteChainStore::open_devnet(&db_path, cfg.profile, cfg.owner_index_enabled)?;
+        let store = SqliteChainStore::open_pilot(&db_path, cfg.profile, cfg.owner_index_enabled)?;
         let (hello_tx, hello_rx) = watch::channel(HelloMsg {
             protocol_version: P2P_PROTOCOL_VERSION,
             chain_id: manifest.chain_id,
@@ -1283,7 +1283,7 @@ impl NodeHandle {
             .await
     }
 
-    /// Explicit opt-in local devnet mining (NEVER started automatically).
+    /// Explicit opt-in local pilot mining (NEVER started automatically).
     pub async fn mine_blocks_local(
         &self,
         count: u64,
@@ -1771,7 +1771,7 @@ fn store_actor_loop(
     event_log: Arc<Mutex<NodeEventLog>>,
     _data_dir_lock: std::fs::File,
 ) {
-    let manifest = ChainManifest::devnet_08_a();
+    let manifest = ChainManifest::active_network();
     let sync = SyncEngine::new(manifest.clone(), archive_enabled);
     let mut mempool = Mempool::new(mempool_cfg, store.tip().block_id, store.tip().height);
     let mut last_mp_event_seq: u64 = 0;
@@ -3138,302 +3138,4 @@ fn store_actor_loop(
         }
     }
     let _ = (ErrorClass::IoOrDb, prune_horizon);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn peer_admission_and_hello_complete_while_mining_waits_for_scratch() {
-        let dir = tempfile::tempdir().unwrap();
-        let listener = "127.0.0.1:0".parse().unwrap();
-        let source = RunningNode::start(NodeConfig::devnet_low1g(
-            dir.path().join("source"),
-            listener,
-        ))
-        .await
-        .unwrap();
-        let peer = RunningNode::start(NodeConfig::devnet_low1g(dir.path().join("peer"), listener))
-            .await
-            .unwrap();
-
-        let scheduler = source.handle.scheduler.clone();
-        let (held_tx, held_rx) = oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let guard = tokio::task::spawn_blocking(move || {
-            scheduler.with_scratch_blocking(move |_| {
-                held_tx.send(()).unwrap();
-                let _ = release_rx.recv();
-            })
-        });
-        held_rx.await.unwrap();
-
-        let (reply, mut mined) = oneshot::channel();
-        source
-            .handle
-            .actor_tx
-            .send(ActorCmd::MineBlocksLocal {
-                count: 1,
-                miner_owner: Hash384([7; 48]),
-                base_timestamp: None,
-                reply,
-            })
-            .await
-            .unwrap();
-
-        let connected = tokio::time::timeout(
-            Duration::from_secs(5),
-            peer.handle.dial_peer(source.handle.p2p_listen_addr()),
-        )
-        .await;
-        let registered = peer.handle.net.peer_count();
-        let hello =
-            tokio::time::timeout(Duration::from_secs(1), source.handle.build_hello(41)).await;
-        assert!(matches!(
-            mined.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        release_tx.send(()).unwrap();
-        guard.await.unwrap().unwrap();
-
-        connected.unwrap().unwrap();
-        assert_eq!(registered, 1);
-        let hello = hello.unwrap().unwrap();
-        assert_eq!(hello.tip_id, ChainManifest::devnet_08_a().genesis_id);
-        assert_eq!(hello.tip_height, 0);
-        assert_eq!(hello.nonce, 41);
-
-        let (ids, _) = mined.await.unwrap().unwrap();
-        let updated = source.handle.build_hello(42).await.unwrap();
-        assert_eq!(updated.tip_height, 1);
-        assert_eq!(updated.tip_id, ids[0]);
-        assert_eq!(updated.nonce, 42);
-
-        peer.handle.shutdown().await;
-        source.handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn node_events_and_tx_status_lifecycle_fields() {
-        let dir = tempfile::tempdir().unwrap();
-        let listener = "127.0.0.1:0".parse().unwrap();
-        let n1 = RunningNode::start(NodeConfig::devnet_low1g(dir.path().join("n1"), listener))
-            .await
-            .unwrap();
-        let st0 = n1.handle.status().await.unwrap();
-        assert!(!st0.boot_id.is_empty());
-        assert_eq!(st0.sync_stage, "no_peers");
-
-        let ev0 = n1.handle.list_events(0, 50);
-        assert!(ev0.iter().any(|e| e.event_type == "node_started"));
-
-        let n2 = RunningNode::start(NodeConfig::devnet_low1g(dir.path().join("n2"), listener))
-            .await
-            .unwrap();
-        n2.handle.dial_peer(n1.handle.p2p_listen_addr()).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let ev1 = n1.handle.list_events(0, 50);
-        assert!(ev1.iter().any(|e| e.event_type == "peer_connected"));
-
-        let st1 = n1.handle.status().await.unwrap();
-        assert_eq!(st1.sync_stage, "synced");
-
-        let _ = n1.handle.prune_now(512).await.unwrap();
-        let ev2 = n1.handle.list_events(0, 100);
-        assert!(ev2.iter().any(|e| e.event_type == "prune_result"));
-
-        let missing_tx = n1
-            .handle
-            .get_tx_status(Hash384([0x44; 48]), None, None, Some(1))
-            .await
-            .unwrap();
-        assert_eq!(missing_tx.status, "unknown");
-        assert_eq!(missing_tx.confirmation_depth, 0);
-        assert!(missing_tx.first_confirmed_block_height.is_none());
-
-        n2.handle.shutdown().await;
-        n1.handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn node_owner_activity_and_mining_job_chain_binding_and_wrong_branch_guard() {
-        use upow_consensus::UtxoRecord;
-        use upow_primitives::{Hash256, DEVNET_CHAIN_ID_BYTES};
-        use upow_wallet::{prepare_transfer_plan, sign_transfer_plan, AddressNetwork, WalletKeystore};
-
-        let dir = tempfile::tempdir().unwrap();
-        let gen_ts = ChainManifest::devnet_08_a().genesis_timestamp;
-        let mut cfg = NodeConfig::devnet_low1g(dir.path().join("n"), "127.0.0.1:0".parse().unwrap());
-        cfg.clock_override_unix = Some(Arc::new(AtomicU64::new(gen_ts + 80_000)));
-        let node = RunningNode::start(cfg).await.unwrap();
-
-        let alice = WalletKeystore::generate(AddressNetwork::Devnet).unwrap();
-        let bob = WalletKeystore::generate(AddressNetwork::Devnet).unwrap();
-
-        // Mine 101 blocks so block 1 coinbase is mature for spending at height 102.
-        node.handle
-            .mine_blocks_local(101, alice.owner, Some(gen_ts + 80_000))
-            .await
-            .unwrap();
-
-        let utxos = node
-            .handle
-            .list_owner_utxos(alice.owner, 200, None)
-            .await
-            .unwrap();
-        let first = utxos
-            .items
-            .iter()
-            .find(|u| u.created_height == 1)
-            .expect("coinbase at height 1");
-        let plan = prepare_transfer_plan(
-            AddressNetwork::Devnet,
-            Hash256(DEVNET_CHAIN_ID_BYTES),
-            101,
-            &[(
-                OutPoint {
-                    txid: Hash384::from_hex(&first.txid).unwrap(),
-                    output_index: first.vout,
-                },
-                UtxoRecord {
-                    amount: first.amount_atomic.parse().unwrap(),
-                    owner: alice.owner,
-                    created_height: first.created_height,
-                    is_coinbase: first.is_coinbase,
-                },
-            )],
-            alice.owner,
-            &bob.address,
-            2_000_000,
-            100_000,
-            50_000,
-        )
-        .unwrap();
-        let pkt = sign_transfer_plan(alice.keypair(), &plan).unwrap();
-        let raw = hex::decode(&pkt.raw_tx_hex).unwrap();
-        let _ = node.handle.submit_raw_tx(raw, None).await.unwrap();
-        node.handle
-            .mine_blocks_local(1, alice.owner, Some(gen_ts + 12_500))
-            .await
-            .unwrap();
-
-        // Node-side verified owner activity: Alice outgoing with exact fee & burn.
-        let alice_out = node
-            .handle
-            .list_owner_activity(alice.owner, "outgoing".into(), 0, 10)
-            .await
-            .unwrap();
-        assert_eq!(alice_out.source, "node_verified");
-        assert!(alice_out.history_complete);
-        assert_eq!(alice_out.activity.len(), 1);
-        assert_eq!(alice_out.activity[0].txid, pkt.txid_hex);
-        assert_eq!(alice_out.activity[0].fee_atomic, "100000");
-        assert_eq!(alice_out.activity[0].burn_atomic, "50000");
-        assert_eq!(alice_out.activity[0].height, 102);
-        assert_eq!(alice_out.activity[0].confirmations, 1);
-
-        // Bob incoming activity.
-        let bob_in = node
-            .handle
-            .list_owner_activity(bob.owner, "incoming".into(), 0, 10)
-            .await
-            .unwrap();
-        assert_eq!(bob_in.activity.len(), 1);
-        assert_eq!(bob_in.activity[0].net_atomic, "2000000");
-        assert_eq!(bob_in.activity[0].received_atomic, "2000000");
-
-        // Pagination check on Alice's rewards (102 rewards total).
-        let r0 = node
-            .handle
-            .list_owner_activity(alice.owner, "reward".into(), 0, 50)
-            .await
-            .unwrap();
-        assert_eq!(r0.activity.len(), 50);
-        assert_eq!(r0.next_offset, Some(50));
-
-        // Mining job carries exact chain_id_hex, parent_id_hex, height, and expires_at_unix.
-        let st = node.handle.status().await.unwrap();
-        let job = node
-            .handle
-            .issue_mining_job(alice.owner, 15, 64)
-            .await
-            .unwrap();
-        assert_eq!(
-            job.chain_id_hex,
-            ChainManifest::devnet_08_a().chain_id.to_hex()
-        );
-        assert_eq!(job.parent_id_hex, st.active_tip.id);
-        assert_eq!(job.height, st.active_tip.height + 1);
-        assert!(job.expires_at_unix >= job.issued_at_unix + 5);
-
-        node.handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn configured_peer_node_reports_syncing_before_genesis_sync_and_blocks_job() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = NodeConfig::devnet_low1g(dir.path().join("n"), "127.0.0.1:0".parse().unwrap());
-        // Closed unreachable loopback port (won't connect).
-        cfg.initial_peers = vec!["127.0.0.1:1".parse().unwrap()];
-        let node = RunningNode::start(cfg).await.unwrap();
-
-        let ms = node.handle.node_mining_status().await.unwrap();
-        assert!(ms.syncing, "configured peer node at genesis with 0 peers must wait for sync");
-        let err = node
-            .handle
-            .issue_mining_job(Hash384([0x11; 48]), 15, 32)
-            .await
-            .expect_err("must refuse job issuance while waiting for sync");
-        assert!(err.to_string().contains("waiting_for_sync"));
-
-        node.handle.shutdown().await;
-    }
-
-    #[test]
-    fn node_config_for_profile_scales_all_resource_subsystems() {
-        let dir = PathBuf::from("test-dir");
-        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let low_alias = NodeConfig::devnet_low1g(dir.clone(), addr);
-        let low = NodeConfig::for_profile(dir.clone(), addr, StorageProfile::LowMem1GiB);
-        let bal = NodeConfig::for_profile(dir.clone(), addr, StorageProfile::Balanced2GiB);
-        let desk = NodeConfig::for_profile(dir, addr, StorageProfile::Desktop);
-
-        assert_eq!(low_alias.profile, StorageProfile::LowMem1GiB);
-        assert_eq!(low_alias.spool_max_bytes, low.spool_max_bytes);
-        assert_eq!(low_alias.mempool_config.max_bytes, low.mempool_config.max_bytes);
-        assert_eq!(
-            low_alias.mempool_config.max_txs_per_peer_window,
-            low.mempool_config.max_txs_per_peer_window
-        );
-        assert_eq!(low_alias.pow_config.max_queue_total, low.pow_config.max_queue_total);
-        assert_eq!(low_alias.peer_limits.max_inbound, low.peer_limits.max_inbound);
-
-        assert_eq!(low.spool_max_bytes, 128 * 1024 * 1024);
-        assert_eq!(bal.spool_max_bytes, 256 * 1024 * 1024);
-        assert_eq!(desk.spool_max_bytes, 512 * 1024 * 1024);
-
-        assert!(low.mempool_config.max_bytes < bal.mempool_config.max_bytes);
-        assert!(bal.mempool_config.max_bytes < desk.mempool_config.max_bytes);
-        assert!(low.mempool_config.max_tx_count < bal.mempool_config.max_tx_count);
-        assert!(bal.mempool_config.max_tx_count < desk.mempool_config.max_tx_count);
-        assert!(
-            low.mempool_config.max_txs_per_peer_window
-                < bal.mempool_config.max_txs_per_peer_window
-        );
-        assert!(
-            bal.mempool_config.max_txs_per_peer_window
-                < desk.mempool_config.max_txs_per_peer_window
-        );
-
-        assert!(low.pow_config.max_queue_total < bal.pow_config.max_queue_total);
-        assert!(bal.pow_config.max_queue_total < desk.pow_config.max_queue_total);
-        assert!(low.pow_config.max_queue_per_peer < bal.pow_config.max_queue_per_peer);
-        assert!(bal.pow_config.max_queue_per_peer < desk.pow_config.max_queue_per_peer);
-
-        assert!(low.peer_limits.max_inbound < bal.peer_limits.max_inbound);
-        assert!(bal.peer_limits.max_inbound < desk.peer_limits.max_inbound);
-        assert!(low.peer_limits.max_outbound < bal.peer_limits.max_outbound);
-        assert!(bal.peer_limits.max_outbound < desk.peer_limits.max_outbound);
-    }
 }

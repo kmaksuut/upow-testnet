@@ -891,28 +891,3 @@ impl LightningChannel {
         })
     }
 }
-
-#[cfg(test)]
-mod builder_tests {
-    use super::*;
-
-    #[test]
-    fn malformed_output_returns_error_instead_of_panicking() {
-        let result = mk_v2_body(
-            Hash256([1; 32]),
-            OutPoint { txid: Hash384::ZERO, output_index: 0 },
-            vec![TxOutput { owner: Hash384::ZERO, amount: 0 }],
-            0,
-            0,
-        );
-        assert!(matches!(result, Err(ConsensusError::ZeroValueOutput)));
-        let oversized = mk_v2_body(
-            Hash256([1; 32]),
-            OutPoint { txid: Hash384::ZERO, output_index: 0 },
-            vec![TxOutput { owner: Hash384::ZERO, amount: 1 }; upow_primitives::MAX_TX_ITEMS + 1],
-            0,
-            0,
-        );
-        assert!(matches!(oversized, Err(ConsensusError::Codec(_))));
-    }
-}

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Offline core CLI for `UPOW-DEVNET-0.8-A` (Phase 8.4A hardened).
+//! Offline core CLI for `UPOW-TESTNET-1` (Phase 8.4A hardened).
 //!
 //! Safety guarantees:
 //! - NO `--skip-pow` or `--trusted-skip` flags allowed.
@@ -9,11 +9,11 @@
 //! - Consistent online `backup-v2` with explicit `RestoreTrustPolicy` (A-02, A-03).
 //! - Legacy `UPOWSNAP` v1 is diagnostic/inspection only (no synthetic header restore!).
 
-mod bench;
+
 mod net_cli;
 mod remote;
 mod discovery;
-mod tps_bench;
+
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -90,7 +90,7 @@ fn print_usage() {
          \x20 miner remote        --gateway https://host:port --payout-address <address> --work-token-file <file> [--cpu-duty 10..85] [--once]\n\
          \x20 node status         --api <loopback>\n\
          \x20 wallet new|address|balance|prepare-transfer|sign|submit|backup|restore ...\n\
-         \x20 bench               --mode <pow-pqc|utxo-1m|utxo-10m|max-block|wal-reader> [--data-dir <parent-dir>] [--keep-bench-artifacts]"
+         "
     );
 }
 
@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
 
     match cmd {
         "network" => {
-            let m = ChainManifest::devnet_08_a();
+            let m = ChainManifest::active_network();
             println!("network={} chain_id={} genesis_id={} timestamp={} minimum_fee_per_4096={} hrp={}",
                 m.network_name, m.chain_id.to_hex(), m.genesis_id.to_hex(), m.genesis_timestamp,
                 upow_primitives::minimum_fee(4096),upow_wallet::AddressNetwork::active().hrp_str());
@@ -200,7 +200,7 @@ fn run() -> Result<(), String> {
         "init" => {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
             let owner_idx = has_flag(rest, "--owner-index");
-            let store = SqliteChainStore::open_devnet(&db_file(&dir), profile, owner_idx)
+            let store = SqliteChainStore::open_pilot(&db_file(&dir), profile, owner_idx)
                 .map_err(|e| e.to_string())?;
             println!("INIT_OK data_dir={}", dir.display());
             print_stats(&store, profile)
@@ -209,7 +209,7 @@ fn run() -> Result<(), String> {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
             let store = SqliteChainStore::open_readonly(
                 &db_file(&dir),
-                ChainManifest::devnet_08_a(),
+                ChainManifest::active_network(),
                 profile,
             )
             .map_err(|e| e.to_string())?;
@@ -220,9 +220,9 @@ fn run() -> Result<(), String> {
             let blk_path = PathBuf::from(require_flag(rest, "--block-file")?);
             let raw = read_file_capped(&blk_path, MAX_BLOCK_BYTES).map_err(|e| e.to_string())?;
             let blk = Block::decode(&raw).map_err(|e| e.to_string())?;
-            let mut store = SqliteChainStore::open_devnet(&db_file(&dir), profile, false)
+            let mut store = SqliteChainStore::open_pilot(&db_file(&dir), profile, false)
                 .map_err(|e| e.to_string())?;
-            let mut scratch = ConsensusPowScratch::try_new_devnet().map_err(|e| e.to_string())?;
+            let mut scratch = ConsensusPowScratch::try_new_pilot().map_err(|e| e.to_string())?;
             let undo = store
                 .apply_block(&blk, &mut scratch)
                 .map_err(|e| e.to_string())?;
@@ -242,9 +242,9 @@ fn run() -> Result<(), String> {
                 .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("blk"))
                 .collect();
             entries.sort();
-            let mut store = SqliteChainStore::open_devnet(&db_file(&dir), profile, false)
+            let mut store = SqliteChainStore::open_pilot(&db_file(&dir), profile, false)
                 .map_err(|e| e.to_string())?;
-            let mut scratch = ConsensusPowScratch::try_new_devnet().map_err(|e| e.to_string())?;
+            let mut scratch = ConsensusPowScratch::try_new_pilot().map_err(|e| e.to_string())?;
             let mut applied = 0u64;
             for p in entries {
                 let raw = read_file_capped(&p, MAX_BLOCK_BYTES).map_err(|e| e.to_string())?;
@@ -274,7 +274,7 @@ fn run() -> Result<(), String> {
                 .map_err(|e: std::num::ParseIntError| e.to_string())?;
             let store = SqliteChainStore::open_readonly(
                 &db_file(&dir),
-                ChainManifest::devnet_08_a(),
+                ChainManifest::active_network(),
                 profile,
             )
             .map_err(|e| e.to_string())?;
@@ -305,7 +305,7 @@ fn run() -> Result<(), String> {
                 Hash384::from_hex(&require_flag(rest, "--owner")?).map_err(|e| e.to_string())?;
             let store = SqliteChainStore::open_readonly(
                 &db_file(&dir),
-                ChainManifest::devnet_08_a(),
+                ChainManifest::active_network(),
                 profile,
             )
             .map_err(|e| e.to_string())?;
@@ -325,7 +325,7 @@ fn run() -> Result<(), String> {
                 "create" => {
                     let dir = PathBuf::from(require_flag(sub_args, "--data-dir")?);
                     let out = PathBuf::from(require_flag(sub_args, "--out")?);
-                    let store = SqliteChainStore::open_devnet(&db_file(&dir), profile, false)
+                    let store = SqliteChainStore::open_pilot(&db_file(&dir), profile, false)
                         .map_err(|e| e.to_string())?;
                     let mf = store
                         .create_local_backup_v2(&out)
@@ -355,7 +355,7 @@ fn run() -> Result<(), String> {
                     let mf = restore_local_backup_v2(
                         &dest,
                         &inp,
-                        &ChainManifest::devnet_08_a(),
+                        &ChainManifest::active_network(),
                         profile,
                         trust,
                     )
@@ -374,7 +374,7 @@ fn run() -> Result<(), String> {
             let out = PathBuf::from(require_flag(rest, "--out")?);
             let store = SqliteChainStore::open_readonly(
                 &db_file(&dir),
-                ChainManifest::devnet_08_a(),
+                ChainManifest::active_network(),
                 profile,
             )
             .map_err(|e| e.to_string())?;
@@ -399,7 +399,7 @@ fn run() -> Result<(), String> {
                     .parse()
                     .map_err(|e: std::num::ParseIntError| e.to_string())?;
             }
-            let sum = inspect_diagnostic_dump_v1(&inp, &ChainManifest::devnet_08_a(), limits)
+            let sum = inspect_diagnostic_dump_v1(&inp, &ChainManifest::active_network(), limits)
                 .map_err(|e| e.to_string())?;
             println!(
                 "DIAG_INSPECT_V1_OK trust={} height={} utxo_count={} state_fingerprint={}",
@@ -415,7 +415,7 @@ fn run() -> Result<(), String> {
             let keep: u64 = require_flag(rest, "--keep")?
                 .parse()
                 .map_err(|e: std::num::ParseIntError| e.to_string())?;
-            let mut store = SqliteChainStore::open_devnet(&db_file(&dir), profile, false)
+            let mut store = SqliteChainStore::open_pilot(&db_file(&dir), profile, false)
                 .map_err(|e| e.to_string())?;
             let ps = store.prune_history(keep).map_err(|e| e.to_string())?;
             println!(
@@ -435,9 +435,9 @@ fn run() -> Result<(), String> {
             if let Some(ref sd) = save_dir {
                 std::fs::create_dir_all(sd).map_err(|e| e.to_string())?;
             }
-            let mut store = SqliteChainStore::open_devnet(&db_file(&dir), profile, false)
+            let mut store = SqliteChainStore::open_pilot(&db_file(&dir), profile, false)
                 .map_err(|e| e.to_string())?;
-            let mut scratch = ConsensusPowScratch::try_new_devnet().map_err(|e| e.to_string())?;
+            let mut scratch = ConsensusPowScratch::try_new_pilot().map_err(|e| e.to_string())?;
             let mut total_nonces = 0u64;
             for _ in 0..n_blocks {
                 let ts = if upow_primitives::PUBLIC_TESTNET {
@@ -503,12 +503,6 @@ fn run() -> Result<(), String> {
         "pool" => net_cli::run_pool_cmd(rest, profile),
         "miner" => net_cli::run_miner_cmd(rest),
         "wallet" => net_cli::run_wallet_cmd(rest),
-        "bench" => {
-            let mode = require_flag(rest, "--mode")?;
-            let dir = get_flag(rest, "--data-dir").map(PathBuf::from);
-            let keep = has_flag(rest, "--keep-bench-artifacts");
-            bench::run_bench(&mode, dir.as_deref(), profile, keep)
-        }
         other => Err(format!("unknown subcommand '{other}'")),
     }
 }

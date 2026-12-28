@@ -1,7 +1,7 @@
 //! Diagnostic UTXO dump (`UPOWSNAP` v1, Phase 8.4A / A-02, A-03, A-04).
 //!
 //! IMPORTANT:
-//! - Block headers in `UPOW-DEVNET-0.8-A` do NOT carry a consensus UTXO root.
+//! - Block headers in `UPOW-TESTNET-1` do NOT carry a consensus UTXO root.
 //! - Therefore, `UPOWSNAP` v1 CANNOT restore an active full-validation node (synthetic
 //!   zero-headers are permanently forbidden).
 //! - Use `create_local_backup_v2` / `restore_local_backup_v2` for consistent local backups.

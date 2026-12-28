@@ -1,11 +1,7 @@
 //! Network constants for the pilot and isolated public L1 testnet.
 
-pub const PUBLIC_TESTNET: bool = cfg!(feature = "public-testnet");
-pub const NETWORK_NAME: &str = if PUBLIC_TESTNET {
-    "UPOW-TESTNET-1"
-} else {
-    "UPOW-DEVNET-0.8-A"
-};
+pub const PUBLIC_TESTNET: bool = true;
+pub const NETWORK_NAME: &str = "UPOW-TESTNET-1";
 pub const FEE_QUANTUM_BYTES: usize = 4096;
 pub const fn minimum_fee(framed_bytes: usize) -> u64 {
     if PUBLIC_TESTNET {
@@ -19,7 +15,7 @@ pub const PROTOCOL_VERSION: u16 = 1;
 pub const TX_KIND_NORMAL: u8 = 0x00;
 pub const TX_KIND_COINBASE: u8 = 0x01;
 
-/// Exact SHA3-256(ASCII("UPOW-DEVNET-0.8-A")).
+/// Exact SHA3-256(ASCII("UPOW-TESTNET-1")).
 pub const PILOT_CHAIN_ID_BYTES: [u8; 32] = [
     0x39, 0x19, 0x83, 0x61, 0xbc, 0x1c, 0x67, 0xfd, 0x85, 0x57, 0x70, 0xc7, 0x92, 0x38, 0xf4, 0xb8,
     0x67, 0xbc, 0x70, 0x96, 0x37, 0x86, 0x43, 0xbf, 0x82, 0xac, 0x29, 0x35, 0xb5, 0x5f, 0x21, 0xfe,
@@ -30,7 +26,7 @@ pub const TESTNET_CHAIN_ID_BYTES: [u8; 32] = [
     0xfe, 0xaf, 0x95, 0xc2, 0xb2, 0x66, 0x44, 0xcf, 0xa0, 0xd, 0xd6, 0xd3, 0x6f, 0x6f, 0x80, 0x76,
 ];
 // Historical internal symbol. All consumers must use the same compiled chain identity.
-pub const DEVNET_CHAIN_ID_BYTES: [u8; 32] = if PUBLIC_TESTNET {
+pub const ACTIVE_CHAIN_ID_BYTES: [u8; 32] = if PUBLIC_TESTNET {
     TESTNET_CHAIN_ID_BYTES
 } else {
     PILOT_CHAIN_ID_BYTES
@@ -119,13 +115,13 @@ pub const GENESIS_TIMESTAMP: u64 = if PUBLIC_TESTNET {
     1_760_000_000
 };
 
-/// `PowLimit = 2^252 - 1` (big-endian 32 bytes; devnet easy start).
+/// `PowLimit = 2^252 - 1` (big-endian 32 bytes; pilot easy start).
 pub const POW_LIMIT_BYTES: [u8; 32] = [
     0x0f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 ];
 
-/// Reference Argon2d PoW profile parameters (`UPOW-DEVNET-0.8-A`).
+/// Reference Argon2d PoW profile parameters (`UPOW-TESTNET-1`).
 pub const POW_ARGON2_VERSION: u32 = 0x13;
 pub const POW_ARGON2_MEMORY_KIB: u32 = 131_072; // 128 MiB
 pub const POW_ARGON2_PASSES: u32 = 1;

@@ -1,4 +1,4 @@
-//! Minimal zero-dependency C-ABI JNI bridge for `local.upow.devnet.UpowNative`.
+//! Minimal zero-dependency C-ABI JNI bridge for `local.upow.testnet1.UpowNative`.
 //!
 //! Vtable indices verified directly against Android NDK 27.1.12297006 `sysroot/usr/include/jni.h`:
 //! - `NewStringUTF` = 167
@@ -71,7 +71,7 @@ fn run_jni_safe<F: FnOnce() -> String>(f: F) -> String {
 /// # Safety
 /// Must be called from the JVM via JNI with a valid `env` pointer and valid `raw_json` reference (or null).
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeValidatePilotProfile(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeValidatePilotProfile(
     env: JniEnvPtr,
     _cls: JObject,
     raw_json: JString,
@@ -94,7 +94,7 @@ pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeValidatePilotPr
 /// # Safety
 /// Must be called from the JVM via JNI with a valid `env` pointer and valid `wallets_dir` reference (or null).
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeListWalletAccounts(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeListWalletAccounts(
     env: JniEnvPtr,
     _cls: JObject,
     wallets_dir: JString,
@@ -109,7 +109,7 @@ pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeListWalletAccou
 /// # Safety
 /// Must be called from the JVM via JNI with a valid `env` pointer and valid string references (or null).
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeCreateWalletAccount(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeCreateWalletAccount(
     env: JniEnvPtr,
     _cls: JObject,
     wallets_dir: JString,
@@ -130,7 +130,7 @@ pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeCreateWalletAcc
 /// # Safety
 /// Must be called from the JVM via JNI with a valid `env` pointer and valid string references (or null).
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeSetActiveWalletAccount(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeSetActiveWalletAccount(
     env: JniEnvPtr,
     _cls: JObject,
     wallets_dir: JString,
@@ -147,7 +147,7 @@ pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeSetActiveWallet
 /// # Safety
 /// Called by JNI with valid environment and string references.
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeExportWalletRecovery(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeExportWalletRecovery(
     env: JniEnvPtr, _cls: JObject, dir: JString, id: JString, current_pass: JString, backup_pass: JString,
 ) -> JString {
     let dir = jstring_to_rust(env, dir);
@@ -161,7 +161,7 @@ pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeExportWalletRec
 /// # Safety
 /// Called by JNI with valid environment and string references.
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeImportWalletRecovery(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeImportWalletRecovery(
     env: JniEnvPtr, _cls: JObject, dir: JString, code: JString, rec_pass: JString, label: JString, local_pass: JString,
 ) -> JString {
     let dir = jstring_to_rust(env, dir);
@@ -176,7 +176,7 @@ pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeImportWalletRec
 /// # Safety
 /// Called by JNI with valid environment and string references.
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativePrepareRemoteTransfer(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativePrepareRemoteTransfer(
     env: JniEnvPtr, _cls: JObject, dir: JString, id: JString, remote_utxos: JString, recipient: JString, amount: JString,
 ) -> JString {
     let dir = jstring_to_rust(env, dir);
@@ -191,7 +191,7 @@ pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativePrepareRemoteTr
 /// # Safety
 /// Called by JNI with valid environment and string references.
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeSignPreparedTransfer(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeSignPreparedTransfer(
     env: JniEnvPtr, _cls: JObject, dir: JString, id: JString, preview: JString, pass: JString,
 ) -> JString {
     let dir = jstring_to_rust(env, dir);
@@ -205,7 +205,7 @@ pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeSignPreparedTra
 /// # Safety
 /// Called by JNI with valid environment and string references.
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeEvalRemoteWorkSlice(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeEvalRemoteWorkSlice(
     env: JniEnvPtr, _cls: JObject, job_json: JString, max_nonces: JInt, cpu_duty_pct: JInt,
 ) -> JString {
     let jj = jstring_to_rust(env, job_json);
@@ -218,7 +218,7 @@ pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeEvalRemoteWorkS
 /// # Safety
 /// Called by JNI with valid environment.
 #[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeStopRemoteMiner(
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeStopRemoteMiner(
     env: JniEnvPtr, _cls: JObject,
 ) -> JString {
     let out = run_jni_safe(crate::remote_miner::stop_remote_miner);

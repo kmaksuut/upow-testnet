@@ -20,7 +20,7 @@ use upow_ipc::{
 };
 use upow_miner::{MinerConfig, RunningMiner};
 use upow_node::{start_miner_ipc_server, NodeConfig, RunningNode};
-use upow_primitives::{Hash256, Hash384, OutPoint, DEVNET_CHAIN_ID_BYTES};
+use upow_primitives::{Hash256, Hash384, OutPoint, ACTIVE_CHAIN_ID_BYTES};
 use upow_storage::StorageProfile;
 use upow_wallet::{
     backup_keystore_noclobber, compute_balance, format_upow_atomic, parse_upow_atomic,
@@ -274,7 +274,7 @@ pub fn run_node_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
                     profile.name()
                 );
                 let api_srv = if let Some(addr) = api_addr {
-                    let mut acfg = ApiConfig::loopback_devnet(addr);
+                    let mut acfg = ApiConfig::loopback_pilot(addr);
                     acfg.bearer_token = bearer_token;
                     acfg.allow_loopback_submit = allow_loopback_submit;
                     let srv = start_api_server(node.handle.clone(), acfg)
@@ -478,7 +478,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             let out_plan = PathBuf::from(require_flag(sub, "--out-plan")?);
             let raw = std::fs::read_to_string(&wpath).map_err(|e| e.to_string())?;
             let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let net = AddressNetwork::parse_name(v["network"].as_str().unwrap_or("devnet"))
+            let net = AddressNetwork::parse_name(v["network"].as_str().unwrap_or("pilot"))
                 .map_err(|e| e.to_string())?;
             if upow_primitives::PUBLIC_TESTNET && v["network"].as_str() != Some("utn") {
                 return Err("wrong wallet network".into());
@@ -488,7 +488,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
             let plan = prepare_transfer_plan(
                 net,
-                Hash256(DEVNET_CHAIN_ID_BYTES),
+                Hash256(ACTIVE_CHAIN_ID_BYTES),
                 snap.tip_height,
                 &snap.utxos,
                 owner,
@@ -674,7 +674,7 @@ pub fn run_pool_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
         let node = RunningNode::start(node_cfg).await.map_err(|e| e.to_string())?;
         let api_server = if let Some(addr) = api_addr {
             Some(
-                start_api_server(node.handle.clone(), ApiConfig::loopback_devnet(addr))
+                start_api_server(node.handle.clone(), ApiConfig::loopback_pilot(addr))
                     .await
                     .map_err(|e| e.to_string())?,
             )
@@ -682,7 +682,7 @@ pub fn run_pool_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
             None
         };
         let mut scfg =
-            upow_node::StratumServerConfig::devnet_default(stratum_listen, fallback_owner);
+            upow_node::StratumServerConfig::pilot_default(stratum_listen, fallback_owner);
         scfg.target_share_time_secs = target_share_secs;
         scfg.p2pool.target_share_spacing_secs = target_share_secs.min(10).max(1);
         scfg.p2pool.min_payout_atomic = min_payout_atomic;
@@ -892,7 +892,7 @@ fn verify_api_network(addr: SocketAddr) -> Result<(), String> {
     if upow_primitives::PUBLIC_TESTNET {
         let (code, body) = http_request_loopback(addr, "GET", "/v1/status", None, None, b"")?;
         let status: serde_json::Value = serde_json::from_str(&body).map_err(|e|e.to_string())?;
-        if code != 200 || status["chain_id"] != Hash256(DEVNET_CHAIN_ID_BYTES).to_hex() {
+        if code != 200 || status["chain_id"] != Hash256(ACTIVE_CHAIN_ID_BYTES).to_hex() {
             return Err("API is not on UPOW-TESTNET-1".into());
         }
     }

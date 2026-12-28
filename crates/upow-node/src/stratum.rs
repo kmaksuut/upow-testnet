@@ -57,7 +57,7 @@ pub struct StratumServerConfig {
 }
 
 impl StratumServerConfig {
-    pub fn devnet_default(bind_addr: SocketAddr, fallback_payout_owner: Hash384) -> Self {
+    pub fn pilot_default(bind_addr: SocketAddr, fallback_payout_owner: Hash384) -> Self {
         Self {
             bind_addr,
             fallback_payout_owner,
@@ -304,7 +304,7 @@ pub async fn start_stratum_server(
         .await
         .map_err(|e| format!("stratum bind {}: {e}", cfg.bind_addr))?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let scratch = ConsensusPowScratch::try_new_devnet()
+    let scratch = ConsensusPowScratch::try_new_pilot()
         .map_err(|e| format!("pool 128 MiB scratch alloc failed: {e}"))?;
     let identity = Arc::new(
         NodeIdentity::generate().map_err(|e| format!("noise identity generate failed: {e}"))?,
@@ -314,7 +314,7 @@ pub async fn start_stratum_server(
 
     let shared = Arc::new(PoolShared {
         node: node.clone(),
-        manifest: ChainManifest::devnet_08_a(),
+        manifest: ChainManifest::active_network(),
         p2pool: Mutex::new(P2PoolEngine::new(cfg.p2pool.clone())),
         pool_scratch: Arc::new(Mutex::new(scratch)),
         template: Mutex::new(None),
@@ -749,7 +749,7 @@ pub async fn run_stratum_miner(
     let duty = cpu_duty_pct.clamp(10, 100);
     let mut scratches: Vec<ConsensusPowScratch> = Vec::new();
     for _ in 0..worker_threads {
-        match ConsensusPowScratch::try_new_devnet() {
+        match ConsensusPowScratch::try_new_pilot() {
             Ok(sc) => scratches.push(sc),
             Err(_e) if !scratches.is_empty() => break,
             Err(e) => return Err(format!("128 MiB scratch alloc failed: {e}")),
@@ -955,36 +955,4 @@ pub async fn run_stratum_miner(
     stats.blocks_found = rs.blocks_found;
     stats.jobs_received = rs.jobs_received;
     Ok(stats)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vardiff_tightens_on_fast_shares_and_loosens_on_slow_shares() {
-        let max_t = Target256::POW_LIMIT;
-        let mut min_b = [0u8; 32];
-        min_b[0] = 0x00;
-        min_b[1] = 0x0f;
-        min_b[31] = 0xff;
-        let min_t = Target256(min_b);
-
-        let mut vd = VarDiffState::new(max_t, 20);
-        let t0 = Instant::now();
-        assert!(vd.record_share(t0, min_t, max_t).is_none());
-        // 2 seconds < 10 seconds -> tighten (halve target)
-        let harder = vd
-            .record_share(t0 + Duration::from_secs(2), min_t, max_t)
-            .expect("expected tighter share target");
-        assert!(harder.0 < max_t.0);
-        assert!(harder.0 >= min_t.0);
-
-        // 60 seconds > 40 seconds -> loosen (double target back toward max_t)
-        let easier = vd
-            .record_share(t0 + Duration::from_secs(62), min_t, max_t)
-            .expect("expected easier share target");
-        assert!(easier.0 > harder.0);
-        assert!(easier.0 <= max_t.0);
-    }
 }

@@ -88,20 +88,20 @@ pub struct SqliteChainStore {
 }
 
 impl SqliteChainStore {
-    /// Opens (or initializes with genesis) the `UPOW-DEVNET-0.8-A` live SQLite WAL store.
+    /// Opens (or initializes with genesis) the `UPOW-TESTNET-1` live SQLite WAL store.
     /// Rejects `BenchmarkSynthetic` DBs (`A-10`) and acquires exclusive OS writer lock (`A-06`).
-    pub fn open_devnet(
+    pub fn open_pilot(
         path: &Path,
         profile: StorageProfile,
         owner_index_enabled: bool,
     ) -> Result<Self, StorageError> {
         let store = Self::open_with_manifest_and_role(
             path,
-            ChainManifest::devnet_08_a(),
-            upow_consensus::devnet_genesis_block(),
+            ChainManifest::active_network(),
+            upow_consensus::pilot_genesis_block(),
             profile,
             owner_index_enabled,
-            DbRole::DevnetLive,
+            DbRole::PilotLive,
             ValidationOrigin::GenesisReplay,
             FailpointHook::none(),
         )?;
@@ -112,15 +112,15 @@ impl SqliteChainStore {
     }
 
     /// Opens a synthetic benchmark database explicitly tagged `DbRole::BenchmarkSynthetic` (`A-10`).
-    /// Cannot be opened via `open_devnet()`.
+    /// Cannot be opened via `open_pilot()`.
     pub fn open_benchmark_synthetic(
         path: &Path,
         profile: StorageProfile,
     ) -> Result<Self, StorageError> {
         Self::open_with_manifest_and_role(
             path,
-            ChainManifest::devnet_08_a(),
-            upow_consensus::devnet_genesis_block(),
+            ChainManifest::active_network(),
+            upow_consensus::pilot_genesis_block(),
             profile,
             false,
             DbRole::BenchmarkSynthetic,
@@ -178,7 +178,7 @@ impl SqliteChainStore {
             genesis_block,
             profile,
             owner_index_enabled,
-            DbRole::DevnetLive,
+            DbRole::PilotLive,
             ValidationOrigin::GenesisReplay,
             FailpointHook::none(),
         )
@@ -685,16 +685,7 @@ impl SqliteChainStore {
         self.commit_delta(delta, observed_version)
     }
 
-    #[cfg(feature = "test-harness")]
-    pub fn apply_block_for_sim_harness_only(
-        &mut self,
-        block: &Block,
-    ) -> Result<BlockUndo, StorageError> {
-        self.ensure_writable()?;
-        let delta = upow_consensus::sim_harness::plan_sim_block(self, block)?;
-        let observed_version = self.state_version;
-        self.commit_delta(delta, observed_version)
-    }
+
 
     pub(crate) fn commit_delta(
         &mut self,

@@ -26,7 +26,7 @@ impl PeerLimits {
         Self {
             max_inbound: 4,
             max_outbound: 4,
-            max_per_ip_group: 4, // loopback devnet allows multiple local ports
+            max_per_ip_group: 4, // loopback pilot allows multiple local ports
             max_banned_entries: 256,
             ban_threshold: 100,
             ban_duration: Duration::from_secs(600),

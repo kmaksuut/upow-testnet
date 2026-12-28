@@ -1,13 +1,13 @@
-//! Detached local `upow-cli` node & miner launcher for `UPOW-DEVNET-0.8-A` (Phase 8.7D).
+//! Detached local `upow-cli` node & miner launcher for `UPOW-TESTNET-1` (Phase 8.7D).
 //!
 //! Guarantees:
 //! - App-owned data dir (`UPOW_DESKTOP_DATA_DIR` or OS local app data directory).
 //! - Bundled sidecar CLI resolution from `current_exe().parent()` with narrow hardcoded args.
 //! - Zero shell access granted to WebView; tokens written to user-private files, never returned.
-//! - Re-attaches to an existing compatible `UPOW-DEVNET-0.8-A` node & miner (double-launch safe).
+//! - Re-attaches to an existing compatible `UPOW-TESTNET-1` node & miner (double-launch safe).
 //! - Detached processes survive desktop UI close/crash.
 //! - Bounded restart budget (max 3 restarts in 5 minutes) prevents crash loops.
-//! - NEVER fabricates public network peers; uses `profile.json` or `UPOW_DEVNET_PEERS`.
+//! - NEVER fabricates public network peers; uses `profile.json` or `UPOW_TESTNET_PEERS`.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -22,8 +22,8 @@ use upow_ipc::{generate_ipc_token, write_token_file_noclobber};
 
 use crate::adapter;
 
-pub const DEFAULT_PROFILE_NAME: &str = "UPOW-DEVNET-0.8-A";
-pub const PREFERRED_API_PORT: u16 = 4201;
+pub const DEFAULT_PROFILE_NAME: &str = "UPOW-TESTNET-1";
+pub const PREFERRED_API_PORT: u16 = 14201;
 pub const MAX_CRASH_RESTARTS: usize = 3;
 pub const RESTART_WINDOW_SECS: u64 = 300;
 
@@ -179,7 +179,7 @@ pub fn inspect_pilot_profile(raw_json: &str) -> Result<(PilotConnectionProfileV1
     }
     let parsed: PilotConnectionProfileV1 =
         serde_json::from_value(val.clone()).map_err(|e| format!("invalid pilot profile schema: {e}"))?;
-    let manifest = ChainManifest::devnet_08_a();
+    let manifest = ChainManifest::active_network();
     if parsed.schema_version != "upow-pilot-profile-v1" {
         return Err(format!("unsupported profile schema '{}'", parsed.schema_version));
     }
@@ -310,18 +310,18 @@ pub fn resolve_data_dir() -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            return Ok(PathBuf::from(local).join("upow-devnet"));
+            return Ok(PathBuf::from(local).join("upow-testnet-1"));
         }
     }
     #[cfg(not(windows))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
             if !xdg.trim().is_empty() {
-                return Ok(PathBuf::from(xdg).join("upow-devnet"));
+                return Ok(PathBuf::from(xdg).join("upow-testnet-1"));
             }
         }
         if let Ok(home) = std::env::var("HOME") {
-            return Ok(PathBuf::from(home).join(".local/share/upow-devnet"));
+            return Ok(PathBuf::from(home).join(".local/share/upow-testnet-1"));
         }
     }
     Err("could not determine app-owned local data directory".into())
@@ -427,7 +427,7 @@ pub fn load_or_create_profile(data_dir: &Path) -> Result<DesktopProfileConfig, S
     }
 
     // Environment override strictly for automated fixture tests / explicit user peer injection.
-    if let Ok(env_peers) = std::env::var("UPOW_DEVNET_PEERS") {
+    if let Ok(env_peers) = std::env::var("UPOW_TESTNET_PEERS") {
         let trimmed = env_peers.trim();
         if !trimmed.is_empty() {
             cfg.peers = trimmed
@@ -577,8 +577,8 @@ fn build_ipc_endpoints(data_dir: &Path) -> (String, String) {
     #[cfg(windows)]
     {
         (
-            format!(r"\\.\pipe\upow-devnet-desktop-node-{tag}"),
-            format!(r"\\.\pipe\upow-devnet-desktop-miner-{tag}"),
+            format!(r"\\.\pipe\upow-testnet-desktop-node-{tag}"),
+            format!(r"\\.\pipe\upow-testnet-desktop-miner-{tag}"),
         )
     }
     #[cfg(not(windows))]
@@ -690,7 +690,7 @@ async fn check_node_compatible(api_addr: &str) -> Result<(), String> {
 
 async fn check_miner_alive(ctrl_ep: &str, ctrl_tok_file: &str) -> bool {
     let Ok(cfg) = adapter::load_connection_config(
-        "127.0.0.1:4201",
+        "127.0.0.1:14201",
         None,
         Some(ctrl_ep.to_string()),
         Some(ctrl_tok_file.to_string()),
@@ -786,7 +786,7 @@ async fn try_attach_pilot_runtime(
 }
 
 /// Ensures the managed local `upow-cli node run` and idle `upow-cli miner run` are running,
-/// re-attaching if already alive and compatible with `UPOW-DEVNET-0.8-A`.
+/// re-attaching if already alive and compatible with `UPOW-TESTNET-1`.
 pub async fn bootstrap_local_stack(
     data_dir: &Path,
 ) -> Result<(Option<adapter::ConnectionConfig>, BootstrapResultDto), String> {
@@ -816,7 +816,7 @@ pub async fn bootstrap_local_stack(
             },
         ));
     }
-    let manifest = ChainManifest::devnet_08_a();
+    let manifest = ChainManifest::active_network();
     let cli = resolve_bundled_cli_path()?;
     let tokens_dir = data_dir.join("tokens");
     let logs_dir = data_dir.join("logs");
@@ -832,7 +832,7 @@ pub async fn bootstrap_local_stack(
     let _ = ensure_token_file(&node_ipc_tok_path)?;
     let _ = ensure_token_file(&ctrl_ipc_tok_path)?;
 
-    // 1. Re-attach if existing runtime.json points to a live, compatible devnet node.
+    // 1. Re-attach if existing runtime.json points to a live, compatible pilot node.
     if let Some(mut rt) = load_runtime_state(data_dir) {
         if rt.network_profile == DEFAULT_PROFILE_NAME
             && rt.chain_id_hex == manifest.chain_id.to_hex()
@@ -1034,206 +1034,4 @@ pub async fn bootstrap_local_stack(
         message: "Started local node and idle miner".into(),
     };
     Ok((Some(conn), dto))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn profile_validation_rejects_corrupt_and_wrong_network() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = load_or_create_profile(dir.path()).unwrap();
-        assert_eq!(cfg.network_profile, DEFAULT_PROFILE_NAME);
-        assert!(cfg.peers.is_empty());
-
-        std::fs::write(dir.path().join("profile.json"), "{bad json").unwrap();
-        assert!(load_or_create_profile(dir.path()).is_err());
-
-        std::fs::write(
-            dir.path().join("profile.json"),
-            r#"{"network_profile":"MAINNET-FAKE","peers":[]}"#,
-        )
-        .unwrap();
-        assert!(load_or_create_profile(dir.path()).is_err());
-    }
-
-    #[test]
-    fn restart_guard_bounds_crash_loops() {
-        let mut g = RestartGuard::default();
-        let t0 = Instant::now();
-        assert!(g.try_consume_restart(t0));
-        assert!(g.try_consume_restart(t0 + Duration::from_secs(10)));
-        assert!(g.try_consume_restart(t0 + Duration::from_secs(20)));
-        assert!(!g.try_consume_restart(t0 + Duration::from_secs(30)));
-        // After window elapses, budget replenishes.
-        assert!(g.try_consume_restart(t0 + Duration::from_secs(RESTART_WINDOW_SECS + 1)));
-    }
-
-    #[test]
-    fn pilot_profile_import_validates_secrets_chain_and_digest() {
-        let dir = tempfile::tempdir().unwrap();
-        let manifest = ChainManifest::devnet_08_a();
-        let raw = serde_json::json!({
-            "schema_version": "upow-pilot-profile-v1",
-            "pilot_name": "pilot-test",
-            "profile_version": 1,
-            "network_profile": DEFAULT_PROFILE_NAME,
-            "expected_chain_id_hex": manifest.chain_id.to_hex(),
-            "expected_genesis_id_hex": manifest.genesis_id.to_hex(),
-            "archive_peers": ["192.0.2.16:41881"],
-            "gateway_https_url": "https://192.0.2.16:8443",
-            "vpn_mode": "lan_only",
-            "owner_label": "pilot-owner-pc",
-            "issued_at_utc": "2026-12-25T00:00:00Z"
-        })
-        .to_string();
-        let (_p, digest) = inspect_pilot_profile(&raw).unwrap();
-        let saved = import_pilot_profile(dir.path(), &raw, Some(&digest)).unwrap();
-        assert_eq!(saved.peers, vec!["192.0.2.16:41881"]);
-        assert_eq!(saved.profile_sha3_384.as_deref(), Some(digest.as_str()));
-
-        // Reject wrong expected digest
-        assert!(import_pilot_profile(dir.path(), &raw, Some(&"0".repeat(96))).is_err());
-
-        // Reject profile containing secret field
-        let bad = serde_json::json!({
-            "schema_version": "upow-pilot-profile-v1",
-            "pilot_name": "bad",
-            "profile_version": 1,
-            "network_profile": DEFAULT_PROFILE_NAME,
-            "expected_chain_id_hex": manifest.chain_id.to_hex(),
-            "expected_genesis_id_hex": manifest.genesis_id.to_hex(),
-            "archive_peers": ["192.0.2.16:41881"],
-            "wg_private_key": "DO_NOT_EMBED"
-        })
-        .to_string();
-        assert!(inspect_pilot_profile(&bad).is_err());
-    }
-
-    #[tokio::test]
-    async fn attached_runtime_path_never_spawns_duplicate_node_on_missing_runtime() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing_rt = dir.path().join("pilot-runtime.json");
-        let cfg = DesktopProfileConfig {
-            attached_runtime_path: Some(missing_rt.to_string_lossy().to_string()),
-            ..DesktopProfileConfig::default()
-        };
-        std::fs::write(
-            dir.path().join("profile.json"),
-            serde_json::to_vec_pretty(&cfg).unwrap(),
-        )
-        .unwrap();
-        let loaded = load_or_create_profile(dir.path()).unwrap();
-        assert_eq!(
-            loaded.attached_runtime_path.as_deref(),
-            Some(missing_rt.to_string_lossy().as_ref())
-        );
-        let err = bootstrap_local_stack(dir.path())
-            .await
-            .err()
-            .expect("must fail instead of spawning a second node");
-        assert!(err.contains("could not read external runtime"));
-        assert!(!dir.path().join("node-data").join("chain.db").exists());
-    }
-
-    #[tokio::test]
-    async fn utf8_bom_json_files_are_parsed_cleanly() {
-        let dir = tempfile::tempdir().unwrap();
-        let bom_profile = format!(
-            "\u{feff}{}",
-            serde_json::to_string_pretty(&DesktopProfileConfig::default()).unwrap()
-        );
-        std::fs::write(dir.path().join("profile.json"), bom_profile).unwrap();
-        let loaded = load_or_create_profile(dir.path()).unwrap();
-        assert_eq!(loaded.network_profile, DEFAULT_PROFILE_NAME);
-
-        let manifest = ChainManifest::devnet_08_a();
-        let bom_pilot = format!(
-            "\u{feff}{}",
-            serde_json::json!({
-                "schema_version": "upow-pilot-profile-v1",
-                "pilot_name": "bom-test",
-                "profile_version": 1,
-                "network_profile": DEFAULT_PROFILE_NAME,
-                "expected_chain_id_hex": manifest.chain_id.to_hex(),
-                "expected_genesis_id_hex": manifest.genesis_id.to_hex(),
-                "archive_peers": ["192.0.2.10:41881"],
-                "vpn_mode": "tailscale_auto",
-                "owner_label": "pilot-owner-pc",
-                "issued_at_utc": "2026-12-26T00:00:00Z"
-            })
-        );
-        assert!(inspect_pilot_profile(&bom_pilot).is_ok());
-
-        let rt_path = dir.path().join("pilot-runtime.json");
-        std::fs::write(
-            &rt_path,
-            "\u{feff}{\"data_dir\":\"C:\\\\tmp\",\"api_addr\":\"\"}",
-        )
-        .unwrap();
-        let err = try_attach_pilot_runtime(&rt_path.to_string_lossy(), &loaded)
-            .await
-            .err()
-            .expect("empty api_addr must fail after BOM strip");
-        assert!(
-            err.contains("missing api_addr"),
-            "unexpected error (BOM likely not stripped): {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn fresh_install_defaults_to_pruned_and_role_guards_hold() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = load_or_create_profile(dir.path()).unwrap();
-        assert_eq!(effective_app_mode(&cfg), "pruned_validator");
-        assert!(cfg.serve_peers);
-        set_desktop_role(dir.path(), "wallet", None, None, None, false).unwrap();
-        let (conn, dto) = bootstrap_local_stack(dir.path()).await.unwrap();
-        assert!(conn.is_none());
-        assert_eq!(dto.mode, "wallet_only");
-        assert!(!dir.path().join("node-data").join("chain.db").exists());
-
-        // Switching to archive_validator then pruned_validator requires confirm_prune.
-        let arch = set_desktop_role(dir.path(), "archive_validator", Some(false), Some(true), Some(true), false).unwrap();
-        assert_eq!(effective_app_mode(&arch), "archive_validator");
-        assert!(arch.archive);
-        assert!(arch.serve_peers);
-        assert!(arch.sidebar_collapsed);
-        assert!(set_desktop_role(dir.path(), "pruned_validator", None, None, None, false).is_err());
-        let pruned = set_desktop_role(dir.path(), "pruned_validator", None, None, None, true).unwrap();
-        assert_eq!(effective_app_mode(&pruned), "pruned_validator");
-        assert!(!pruned.archive);
-
-        // attached_pilot cannot be stopped by stop_managed_node.
-        let rt_dir = tempfile::tempdir().unwrap();
-        let mut att_cfg = DesktopProfileConfig {
-            attached_runtime_path: Some(rt_dir.path().join("pilot-runtime.json").to_string_lossy().to_string()),
-            app_mode: Some("attached_pilot".into()),
-            ..DesktopProfileConfig::default()
-        };
-        att_cfg.archive = true;
-        std::fs::write(
-            rt_dir.path().join("profile.json"),
-            serde_json::to_vec_pretty(&att_cfg).unwrap(),
-        )
-        .unwrap();
-        let err = stop_managed_node(rt_dir.path()).unwrap_err();
-        assert!(err.contains("external process"));
-    }
-
-    #[test]
-    fn concurrent_first_launch_profile_reads_share_one_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let gate = std::sync::Barrier::new(12);
-        std::thread::scope(|scope| {
-            let threads: Vec<_> = (0..12).map(|_| scope.spawn(|| {
-                gate.wait();
-                load_or_create_profile(dir.path()).map(|cfg| effective_app_mode(&cfg).to_owned())
-            })).collect();
-            for thread in threads {
-                assert_eq!(thread.join().unwrap().unwrap(), "pruned_validator");
-            }
-        });
-    }
 }

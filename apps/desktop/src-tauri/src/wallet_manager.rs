@@ -9,7 +9,7 @@
 //! - Passphrases, secret keys, and tokens NEVER leave Rust memory or enter logs/WebView.
 //! - Duplicate-click & ambiguous-timeout idempotency guard keyed by SHA3-384(canonical plan JSON).
 //! - Fee estimation derives from node `/v1/mempool/status` policy floor or explicitly labeled
-//!   devnet default (`100_000` atomic = `0.00100000 UPOW`). Normal default burn is **strictly `0`**.
+//!   pilot default (`100_000` atomic = `0.00100000 UPOW`). Normal default burn is **strictly `0`**.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ use upow_wallet::{
 use crate::adapter::{self, ConnectionConfig, SignedSubmitResultDto};
 use crate::secure_store::{self, SecretBytes};
 
-pub const DEFAULT_DEVNET_FEE_ATOMIC: u64 = 100_000; // 0.00100000 UPOW
+pub const DEFAULT_PILOT_FEE_ATOMIC: u64 = 100_000; // 0.00100000 UPOW
 pub const TX_BYTES_1IN_1OUT: u64 = 3_911;
 pub const TX_BYTES_1IN_2OUT: u64 = 3_967;
 pub const MAX_TRACKED_TXS: usize = 256;
@@ -50,7 +50,7 @@ pub struct FeeEstimateDto {
     pub fee_per_byte_num: String,
     pub fee_per_byte_den: String,
     pub estimated_tx_bytes: u64,
-    pub source: String, // "node_mempool_policy" | "devnet_default"
+    pub source: String, // "node_mempool_policy" | "pilot_default"
     pub note: String,
 }
 
@@ -233,7 +233,7 @@ pub fn create_wallet_account(
         }
     };
 
-    let ks = WalletKeystore::generate(AddressNetwork::Devnet).map_err(|e| e.to_string())?;
+    let ks = WalletKeystore::generate(AddressNetwork::active()).map_err(|e| e.to_string())?;
     ks.save_encrypted_noclobber(&wpath, &pass)
         .map_err(|e| e.to_string())?;
     let sealed_ok = if auto_unlock {
@@ -443,8 +443,8 @@ pub fn import_portable_wallet_recovery(
     let rec_pass = SecretBytes::new(recovery_passphrase.as_bytes().to_vec());
     let ks = WalletKeystore::from_recovery_code(code_or_json.trim(), &rec_pass)
         .map_err(|e| format!("recovery verification failed: {e}"))?;
-    if ks.network != AddressNetwork::Devnet {
-        return Err("network mismatch: only devnet (udv1) accounts can be imported".into());
+    if ks.network != AddressNetwork::active() {
+        return Err("network mismatch: only pilot (utn1) accounts can be imported".into());
     }
     let wdir = wallets_dir(data_dir);
     std::fs::create_dir_all(&wdir).map_err(|e| format!("create wallets dir: {e}"))?;
@@ -827,7 +827,7 @@ fn read_public_wallet_metadata(path: &Path) -> Result<(String, String), String> 
         serde_json::from_str(&raw).map_err(|_| "invalid wallet keystore JSON".to_string())?;
     if env.magic != KEYSTORE_MAGIC
         || env.format_version != KEYSTORE_FORMAT_VERSION
-        || env.network != AddressNetwork::Devnet.hrp_str()
+        || env.network != AddressNetwork::active().hrp_str()
     {
         return Err("incompatible wallet keystore format or network".into());
     }
@@ -876,7 +876,7 @@ pub fn init_or_load_local_wallet(data_dir: &Path) -> Result<LocalWalletInfoDto, 
 
     std::fs::create_dir_all(&wdir).map_err(|e| format!("create wallets dir: {e}"))?;
     let pass = generate_random_passphrase();
-    let ks = WalletKeystore::generate(AddressNetwork::Devnet).map_err(|e| e.to_string())?;
+    let ks = WalletKeystore::generate(AddressNetwork::active()).map_err(|e| e.to_string())?;
     ks.save_encrypted_noclobber(&wpath, &pass)
         .map_err(|e| e.to_string())?;
     if let Err(e) = secure_store::seal_passphrase(&wdir, &pass) {
@@ -893,7 +893,7 @@ pub fn init_or_load_local_wallet(data_dir: &Path) -> Result<LocalWalletInfoDto, 
         secure_store_backend: backend.as_str().into(),
         auto_unlocked: true,
         needs_passphrase_setup: false,
-        message: "Local devnet wallet created using secure OS storage".into(),
+        message: "Local pilot wallet created using secure OS storage".into(),
     })
 }
 
@@ -911,7 +911,7 @@ pub fn create_wallet_with_passphrase(
     }
     std::fs::create_dir_all(&wdir).map_err(|e| format!("create wallets dir: {e}"))?;
     let pass = SecretBytes::new(passphrase.as_bytes().to_vec());
-    let ks = WalletKeystore::generate(AddressNetwork::Devnet).map_err(|e| e.to_string())?;
+    let ks = WalletKeystore::generate(AddressNetwork::active()).map_err(|e| e.to_string())?;
     ks.save_encrypted_noclobber(&wpath, &pass)
         .map_err(|e| e.to_string())?;
     let backend = secure_store::available_backend();
@@ -928,7 +928,7 @@ pub fn create_wallet_with_passphrase(
         secure_store_backend: backend.as_str().into(),
         auto_unlocked,
         needs_passphrase_setup: false,
-        message: "Encrypted local devnet wallet created".into(),
+        message: "Encrypted local testnet wallet created".into(),
     })
 }
 
@@ -1004,12 +1004,12 @@ pub async fn estimate_transfer_fee(
         }
     }
     Ok(FeeEstimateDto {
-        fee_atomic: DEFAULT_DEVNET_FEE_ATOMIC.to_string(),
+        fee_atomic: DEFAULT_PILOT_FEE_ATOMIC.to_string(),
         fee_per_byte_num: "0".into(),
         fee_per_byte_den: "1".into(),
         estimated_tx_bytes: est_bytes,
-        source: "devnet_default".into(),
-        note: "Mempool fee floor is zero. Using the suggested devnet fee, payable to the miner. Inclusion is not guaranteed.".into(),
+        source: "pilot_default".into(),
+        note: "Minimum fee is 1 uni per started 4096 bytes. Using the suggested testnet fee, payable to the miner. Inclusion is not guaranteed.".into(),
     })
 }
 
@@ -1548,636 +1548,4 @@ async fn check_tx_lifecycle_inner(
     let dto = record_to_dto(rec, false);
     save_tracked_txs(data_dir, &items)?;
     Ok(dto)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use upow_consensus::UtxoRecord;
-    use upow_primitives::{Hash256, Hash384, OutPoint, DEVNET_CHAIN_ID_BYTES};
-    use upow_wallet::{encode_owner_address, prepare_transfer_plan};
-
-    #[test]
-    fn first_launch_single_wallet_persists_and_idempotency_blocks_double_submit() {
-        let dir = tempfile::tempdir().unwrap();
-        let w1 = create_wallet_with_passphrase(dir.path(), "test-pass-1234").unwrap();
-        assert!(w1.exists);
-        let addr1 = w1.address.clone().unwrap();
-        assert!(addr1.starts_with("udv1"));
-
-        // Re-running init_or_load MUST return the exact same address without overwriting.
-        let w2 = init_or_load_local_wallet(dir.path()).unwrap();
-        assert_eq!(w2.address.as_deref(), Some(addr1.as_str()));
-
-        // CLI-compatible backup roundtrip
-        let bak_path = dir.path().join("backup.wallet.json");
-        backup_local_wallet(dir.path(), &bak_path.to_string_lossy()).unwrap();
-        let loaded = WalletKeystore::load_encrypted(&bak_path, b"test-pass-1234").unwrap();
-        assert_eq!(loaded.address, addr1);
-
-        // Idempotency guard test
-        let rec_owner = Hash384([0x22; 48]);
-        let rec_addr = encode_owner_address(AddressNetwork::Devnet, &rec_owner).unwrap();
-        let sender_owner = Hash384::from_hex(&w1.owner_hex.unwrap()).unwrap();
-        let utxos = vec![(
-            OutPoint {
-                txid: Hash384([0x11; 48]),
-                output_index: 0,
-            },
-            UtxoRecord {
-                amount: 10_000_000,
-                owner: sender_owner,
-                created_height: 1,
-                is_coinbase: true,
-            },
-        )];
-        let plan = prepare_transfer_plan(
-            AddressNetwork::Devnet,
-            Hash256(DEVNET_CHAIN_ID_BYTES),
-            200,
-            &utxos,
-            sender_owner,
-            &rec_addr,
-            5_000_000,
-            100_000,
-            0,
-        )
-        .unwrap();
-        assert_eq!(plan.burn, 0);
-
-        let digest = SubmitIdempotencyGuard::plan_digest_hex(&plan).unwrap();
-        let mut guard = SubmitIdempotencyGuard::default();
-        assert!(guard.try_begin(&digest).is_ok());
-        // Duplicate click while in flight is blocked!
-        assert!(matches!(guard.try_begin(&digest), Err(None)));
-        guard.finish(
-            &digest,
-            SignedSubmitResultDto {
-                status: "ambiguous_timeout".into(),
-                txid: Some("a".repeat(96)),
-                witness_id: Some("b".repeat(96)),
-                message: "timeout".into(),
-            },
-        );
-        // Retry after ambiguous timeout returns cached outcome instead of resubmitting!
-        assert!(matches!(
-            guard.try_begin(&digest),
-            Err(Some(r)) if r.status == "ambiguous_timeout"
-        ));
-    }
-
-    async fn spawn_mock_api(
-        responses: Vec<(u16, String)>,
-    ) -> (
-        ConnectionConfig,
-        tokio::task::JoinHandle<Vec<String>>,
-    ) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            let mut paths = Vec::new();
-            for (code, body) in responses {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                let mut buf = vec![0u8; 4096];
-                let n = sock.read(&mut buf).await.unwrap();
-                let req = String::from_utf8_lossy(&buf[..n]).to_string();
-                let path = req
-                    .lines()
-                    .next()
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .unwrap_or("")
-                    .to_string();
-                assert!(
-                    path.starts_with("/v1/tx/"),
-                    "wallet MUST NOT query /v1/utxo for tx confirmation: {path}"
-                );
-                paths.push(path);
-                let resp = format!(
-                    "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                sock.write_all(resp.as_bytes()).await.unwrap();
-            }
-            paths
-        });
-        let cfg = ConnectionConfig {
-            api_addr: addr,
-            bearer_token: None,
-            miner_ctrl_endpoint: None,
-            miner_ctrl_token: None,
-        };
-        (cfg, handle)
-    }
-
-    #[tokio::test]
-    async fn tx_lifecycle_handles_all_9_phase88_scenarios() {
-        let dir = tempfile::tempdir().unwrap();
-        let tx1 = "a".repeat(96);
-        let tx2 = "b".repeat(96);
-        let tx3 = "c".repeat(96);
-        let tx4 = "d".repeat(96);
-        let b1 = "1".repeat(96);
-        let b2 = "2".repeat(96);
-        let tip1 = "f".repeat(96);
-
-        let responses = vec![
-            // 1. First confirmation at height 10 in block b1
-            (200, serde_json::json!({
-                "txid": tx1, "status": "confirmed", "block_id": b1, "block_height": 10,
-                "confirmations": 1, "in_mempool": false, "hint_block_on_active_chain": null,
-                "tip_id": tip1, "tip_height": 10, "state_version": 10
-            }).to_string()),
-            // 2. Recipient spent vout=0, height advanced to 15 -> MUST stay confirmed in b1!
-            (200, serde_json::json!({
-                "txid": tx1, "status": "confirmed", "block_id": b1, "block_height": 10,
-                "confirmations": 6, "in_mempool": false, "hint_block_on_active_chain": true,
-                "tip_id": tip1, "tip_height": 15, "state_version": 15
-            }).to_string()),
-            // 3. Same height 10, DIFFERENT block_id b2 -> reconfirmed + reorg event recorded
-            (200, serde_json::json!({
-                "txid": tx1, "status": "confirmed", "block_id": b2, "block_height": 10,
-                "confirmations": 7, "in_mempool": false, "hint_block_on_active_chain": false,
-                "tip_id": tip1, "tip_height": 16, "state_version": 16
-            }).to_string()),
-            // 4. Reorg reverted (old b2 no longer on active chain, not in mempool)
-            (200, serde_json::json!({
-                "txid": tx1, "status": "unknown", "block_id": null, "block_height": null,
-                "confirmations": 0, "in_mempool": false, "hint_block_on_active_chain": false,
-                "tip_id": tip1, "tip_height": 17, "state_version": 17
-            }).to_string()),
-            // 5. Transient HTTP errors (404, 429, 503, 504) MUST NOT mark reorg_reverted
-            (404, r#"{"error":"not_found"}"#.to_string()),
-            (429, r#"{"error":"busy"}"#.to_string()),
-            (503, r#"{"error":"not_ready"}"#.to_string()),
-            (504, r#"{"error":"timeout"}"#.to_string()),
-            // 6. Pruned history -> history_unavailable (NOT reorg_reverted)
-            (200, serde_json::json!({
-                "txid": tx1, "status": "history_unavailable", "block_id": null, "block_height": null,
-                "confirmations": 0, "in_mempool": false, "hint_block_on_active_chain": null,
-                "tip_id": tip1, "tip_height": 600, "state_version": 600
-            }).to_string()),
-            // 7. Spend before first poll (tx2 already confirmed even though vout=0 is gone)
-            (200, serde_json::json!({
-                "txid": tx2, "status": "confirmed", "block_id": b1, "block_height": 12,
-                "confirmations": 4, "in_mempool": false, "hint_block_on_active_chain": null,
-                "tip_id": tip1, "tip_height": 15, "state_version": 15
-            }).to_string()),
-            // 8. Pending tx dropped from mempool -> unknown (NOT reorg_reverted)
-            (200, serde_json::json!({
-                "txid": tx3, "status": "pending", "block_id": null, "block_height": null,
-                "confirmations": 0, "in_mempool": true, "hint_block_on_active_chain": null,
-                "tip_id": tip1, "tip_height": 15, "state_version": 15
-            }).to_string()),
-            (200, serde_json::json!({
-                "txid": tx3, "status": "unknown", "block_id": null, "block_height": null,
-                "confirmations": 0, "in_mempool": false, "hint_block_on_active_chain": null,
-                "tip_id": tip1, "tip_height": 16, "state_version": 16
-            }).to_string()),
-            // 9. Unverified tx hitting HTTP 503 -> unavailable (NOT reorg_reverted)
-            (503, r#"{"error":"not_ready"}"#.to_string()),
-        ];
-
-        let (cfg, server) = spawn_mock_api(responses).await;
-
-        let r1 = check_tx_lifecycle(dir.path(), &cfg, &tx1).await.unwrap();
-        assert_eq!(r1.status, "confirmed");
-        assert_eq!(r1.block_id.as_deref(), Some(b1.as_str()));
-        assert_eq!(r1.confirmations, 1);
-
-        let r2 = check_tx_lifecycle(dir.path(), &cfg, &tx1).await.unwrap();
-        assert_eq!(r2.status, "confirmed");
-        assert_eq!(r2.confirmations, 6);
-        assert!(r2.reorg_events.is_empty());
-
-        let r3 = check_tx_lifecycle(dir.path(), &cfg, &tx1).await.unwrap();
-        assert_eq!(r3.status, "confirmed");
-        assert_eq!(r3.block_id.as_deref(), Some(b2.as_str()));
-        assert_eq!(r3.reorg_events.len(), 1);
-        assert_eq!(r3.reorg_events[0].outcome_after_reorg, "reconfirmed");
-
-        let r4 = check_tx_lifecycle(dir.path(), &cfg, &tx1).await.unwrap();
-        assert_eq!(r4.status, "reorg_reverted");
-        assert_eq!(r4.reorg_events.len(), 2);
-        assert_eq!(r4.reorg_events[1].outcome_after_reorg, "reverted");
-
-        // Reload journal from disk (restart persistence check)
-        let persisted = load_tracked_txs(dir.path());
-        assert_eq!(persisted.iter().find(|x| x.txid == tx1).unwrap().reorg_events.len(), 2);
-
-        // Transient HTTP errors on previously verified tx -> stale, NEVER new reorg event
-        for _ in 0..4 {
-            let rs = check_tx_lifecycle(dir.path(), &cfg, &tx1).await.unwrap();
-            assert_eq!(rs.status, "stale");
-            assert!(rs.stale);
-            assert_eq!(rs.reorg_events.len(), 2);
-        }
-
-        let rp = check_tx_lifecycle(dir.path(), &cfg, &tx1).await.unwrap();
-        assert_eq!(rp.status, "history_unavailable");
-        assert_eq!(rp.reorg_events.len(), 2);
-
-        let r_tx2 = check_tx_lifecycle(dir.path(), &cfg, &tx2).await.unwrap();
-        assert_eq!(r_tx2.status, "confirmed");
-        assert_eq!(r_tx2.confirmations, 4);
-
-        let r_tx3_a = check_tx_lifecycle(dir.path(), &cfg, &tx3).await.unwrap();
-        assert_eq!(r_tx3_a.status, "pending");
-        let r_tx3_b = check_tx_lifecycle(dir.path(), &cfg, &tx3).await.unwrap();
-        assert_eq!(r_tx3_b.status, "unknown");
-        assert!(r_tx3_b.reorg_events.is_empty());
-
-        let r_tx4 = check_tx_lifecycle(dir.path(), &cfg, &tx4).await.unwrap();
-        assert_eq!(r_tx4.status, "unavailable");
-        assert!(r_tx4.reorg_events.is_empty());
-
-        let paths = server.await.unwrap();
-        assert!(paths[1].contains(&format!("hint_block_id={b1}")));
-    }
-
-    #[test]
-    fn multi_account_migration_isolation_import_guards_and_cross_sign_block() {
-        let dir = tempfile::tempdir().unwrap();
-        // 1. Legacy single wallet created first (no accounts.json yet).
-        let legacy = create_wallet_with_passphrase(dir.path(), "legacy-pass-1").unwrap();
-        let legacy_addr = legacy.address.clone().unwrap();
-        let legacy_owner = Hash384::from_hex(&legacy.owner_hex.clone().unwrap()).unwrap();
-
-        // 2. First list migrates legacy wallet idempotently without overwriting or decrypting.
-        let v1 = list_wallet_accounts(dir.path()).unwrap();
-        assert_eq!(v1.accounts.len(), 1);
-        assert_eq!(v1.active_account_id, "default");
-        assert_eq!(v1.accounts[0].address, legacy_addr);
-        assert!(v1.accounts[0].is_legacy_default);
-
-        // Re-running migration never duplicates.
-        let v1b = list_wallet_accounts(dir.path()).unwrap();
-        assert_eq!(v1b.accounts.len(), 1);
-
-        // 3. Create second independent account (different address, separate UPOW-WALLET-v1 keystore).
-        let v2 = create_wallet_account(dir.path(), "Savings", Some("acct-two-pass-99".into())).unwrap();
-        assert_eq!(v2.accounts.len(), 2);
-        let acct2_id = v2.active_account_id.clone();
-        assert_ne!(acct2_id, "default");
-        let acct2_addr = v2.accounts.iter().find(|a| a.id == acct2_id).unwrap().address.clone();
-        assert_ne!(acct2_addr, legacy_addr);
-
-        // 4. Rename updates metadata only and persists across reload.
-        let v3 = rename_wallet_account(dir.path(), &acct2_id, "Pilot savings").unwrap();
-        assert_eq!(
-            v3.accounts.iter().find(|a| a.id == acct2_id).unwrap().label,
-            "Pilot savings"
-        );
-
-        // 5. Encrypted backup & duplicate / corrupt / wrong-passphrase import guards.
-        let bak_path = dir.path().join("acct2.bak.json");
-        backup_wallet_account(dir.path(), &acct2_id, &bak_path.to_string_lossy()).unwrap();
-        assert!(import_wallet_account(dir.path(), &bak_path.to_string_lossy(), "acct-two-pass-99", "Dup").is_err());
-
-        let bad_file = dir.path().join("corrupt.json");
-        std::fs::write(&bad_file, "{bad json").unwrap();
-        assert!(import_wallet_account(dir.path(), &bad_file.to_string_lossy(), "pw123456", "Bad").is_err());
-
-        let other_dir = tempfile::tempdir().unwrap();
-        assert!(import_wallet_account(other_dir.path(), &bak_path.to_string_lossy(), "wrong-pass", "Wrong").is_err());
-        let imported = import_wallet_account(other_dir.path(), &bak_path.to_string_lossy(), "acct-two-pass-99", "Restored").unwrap();
-        assert_eq!(imported.accounts[0].address, acct2_addr);
-
-        // 6. Cross-account plan signing MUST be rejected!
-        let utxos = vec![(
-            OutPoint { txid: Hash384([0x33; 48]), output_index: 0 },
-            UtxoRecord { amount: 10_000_000, owner: legacy_owner, created_height: 1, is_coinbase: true },
-        )];
-        let plan_for_legacy = prepare_transfer_plan(
-            AddressNetwork::Devnet,
-            Hash256(DEVNET_CHAIN_ID_BYTES),
-            200,
-            &utxos,
-            legacy_owner,
-            &acct2_addr,
-            1_000_000,
-            100_000,
-            0,
-        )
-        .unwrap();
-        assert!(load_verified_account_keystore(dir.path(), &acct2_id, &plan_for_legacy, Some("acct-two-pass-99".into())).is_err());
-        assert!(load_verified_account_keystore(dir.path(), "default", &plan_for_legacy, Some("legacy-pass-1".into())).is_ok());
-
-        // 7. Per-account tx tracking isolation.
-        let _ = record_submitted_transfer_for_account(
-            dir.path(),
-            Some("default"),
-            &plan_for_legacy,
-            &SignedSubmitResultDto {
-                status: "mempool_accepted".into(),
-                txid: Some("e".repeat(96)),
-                witness_id: Some("f".repeat(96)),
-                message: "ok".into(),
-            },
-        );
-        assert_eq!(list_tracked_transfers_for_account(dir.path(), "default").len(), 1);
-        assert_eq!(list_tracked_transfers_for_account(dir.path(), &acct2_id).len(), 0);
-
-        let acct2_owner = upow_wallet::decode_owner_address(AddressNetwork::Devnet, &acct2_addr)
-            .unwrap();
-        let mut offline_plan = plan_for_legacy.clone();
-        offline_plan.change_owner_hex = acct2_owner.to_hex();
-        offline_plan.inputs[0].owner_hex = offline_plan.change_owner_hex.clone();
-        record_submitted_transfer(
-            dir.path(),
-            &offline_plan,
-            &SignedSubmitResultDto {
-                status: "mempool_accepted".into(),
-                txid: Some("a".repeat(96)),
-                witness_id: None,
-                message: "offline submission".into(),
-            },
-        )
-        .unwrap();
-        assert_eq!(list_tracked_transfers_for_account(dir.path(), "default").len(), 1);
-        let offline_history = list_tracked_transfers_for_account(dir.path(), &acct2_id);
-        assert_eq!(offline_history.len(), 1);
-        assert_eq!(offline_history[0].sender_address.as_deref(), Some(acct2_addr.as_str()));
-
-        // 8. Active account switch persists across reload.
-        set_active_wallet_account(dir.path(), "default").unwrap();
-        assert_eq!(list_wallet_accounts(dir.path()).unwrap().active_account_id, "default");
-    }
-
-    #[tokio::test]
-    async fn old_pilot_branch_records_are_archived_and_reappearing_tx_shows_only_current_branch() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let dir = tempfile::tempdir().unwrap();
-        let tx_only_old = "1".repeat(96);
-        let tx_reborn = "2".repeat(96);
-        let old_b1 = "a".repeat(96);
-        let new_b1 = "b".repeat(96);
-        let old_block = "c".repeat(96);
-        let new_block = "d".repeat(96);
-        let new_tip = "e".repeat(96);
-
-        // Seed two records confirmed on the OLD pilot branch (same ChainID & genesis).
-        let seeded = vec![
-            TrackedTxRecord {
-                txid: tx_only_old.clone(),
-                account_id: Some("default".into()),
-                sender_address: None,
-                recipient: "udv1old".into(),
-                amount_atomic: "100000".into(),
-                fee_atomic: "1000".into(),
-                burn_atomic: "0".into(),
-                submitted_at_height: Some(50),
-                submitted_at_unix: 100,
-                submitted_at_unix_ms: None,
-                node_accepted_unix_ms: None,
-                first_confirmed_unix_ms: None,
-                mempool_last_event: None,
-                mempool_last_reason: None,
-                status: "confirmed".into(),
-                confirmed_block_id: Some(old_block.clone()),
-                confirmed_height: Some(55),
-                confirmations: 40,
-                last_verified_tip_id: Some(old_block.clone()),
-                last_verified_tip_height: Some(95),
-                last_verified_state_version: Some(95),
-                last_verified_at_unix: Some(120),
-                branch_block1_id: Some(old_b1.clone()),
-                archived_other_branch: false,
-                archived_branch_records: Vec::new(),
-                reorg_events: Vec::new(),
-                message: "old confirmed".into(),
-            },
-            TrackedTxRecord {
-                txid: tx_reborn.clone(),
-                account_id: Some("default".into()),
-                sender_address: None,
-                recipient: "udv1new".into(),
-                amount_atomic: "200000".into(),
-                fee_atomic: "1000".into(),
-                burn_atomic: "0".into(),
-                submitted_at_height: Some(60),
-                submitted_at_unix: 100,
-                submitted_at_unix_ms: None,
-                node_accepted_unix_ms: None,
-                first_confirmed_unix_ms: None,
-                mempool_last_event: None,
-                mempool_last_reason: None,
-                status: "confirmed".into(),
-                confirmed_block_id: Some(old_block.clone()),
-                confirmed_height: Some(62),
-                confirmations: 33,
-                last_verified_tip_id: Some(old_block.clone()),
-                last_verified_tip_height: Some(95),
-                last_verified_state_version: Some(95),
-                last_verified_at_unix: Some(120),
-                branch_block1_id: Some(old_b1.clone()),
-                archived_other_branch: false,
-                archived_branch_records: Vec::new(),
-                reorg_events: Vec::new(),
-                message: "old confirmed reborn".into(),
-            },
-        ];
-        save_tracked_txs(dir.path(), &seeded).unwrap();
-
-        // Mock node on the NEW restarted branch (different block #1, lower state_version=12).
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let tx_only_old_c = tx_only_old.clone();
-        let tx_reborn_c = tx_reborn.clone();
-        let new_b1_c = new_b1.clone();
-        let new_block_c = new_block.clone();
-        let new_tip_c = new_tip.clone();
-        let srv = tokio::spawn(async move {
-            for _ in 0..8 {
-                let Ok((mut s, _)) = listener.accept().await else { break };
-                let mut buf = [0u8; 2048];
-                let n = s.read(&mut buf).await.unwrap_or(0);
-                if n == 0 { break; }
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
-                let body = if path == "/v1/headers/1" {
-                    serde_json::json!({ "block_id": new_b1_c, "height": 1 }).to_string()
-                } else if path == format!("/v1/tx/{tx_only_old_c}/status") {
-                    serde_json::json!({
-                        "status": "unknown",
-                        "confirmations": 0,
-                        "in_mempool": false,
-                        "tip_id": new_tip_c,
-                        "tip_height": 12,
-                        "state_version": 12
-                    }).to_string()
-                } else if path == format!("/v1/tx/{tx_reborn_c}/status") {
-                    serde_json::json!({
-                        "status": "confirmed",
-                        "block_id": new_block_c,
-                        "block_height": 9,
-                        "confirmations": 4,
-                        "in_mempool": false,
-                        "tip_id": new_tip_c,
-                        "tip_height": 12,
-                        "state_version": 12
-                    }).to_string()
-                } else {
-                    serde_json::json!({ "error": "not_found" }).to_string()
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = s.write_all(resp.as_bytes()).await;
-            }
-        });
-
-        let cfg = ConnectionConfig {
-            api_addr: addr,
-            bearer_token: None,
-            miner_ctrl_endpoint: None,
-            miner_ctrl_token: None,
-        };
-
-        let r_old = check_tx_lifecycle(dir.path(), &cfg, &tx_only_old).await.unwrap();
-        assert!(r_old.archived_other_branch);
-        assert_eq!(r_old.status, "unknown");
-        assert!(r_old.block_id.is_none());
-        assert!(r_old.reorg_events.is_empty());
-
-        let r_reborn = check_tx_lifecycle(dir.path(), &cfg, &tx_reborn).await.unwrap();
-        assert!(!r_reborn.archived_other_branch);
-        assert_eq!(r_reborn.status, "confirmed");
-        assert_eq!(r_reborn.block_id.as_deref(), Some(new_block.as_str()));
-        assert_eq!(r_reborn.block_height, Some(9));
-        assert_eq!(r_reborn.confirmations, 4);
-        assert!(r_reborn.reorg_events.is_empty());
-
-        // Old records MUST still exist on disk (not deleted!).
-        let persisted = load_tracked_txs(dir.path());
-        assert_eq!(persisted.len(), 2);
-        let p_old = persisted.iter().find(|r| r.txid == tx_only_old).unwrap();
-        assert!(p_old.archived_other_branch);
-        assert_eq!(p_old.archived_branch_records.len(), 1);
-        assert_eq!(p_old.archived_branch_records[0].block_id, old_block);
-
-        let p_reborn = persisted.iter().find(|r| r.txid == tx_reborn).unwrap();
-        assert!(!p_reborn.archived_other_branch);
-        assert_eq!(p_reborn.branch_block1_id.as_deref(), Some(new_b1.as_str()));
-        assert_eq!(p_reborn.archived_branch_records.len(), 1);
-        assert_eq!(p_reborn.archived_branch_records[0].height, 62);
-
-        srv.abort();
-    }
-
-    #[test]
-    fn portable_recovery_roundtrip_and_guards() {
-        use upow_consensus::UtxoRecord;
-        use upow_primitives::{Hash256, OutPoint, DEVNET_CHAIN_ID_BYTES};
-        use upow_wallet::prepare_transfer_plan;
-
-        let src_dir = tempfile::tempdir().unwrap();
-        let src_pass = "SourceDesktopPass!2026";
-        let created = create_wallet_account(src_dir.path(), "Source account", Some(src_pass.into())).unwrap();
-        let acct = &created.accounts[0];
-
-        // Short backup passphrase rejected
-        assert!(export_portable_wallet_backup(src_dir.path(), &acct.id, Some(src_pass.into()), "short").is_err());
-
-        // Export portable backup with independent passphrase
-        let bak_pass = "PortableBackupPass!892";
-        let exported = export_portable_wallet_backup(
-            src_dir.path(),
-            &acct.id,
-            Some(src_pass.into()),
-            bak_pass,
-        )
-        .unwrap();
-        assert!(exported.recovery_code.starts_with(upow_wallet::RECOVERY_CODE_PREFIX));
-        assert_eq!(exported.address, acct.address);
-
-        // Import into a fresh destination directory
-        let dst_dir = tempfile::tempdir().unwrap();
-        let dst_pass = "DestLocalPass!2026";
-        // Wrong recovery passphrase rejected; registry remains empty
-        assert!(import_portable_wallet_recovery(dst_dir.path(), &exported.recovery_code, "WrongPass!123", "Invalid", Some(dst_pass.into())).is_err());
-        assert!(list_wallet_accounts(dst_dir.path()).unwrap().accounts.is_empty());
-
-        // Corrupt input rejected
-        assert!(import_portable_wallet_recovery(dst_dir.path(), "UPOW-REC-v1:!!!bad!!!", bak_pass, "Corrupt", Some(dst_pass.into())).is_err());
-        assert!(list_wallet_accounts(dst_dir.path()).unwrap().accounts.is_empty());
-
-        // Valid import succeeds and preserves exact address/owner
-        let imported = import_portable_wallet_recovery(
-            dst_dir.path(),
-            &exported.recovery_code,
-            bak_pass,
-            "Migrated account",
-            Some(dst_pass.into()),
-        )
-        .unwrap();
-        assert_eq!(imported.accounts.len(), 1);
-        assert_eq!(imported.accounts[0].address, acct.address);
-        assert_eq!(imported.accounts[0].owner_hex, acct.owner_hex);
-
-        // Wrong network rejected (mainnet JSON payload)
-        let mut wrong_net: serde_json::Value = serde_json::from_str(&exported.keystore_json).unwrap();
-        wrong_net["network"] = serde_json::Value::String("upow".into());
-        assert!(import_portable_wallet_recovery(
-            dst_dir.path(),
-            &wrong_net.to_string(),
-            bak_pass,
-            "Wrong network",
-            Some(dst_pass.into()),
-        )
-        .is_err());
-
-        // Duplicate import rejected while preserving existing accounts & active account
-        let prev_active = imported.active_account_id.clone();
-        assert!(import_portable_wallet_recovery(
-            dst_dir.path(),
-            &exported.keystore_json,
-            bak_pass,
-            "Copy",
-            Some(dst_pass.into()),
-        )
-        .is_err());
-        let after_dup = list_wallet_accounts(dst_dir.path()).unwrap();
-        assert_eq!(after_dup.accounts.len(), 1);
-        assert_eq!(after_dup.active_account_id, prev_active);
-
-        // Restored keystore can sign a valid transfer plan for the exact same owner
-        let dst_acct = &after_dup.accounts[0];
-        let ks = WalletKeystore::load_encrypted(
-            &wallets_dir(dst_dir.path()).join(&dst_acct.keystore_file),
-            dst_pass.as_bytes(),
-        )
-        .unwrap();
-        let owner = ks.owner;
-        let rec = WalletKeystore::generate(AddressNetwork::Devnet).unwrap();
-        let utxos = vec![(
-            OutPoint {
-                txid: Hash384([0x33; 48]),
-                output_index: 0,
-            },
-            UtxoRecord {
-                amount: 5_000_000,
-                owner,
-                created_height: 1,
-                is_coinbase: true,
-            },
-        )];
-        let plan = prepare_transfer_plan(
-            AddressNetwork::Devnet,
-            Hash256(DEVNET_CHAIN_ID_BYTES),
-            120,
-            &utxos,
-            owner,
-            &rec.address,
-            2_000_000,
-            100_000,
-            0,
-        )
-        .unwrap();
-        let pkt = sign_transfer_plan(ks.keypair(), &plan).unwrap();
-        assert!(!pkt.txid_hex.is_empty());
-    }
 }

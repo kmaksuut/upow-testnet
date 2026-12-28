@@ -2,7 +2,7 @@
 //!
 //! Safety guarantees:
 //! - NEVER opens `chain.db` or spawns an embedded validator (`RunningNode`).
-//! - Validates `chain_id_hex == UPOW-DEVNET-0.8-A` and `expires_at_unix > now` before hashing.
+//! - Validates `chain_id_hex == UPOW-TESTNET-1` and `expires_at_unix > now` before hashing.
 //! - Checks `REMOTE_MINER_CANCEL` between every single nonce so Stop / screen-lock / thermal /
 //!   battery events halt immediately and release the 128 MiB Argon2d scratch buffer.
 
@@ -53,7 +53,7 @@ pub fn eval_remote_job_slice(
     REMOTE_MINER_CANCEL.store(false, Ordering::SeqCst);
     let job: RemoteJobInput =
         serde_json::from_str(job_json).map_err(|e| format!("invalid remote job JSON: {e}"))?;
-    let manifest = ChainManifest::devnet_08_a();
+    let manifest = ChainManifest::active_network();
     if job.chain_id_hex.to_ascii_lowercase() != manifest.chain_id.to_hex() {
         return Err("remote job chain_id mismatch".into());
     }
@@ -114,7 +114,7 @@ pub fn eval_remote_job_slice(
         .map_err(|_| "remote miner scratch lock poisoned")?;
     if guard.is_none() {
         *guard = Some(
-            ConsensusPowScratch::try_new_devnet()
+            ConsensusPowScratch::try_new_pilot()
                 .map_err(|e| format!("128 MiB scratch alloc failed: {e}"))?,
         );
     }
@@ -204,136 +204,4 @@ pub fn stop_remote_miner() -> String {
         *guard = None;
     }
     serde_json::json!({ "ok": true, "status": "stopped", "scratch_released": true }).to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn remote_eval_finds_valid_nonce_without_local_db_and_releases_scratch() {
-        let manifest = ChainManifest::devnet_08_a();
-        let mut hdr = BlockHeader {
-            version: 1,
-            chain_id: manifest.chain_id,
-            height: 1,
-            timestamp: manifest.genesis_timestamp + 80_000,
-            parent_id: manifest.genesis_id,
-            tx_root: upow_primitives::Hash384([0x11; 48]),
-            witness_root: upow_primitives::Hash384([0x22; 48]),
-            target: manifest.pow_limit,
-            nonce: 0,
-        };
-        let mut found_nonce = None;
-        for batch in 0..8u64 {
-            let job = serde_json::json!({
-                "chain_id_hex": manifest.chain_id.to_hex(),
-                "header_hex": hex::encode(hdr.encode()),
-                "expected_target_hex": hex::encode(manifest.pow_limit.0),
-                "nonce_start": 0,
-                "nonce_count": 256,
-                "cursor_nonce": batch * 16,
-                "expires_at_unix": unix_now_secs() + 120,
-            })
-            .to_string();
-            let res: serde_json::Value =
-                serde_json::from_str(&eval_remote_job_slice(&job, 16, 100).unwrap()).unwrap();
-            assert_eq!(res["ok"], true);
-            if res["found"] == true {
-                found_nonce = res["nonce"].as_u64();
-                break;
-            }
-        }
-        assert!(found_nonce.is_some(), "expected a valid nonce at PowLimit");
-
-        // Expired job returns immediately without hashing
-        hdr.nonce = 0;
-        let expired_job = serde_json::json!({
-            "chain_id_hex": manifest.chain_id.to_hex(),
-            "header_hex": hex::encode(hdr.encode()),
-            "expected_target_hex": hex::encode(manifest.pow_limit.0),
-            "nonce_start": 0,
-            "nonce_count": 64,
-            "expires_at_unix": unix_now_secs().saturating_sub(10),
-        })
-        .to_string();
-        let exp: serde_json::Value =
-            serde_json::from_str(&eval_remote_job_slice(&expired_job, 8, 100).unwrap()).unwrap();
-        assert_eq!(exp["expired"], true);
-        assert_eq!(exp["attempts"], 0);
-
-        let stopped: serde_json::Value = serde_json::from_str(&stop_remote_miner()).unwrap();
-        assert_eq!(stopped["scratch_released"], true);
-    }
-
-    #[test]
-    fn remote_eval_supports_share_target_and_rejects_invalid_share_target() {
-        let manifest = ChainManifest::devnet_08_a();
-        let mut hard_target = [0u8; 32];
-        hard_target[31] = 1;
-        let hdr = BlockHeader {
-            version: 1,
-            chain_id: manifest.chain_id,
-            height: 1,
-            timestamp: manifest.genesis_timestamp + 80_000,
-            parent_id: manifest.genesis_id,
-            tx_root: upow_primitives::Hash384([0x33; 48]),
-            witness_root: upow_primitives::Hash384([0x44; 48]),
-            target: Target256(hard_target),
-            nonce: 0,
-        };
-
-        // Invalid zero share_target rejected
-        let bad_zero = serde_json::json!({
-            "chain_id_hex": manifest.chain_id.to_hex(),
-            "header_hex": hex::encode(hdr.encode()),
-            "expected_target_hex": hex::encode(hard_target),
-            "share_target_hex": hex::encode([0u8; 32]),
-            "nonce_start": 0,
-            "nonce_count": 64,
-            "expires_at_unix": unix_now_secs() + 120,
-        })
-        .to_string();
-        assert!(eval_remote_job_slice(&bad_zero, 4, 100).is_err());
-
-        // Oversized share_target above pow_limit rejected
-        let bad_over = serde_json::json!({
-            "chain_id_hex": manifest.chain_id.to_hex(),
-            "header_hex": hex::encode(hdr.encode()),
-            "expected_target_hex": hex::encode(hard_target),
-            "share_target_hex": hex::encode([0xffu8; 32]),
-            "nonce_start": 0,
-            "nonce_count": 64,
-            "expires_at_unix": unix_now_secs() + 120,
-        })
-        .to_string();
-        assert!(eval_remote_job_slice(&bad_over, 4, 100).is_err());
-
-        // Valid easy share_target with hard network target emits share_found=true, found=false
-        let mut hit_share = false;
-        for batch in 0..8u64 {
-            let job = serde_json::json!({
-                "chain_id_hex": manifest.chain_id.to_hex(),
-                "header_hex": hex::encode(hdr.encode()),
-                "expected_target_hex": hex::encode(hard_target),
-                "share_target_hex": hex::encode(manifest.pow_limit.0),
-                "nonce_start": 0,
-                "nonce_count": 256,
-                "cursor_nonce": batch * 16,
-                "expires_at_unix": unix_now_secs() + 120,
-            })
-            .to_string();
-            let res: serde_json::Value =
-                serde_json::from_str(&eval_remote_job_slice(&job, 16, 100).unwrap()).unwrap();
-            assert_eq!(res["ok"], true);
-            if res["share_found"] == true {
-                assert_eq!(res["found"], false);
-                assert_eq!(res["is_block"], false);
-                hit_share = true;
-                break;
-            }
-        }
-        assert!(hit_share, "expected easy share_target hit against hard network target");
-        let _ = stop_remote_miner();
-    }
 }

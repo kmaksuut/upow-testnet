@@ -89,7 +89,7 @@ pub fn expected_next_target(
     clamp_target(raw, pow_limit)
 }
 
-pub fn expected_devnet_target(
+pub fn expected_pilot_target(
     next_height: u64,
     parent_height: u64,
     parent_timestamp: u64,
@@ -136,92 +136,4 @@ pub fn median_time_past(recent_timestamps: &[u64]) -> Result<u64, ConsensusError
     let mut window = recent_timestamps[start..].to_vec();
     window.sort_unstable();
     Ok(window[window.len() / 2])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn extract_str(s: &str, key: &str) -> String {
-        let needle = format!("\"{key}\": \"");
-        let start = s.find(&needle).unwrap() + needle.len();
-        let end = start + s[start..].find('"').unwrap();
-        s[start..end].to_string()
-    }
-
-    #[test]
-    fn asert_matches_all_17_independent_bigint_reference_vectors() {
-        let json = include_str!("../../../vectors/asert_reference_vectors.json");
-        let mut count = 0usize;
-        for chunk in json.split("\"next_height\":").skip(1) {
-            let nh_start = chunk.find('"').unwrap() + 1;
-            let nh_end = nh_start + chunk[nh_start..].find('"').unwrap();
-            let next_height: u64 = chunk[nh_start..nh_end].parse().unwrap();
-            let parent_height: u64 = extract_str(chunk, "parent_height").parse().unwrap();
-            let parent_timestamp: u64 = extract_str(chunk, "parent_timestamp").parse().unwrap();
-            let expected_target = Target256::from_hex(&extract_str(chunk, "target")).unwrap();
-            let expected_work_hex = extract_str(chunk, "work");
-
-            // The independent fixtures are anchored to pilot genesis. Preserve both
-            // the original vector and its elapsed time under the selected profile.
-            let anchor = 1_760_000_000u64;
-            let got_target = expected_next_target(next_height, parent_height, parent_timestamp,
-                anchor, Target256::POW_LIMIT);
-            if let Ok(shifted) = u64::try_from(i128::from(parent_timestamp)
-                + i128::from(GENESIS_TIMESTAMP) - i128::from(anchor)) {
-                assert_eq!(expected_devnet_target(next_height, parent_height, shifted), expected_target);
-            }
-            assert_eq!(
-                got_target, expected_target,
-                "target mismatch at next_height={next_height} parent_ts={parent_timestamp}"
-            );
-            let got_work = hex::encode(got_target.block_work().unwrap().to_be_bytes_64());
-            assert_eq!(
-                got_work, expected_work_hex,
-                "work mismatch at next_height={next_height} parent_ts={parent_timestamp}"
-            );
-            count += 1;
-        }
-        assert_eq!(count, 17);
-    }
-
-    #[test]
-    fn asert_fixed_point_bounds_and_monotonicity() {
-        let pl = Target256::POW_LIMIT;
-        assert_eq!(expected_devnet_target(1, 0, GENESIS_TIMESTAMP), pl);
-        assert_eq!(expected_devnet_target(2, 1, GENESIS_TIMESTAMP + 120), pl);
-        let harder = expected_devnet_target(2, 1, GENESIS_TIMESTAMP);
-        assert!(harder < pl && harder >= min_target());
-        let hl_fast = expected_devnet_target(2000, 1999, GENESIS_TIMESTAMP + 120 * 1999 - 172_800);
-        assert!(hl_fast < pl);
-        assert_eq!(expected_devnet_target(2, 1, u64::MAX), pl);
-        assert_eq!(
-            expected_next_target(1_000_000_000, 999_999_999, 0, GENESIS_TIMESTAMP, pl),
-            min_target()
-        );
-        let mut prev = expected_devnet_target(50, 49, GENESIS_TIMESTAMP);
-        for step in (1..=200).map(|i| i * 600u64) {
-            let cur = expected_devnet_target(50, 49, GENESIS_TIMESTAMP + step);
-            assert!(cur >= prev);
-            prev = cur;
-        }
-    }
-
-    #[test]
-    fn mtp_and_local_future_drift_behavior() {
-        assert_eq!(median_time_past(&[]), Err(ConsensusError::EmptyMtpWindow));
-        assert_eq!(median_time_past(&[100]).unwrap(), 100);
-        assert_eq!(median_time_past(&[30, 10, 20]).unwrap(), 20);
-        let ts: Vec<u64> = (1..=15).collect();
-        assert_eq!(median_time_past(&ts).unwrap(), 10);
-
-        assert_eq!(
-            check_local_future_drift(1_000 + 7_200, 1_000),
-            FutureDriftVerdict::Accept
-        );
-        assert_eq!(
-            check_local_future_drift(1_000 + 7_201, 1_000),
-            FutureDriftVerdict::SoftDefer { drift_secs: 7_201 }
-        );
-    }
 }

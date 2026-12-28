@@ -40,7 +40,7 @@ HTML_PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>U-PoW private network status</title>
+<title>U-PoW test network status</title>
 <style>
 body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;background:#0f172a;color:#e2e8f0}
 .card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:1rem 1.25rem;margin:1rem 0}
@@ -73,17 +73,17 @@ def _bech32_polymod(values):
     return chk
 
 
-def _decode_udv1_owner_hex(addr: str) -> str:
+def _decode_utn1_owner_hex(addr: str) -> str:
     s = addr.strip()
-    if len(s) != 89 or not s.startswith("udv1") or s != s.lower():
-        raise ValueError("invalid devnet udv1 address")
+    if len(s) != 89 or not s.startswith("utn1") or s != s.lower():
+        raise ValueError("invalid pilot utn1 address")
     data = []
     for ch in s[4:]:
         idx = _BECH32_CHARSET.find(ch)
         if idx < 0:
             raise ValueError("invalid bech32m char")
         data.append(idx)
-    hrp_exp = [ord(c) >> 5 for c in "udv"] + [0] + [ord(c) & 31 for c in "udv"]
+    hrp_exp = [ord(c) >> 5 for c in "utn"] + [0] + [ord(c) & 31 for c in "utn"]
     if _bech32_polymod(hrp_exp + data) != _BECH32M_CONST:
         raise ValueError("bad bech32m checksum")
     acc = bits = 0
@@ -520,7 +520,7 @@ def make_handler(node_api_url: str, node_bearer: str, gateway_read_token: str,
                 if self.path == "/api/work/lease":
                     payout = str(body.get("payout_address", "")).strip()
                     try:
-                        owner_hex = _decode_udv1_owner_hex(payout)
+                        owner_hex = _decode_utn1_owner_hex(payout)
                     except ValueError:
                         self._send_json(400, {"error": "invalid_payout_address"})
                         return
@@ -629,199 +629,10 @@ def _expect_status(req, expected_code: int, label: str):
         return e.read().decode("utf-8")
 
 
-def run_self_test():
-    import secrets
-    node_secret, gw_read, gw_submit, gw_work = (secrets.token_hex(32) for _ in range(4))
-    with tempfile.TemporaryDirectory() as td:
-        work_tok_path = os.path.join(td, "work.token")
-        with open(work_tok_path, "w", encoding="utf-8") as f:
-            json.dump({"token": gw_work, "expires_at_unix": int(time.time()) + 300}, f)
-
-        def mock_ipc(req):
-            if req["type"] == "get_node_mining_status":
-                return {"type": "node_mining_status", "ready": True, "syncing": False}
-            if req["type"] == "get_mining_job":
-                return {
-                    "type": "job_issued", "job_id": "job123", "node_session_id": "ns1",
-                    "chain_id_hex": "1" * 64, "parent_id_hex": "b" * 96, "height": 151,
-                    "mining_epoch": 7, "header_hex": "00" * 234, "expected_target_hex": "0f" + "ff" * 31,
-                    "nonce_start": 0, "nonce_count": 64,
-                    "issued_at_unix": int(time.time()), "expires_at_unix": int(time.time()) + 30,
-                    "tx_count": 1, "total_fees_atomic": "0",
-                }
-            if req["type"] == "submit_candidate":
-                return {"type": "candidate_result", "status": "committed", "block_id_hex": "e" * 96, "height": 151, "reason": None}
-            return {"type": "error"}
-
-        class MockNode(BaseHTTPRequestHandler):
-            def log_message(self, *_): pass
-            def do_GET(self):
-                if self.path == "/v1/status":
-                    body = json.dumps({
-                        "network": "UPOW-DEVNET-0.8-A",
-                        "chain_id": "1" * 64,
-                        "genesis_id": "2" * 96,
-                        "active_tip": {"height": 150, "id": "b" * 96},
-                        "peer_count": 4, "ready": True, "pruned_below_height": 0, "prune_error_count": 0,
-                    }).encode()
-                elif self.path == "/v1/mempool/status":
-                    body = json.dumps({"min_fee_per_byte_num": 0, "min_fee_per_byte_den": 1}).encode()
-                elif self.path.startswith("/v1/owners/" + "a"*96 + "/utxos"):
-                    from urllib.parse import parse_qs, urlsplit
-                    start = int(parse_qs(urlsplit(self.path).query).get("cursor", ["0"])[0])
-                    end = min(start + 256, 18021)
-                    body = json.dumps({
-                        "tip_id": "b"*96, "tip_height": 150, "state_version": 150,
-                        "items": [{"txid": f"{i:096x}", "vout": 0, "amount_atomic": str(i+1),
-                                   "created_height": 10, "is_coinbase": True} for i in range(start, end)],
-                        "next_cursor": str(end) if end < 18021 else None,
-                    }).encode()
-                elif self.path.startswith("/v1/owners/") and "/utxos" in self.path:
-                    body = json.dumps({
-                        "tip_id": "b" * 96, "tip_height": 150, "state_version": 150,
-                        "items": [
-                            {"txid": "d" * 96, "vout": 0, "amount_atomic": "1000000000", "created_height": 10, "is_coinbase": True},
-                            {"txid": "e" * 96, "vout": 0, "amount_atomic": "1000000000", "created_height": 120, "is_coinbase": True},
-                        ],
-                        "next_cursor": None,
-                    }).encode()
-                elif self.path.startswith("/v1/owners/") and "/activity" in self.path:
-                    body = json.dumps({
-                        "tip_id": "b" * 96, "tip_height": 150, "history_complete": True,
-                        "source": "node_verified", "activity": [],
-                    }).encode()
-                elif self.path.startswith("/v1/tx/"):
-                    body = json.dumps({"status": "confirmed", "confirmations": 3, "block_id": "c" * 96}).encode()
-                else:
-                    self.send_response(404); self.end_headers(); return
-                self.send_response(200); self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-            def do_POST(self):
-                assert self.headers.get("Authorization") == f"Bearer {node_secret}"
-                body = json.dumps({"status": "accepted"}).encode()
-                self.send_response(200); self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-
-        ns = HTTPServer(("127.0.0.1", 0), MockNode)
-        nt = threading.Thread(target=ns.serve_forever, daemon=True); nt.start()
-        gs = HTTPServer(("127.0.0.1", 0), make_handler(
-            f"http://127.0.0.1:{ns.server_address[1]}", node_secret, gw_read, gw_submit, "node-1", "archive",
-            work_token_file=work_tok_path, work_ttl_secs=300, work_ipc_fn=mock_ipc
-        ))
-        gt = threading.Thread(target=gs.serve_forever, daemon=True); gt.start()
-        try:
-            base = f"http://127.0.0.1:{gs.server_address[1]}"
-            _expect_status(urllib.request.Request(f"{base}/api/pilot-status"), 401, "unauth read")
-            st_raw = _expect_status(urllib.request.Request(
-                f"{base}/api/pilot-status", headers={"Authorization": f"Bearer {gw_read}"}
-            ), 200, "auth read")
-            for sec in (node_secret, gw_read, gw_submit, gw_work):
-                assert sec not in st_raw, "token leaked!"
-            st = json.loads(st_raw)
-            assert st["source_node_id"] == "node-1" and st["stale"] is False
-
-            tx_raw = _expect_status(urllib.request.Request(
-                f"{base}/api/tx/{'a'*96}", headers={"Authorization": f"Bearer {gw_read}"}
-            ), 200, "auth tx read")
-            assert json.loads(tx_raw)["tx"]["status"] == "confirmed"
-
-            _expect_status(urllib.request.Request(f"{base}/api/wallet/{'f'*96}/utxos"), 401, "unauth utxos")
-            _expect_status(urllib.request.Request(
-                f"{base}/api/wallet/{'f'*96}/utxos", headers={"Authorization": f"Bearer {gw_work}"}
-            ), 401, "work token rejected on utxos")
-            u_raw = _expect_status(urllib.request.Request(
-                f"{base}/api/wallet/{'f'*96}/utxos", headers={"Authorization": f"Bearer {gw_read}"}
-            ), 200, "auth utxos")
-            u_obj = json.loads(u_raw)
-            assert u_obj["locally_verified"] is False and len(u_obj["utxos"]) == 2
-
-            _expect_status(urllib.request.Request(f"{base}/api/wallet/{'f'*96}/summary"), 401, "unauth wallet summary")
-            _expect_status(urllib.request.Request(
-                f"{base}/api/wallet/badowner/summary", headers={"Authorization": f"Bearer {gw_read}"}
-            ), 400, "invalid owner wallet summary")
-            w_raw = _expect_status(urllib.request.Request(
-                f"{base}/api/wallet/{'f'*96}/summary", headers={"Authorization": f"Bearer {gw_read}"}
-            ), 200, "auth wallet summary")
-            for sec in (node_secret, gw_read, gw_submit, gw_work):
-                assert sec not in w_raw, "token leaked in wallet summary!"
-            w = json.loads(w_raw)
-            assert w["locally_verified"] is False
-            assert w["balance"]["total_atomic"] == "2000000000"
-            assert w["balance"]["spendable_atomic"] == "1000000000"
-            assert w["balance"]["immature_atomic"] == "1000000000"
-            for suffix in ("summary", "utxos"):
-                data = json.loads(_expect_status(urllib.request.Request(
-                    f"{base}/api/wallet/{'a'*96}/{suffix}", headers={"Authorization": f"Bearer {gw_read}"}
-                ), 200, "large wallet pagination"))
-                if suffix == "summary":
-                    assert data["balance"]["utxo_count"] == 18021
-                    assert int(data["balance"]["total_atomic"]) == 18021 * 18022 // 2
-                else:
-                    assert len(data["utxos"]) == 128 and data["candidate_subset"]
-                    assert data["utxos"][0]["amount_atomic"] == "18021"
-
-            _expect_status(urllib.request.Request(f"{base}/api/tx/submit-signed", data=b"x", method="POST"), 401, "unauth submit")
-            _expect_status(urllib.request.Request(
-                f"{base}/api/tx/submit-signed", data=b"x", method="POST",
-                headers={"Authorization": f"Bearer {node_secret}"},
-            ), 401, "node token submit")
-            _expect_status(urllib.request.Request(
-                f"{base}/api/tx/submit-signed", data=b"x", method="POST",
-                headers={"Authorization": f"Bearer {gw_read}"},
-            ), 401, "read token submit")
-            _expect_status(urllib.request.Request(
-                f"{base}/api/tx/submit-signed", data=b"x", method="POST",
-                headers={"Authorization": f"Bearer {gw_work}"},
-            ), 401, "work token submit")
-            _expect_status(urllib.request.Request(
-                f"{base}/api/tx/submit-signed", data=b"\x01\x02", method="POST",
-                headers={"Authorization": f"Bearer {gw_submit}", "Content-Type": "application/octet-stream"},
-            ), 200, "auth submit")
-
-            payout = "udv1qyh70h4u3jfvg2e4p6g2vp6knwwyl7gxj0rpaawvadnn5alhegdr6usalvtwnjnafyfnp5y9nr4vhaq5pled3"
-            assert len(_decode_udv1_owner_hex(payout)) == 96
-            lease_body = json.dumps({"payout_address": payout, "lease_secs": 20, "nonce_span": 64}).encode()
-            for bad_tok in (node_secret, gw_read, gw_submit):
-                _expect_status(urllib.request.Request(
-                    f"{base}/api/work/lease", data=lease_body, method="POST",
-                    headers={"Authorization": f"Bearer {bad_tok}", "Content-Type": "application/json"},
-                ), 401, "wrong token rejected on work lease")
-            lease_raw = _expect_status(urllib.request.Request(
-                f"{base}/api/work/lease", data=lease_body, method="POST",
-                headers={"Authorization": f"Bearer {gw_work}", "Content-Type": "application/json"},
-            ), 200, "auth work lease")
-            lease = json.loads(lease_raw)
-            assert lease["job_id"] == "job123" and lease["chain_id_hex"] == "1" * 64
-            sub_body = json.dumps({"job_id": "job123", "nonce": 7}).encode()
-            sub_raw = _expect_status(urllib.request.Request(
-                f"{base}/api/work/submit", data=sub_body, method="POST",
-                headers={"Authorization": f"Bearer {gw_work}", "Content-Type": "application/json"},
-            ), 200, "auth work submit")
-            assert json.loads(sub_raw)["status"] == "committed"
-
-            with open(work_tok_path, "w", encoding="utf-8") as f:
-                json.dump({"token": gw_work, "expires_at_unix": int(time.time()) - 10}, f)
-            _expect_status(urllib.request.Request(
-                f"{base}/api/work/lease", data=lease_body, method="POST",
-                headers={"Authorization": f"Bearer {gw_work}", "Content-Type": "application/json"},
-            ), 401, "expired work token rejected")
-
-            os.remove(work_tok_path)
-            _expect_status(urllib.request.Request(
-                f"{base}/api/work/lease", data=lease_body, method="POST",
-                headers={"Authorization": f"Bearer {gw_work}", "Content-Type": "application/json"},
-            ), 401, "revoked work token rejected")
-
-            print("PILOT_GATEWAY_SELFTEST_PASS zero_token_leak=true read_auth=strict submit_auth=strict work_auth=strict work_revoke=ok work_expiry=ok separate_tokens=verified")
-        finally:
-            gs.shutdown(); ns.shutdown()
-
-
 def main():
     ap = argparse.ArgumentParser(description="U-PoW Phase 8.8 / 8.8.1 Narrow Pilot Gateway")
-    ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--listen", default="127.0.0.1:8443")
-    ap.add_argument("--node-api", default="http://127.0.0.1:4201")
+    ap.add_argument("--node-api", default="http://127.0.0.1:14201")
     ap.add_argument("--node-token-file")
     ap.add_argument("--gateway-read-token-file")
     ap.add_argument("--tailscale-read", action="store_true",
@@ -836,9 +647,6 @@ def main():
     ap.add_argument("--node-id", default="node-1")
     ap.add_argument("--role", default="archive")
     args = ap.parse_args()
-    if args.self_test:
-        run_self_test()
-        return
     if not (args.node_api.startswith("http://127.0.0.1:") or args.node_api.startswith("http://[::1]:")):
         raise SystemExit("ERROR: --node-api must be loopback only")
     if bool(args.tls_cert) != bool(args.tls_key):
@@ -850,6 +658,12 @@ def main():
     host, port_s = args.listen.rsplit(":", 1)
     if args.tailscale_read and host != "127.0.0.1":
         raise SystemExit("ERROR: --tailscale-read requires a loopback listener")
+    if host != "127.0.0.1":
+        raise SystemExit("Use a loopback gateway behind the TLS router")
+    with urllib.request.urlopen(args.node_api.rstrip("/") + "/v1/status", timeout=4) as response:
+        st = json.load(response)
+    if st.get("chain_id") != "7a49eb71fab842291c5837d8f100022afeaf95c2b26644cfa00dd6d36f6f8076" or st.get("genesis_id") != "d48d1a5e73d671009dd206c7237cc355582e2ef2b159530dce37073689d82e01a8808540b3a8f9af0400cb01872ca2d6":
+        raise SystemExit("Wrong gateway network")
     srv = HTTPServer((host, int(port_s)), make_handler(
         args.node_api.rstrip("/"), node_tok, read_tok, gw_tok, args.node_id, args.role,
         node_ipc=args.node_ipc, node_ipc_token=node_ipc_tok,

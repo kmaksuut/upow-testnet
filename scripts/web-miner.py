@@ -84,7 +84,7 @@ def build_handler(data, origin, port, token_file):
             if route not in ("/lease", "/submit"):
                 return self.send_error(404)
             src = self.headers.get("Origin")
-            login = self.headers.get("Tailscale-User-Login", "").strip()
+            login = self.headers.get("X-Upow-User", "").strip()
             direct = src == local and self.headers.get("Host") == urlsplit(local).netloc and not login
             if not direct and not (src == origin and login):
                 return self._send_json(403, {"error": "private_origin_required"})
@@ -145,8 +145,8 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=48809)
     args = parser.parse_args()
     url = urlsplit(args.origin)
-    if url.scheme != "https" or not url.hostname or not url.hostname.endswith(".ts.net") or args.origin != "https://" + url.hostname:
-        parser.error("Supply the HTTPS tailnet origin without a trailing slash")
+    if url.scheme != "https" or not url.hostname or not url.hostname or args.origin != "https://" + url.hostname:
+        parser.error("Supply the HTTPS testnet origin without a trailing slash")
     if not all(file.is_file() for file, _ in FILES.values()):
         parser.error("Build apps/web-miner and apps/web-wallet for wasm32 first")
     with tempfile.TemporaryDirectory() as temp:

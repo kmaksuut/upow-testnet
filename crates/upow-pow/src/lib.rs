@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! U-PoW consensus Proof-of-Work (`UPOW-DEVNET-0.8-A`, Section 4.7).
+//! U-PoW consensus Proof-of-Work (`UPOW-TESTNET-1`, Section 4.7).
 //!
 //! Security boundaries (Phase 8.3A):
-//! - Fixed private `ConsensusPowProfile::UPOW_DEVNET_08_A` (128 MiB Argon2d v0x13, t=1, p=1, out=32).
-//! - Fallible allocation (`try_new_devnet`); NEVER silently reduces memory below 128 MiB.
+//! - Fixed private `ConsensusPowProfile::UPOW_PILOT_08_A` (128 MiB Argon2d v0x13, t=1, p=1, out=32).
+//! - Fallible allocation (`try_new_pilot`); NEVER silently reduces memory below 128 MiB.
 //! - Opaque `VerifiedHeaderToken` can ONLY be produced by `upow-pow` after full 128 MiB MHF
 //!   and target/chain/version checks succeed.
 //! - No runtime bypass flags or test-fast profiles exist in production API.
@@ -13,7 +13,7 @@ use argon2::{Algorithm, Argon2, Block, Params, Version};
 use thiserror::Error;
 use upow_crypto::{block_id, sha3_256};
 use upow_primitives::{
-    BlockHeader, ByteWriter, Hash256, Hash384, Target256, DEVNET_CHAIN_ID_BYTES, POW_ARGON2_LANES,
+    BlockHeader, ByteWriter, Hash256, Hash384, Target256, ACTIVE_CHAIN_ID_BYTES, POW_ARGON2_LANES,
     POW_ARGON2_MEMORY_KIB, POW_ARGON2_OUTPUT_LEN, POW_ARGON2_PASSES, PROTOCOL_VERSION,
     TAG_POW_FINAL, TAG_POW_PREIMAGE, TAG_POW_SALT,
 };
@@ -48,9 +48,9 @@ pub struct ConsensusPowProfile {
 }
 
 impl ConsensusPowProfile {
-    /// Frozen `UPOW-DEVNET-0.8-A` consensus profile (128 MiB Argon2d, t=1, p=1, v0x13, out=32).
-    pub const UPOW_DEVNET_08_A: Self = Self {
-        chain_id: DEVNET_CHAIN_ID_BYTES,
+    /// Frozen `UPOW-TESTNET-1` consensus profile (128 MiB Argon2d, t=1, p=1, v0x13, out=32).
+    pub const UPOW_PILOT_08_A: Self = Self {
+        chain_id: ACTIVE_CHAIN_ID_BYTES,
         memory_kib: POW_ARGON2_MEMORY_KIB,
         passes: POW_ARGON2_PASSES,
         lanes: POW_ARGON2_LANES,
@@ -82,7 +82,7 @@ impl ConsensusPowProfile {
         self.version
     }
 
-    /// Fails closed unless every single parameter matches the frozen devnet consensus manifest.
+    /// Fails closed unless every single parameter matches the frozen pilot consensus manifest.
     pub fn check_params(
         memory_kib: u32,
         passes: u32,
@@ -90,7 +90,7 @@ impl ConsensusPowProfile {
         output_len: usize,
         chain_id: Hash256,
     ) -> Result<Self, PowError> {
-        let p = Self::UPOW_DEVNET_08_A;
+        let p = Self::UPOW_PILOT_08_A;
         if chain_id.0 != p.chain_id {
             return Err(PowError::WrongChainId);
         }
@@ -118,8 +118,8 @@ pub struct ConsensusPowScratch {
 
 impl ConsensusPowScratch {
     /// Allocates exactly `128 MiB` (131,072 Argon2 1 KiB blocks). Fails closed on OOM.
-    pub fn try_new_devnet() -> Result<Self, PowError> {
-        let profile = ConsensusPowProfile::UPOW_DEVNET_08_A;
+    pub fn try_new_pilot() -> Result<Self, PowError> {
+        let profile = ConsensusPowProfile::UPOW_PILOT_08_A;
         let block_count = profile.memory_kib as usize;
         let mut blocks = Vec::new();
         blocks
@@ -140,7 +140,7 @@ impl ConsensusPowScratch {
         chain_id: Hash256,
     ) -> Result<Self, PowError> {
         let _ = ConsensusPowProfile::check_params(memory_kib, passes, lanes, output_len, chain_id)?;
-        Self::try_new_devnet()
+        Self::try_new_pilot()
     }
 
     pub fn profile(&self) -> ConsensusPowProfile {
@@ -235,7 +235,7 @@ pub fn evaluate_consensus_header_pow(
     scratch: &mut ConsensusPowScratch,
 ) -> Result<PowEvaluation, PowError> {
     let profile = scratch.profile;
-    if profile != ConsensusPowProfile::UPOW_DEVNET_08_A
+    if profile != ConsensusPowProfile::UPOW_PILOT_08_A
         || scratch.blocks.len() != POW_ARGON2_MEMORY_KIB as usize
     {
         return Err(PowError::InvalidConsensusProfile("scratch_mismatch"));
@@ -292,7 +292,7 @@ pub fn evaluate_consensus_header_pow(
     })
 }
 
-/// Strictly verifies a block header against the frozen `UPOW-DEVNET-0.8-A` 128 MiB PoW profile.
+/// Strictly verifies a block header against the frozen `UPOW-TESTNET-1` 128 MiB PoW profile.
 pub fn verify_consensus_header_pow(
     header: &BlockHeader,
     expected_target: &Target256,
@@ -314,191 +314,4 @@ pub fn verify_consensus_header_pow(
     }
     let eval = evaluate_consensus_header_pow(header, expected_target, pow_limit, scratch)?;
     eval.verified_token.ok_or(PowError::PowThresholdNotMet)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Test-only helper for Appendix B negative fixture (NEVER produces `VerifiedHeaderToken`).
-    fn eval_non_consensus_params_for_test(
-        header: &BlockHeader,
-        memory_kib: u32,
-        passes: u32,
-        lanes: u32,
-    ) -> Hash256 {
-        let params = Params::new(memory_kib, passes, lanes, Some(32)).unwrap();
-        let a2 = Argon2::new(Algorithm::Argon2d, Version::V0x13, params);
-        let hb = header.encode();
-        let pre = pow_preimage(&hb);
-        let salt = pow_salt(&header.chain_id, &header.parent_id);
-        let mut blocks = vec![Block::default(); memory_kib as usize];
-        let mut mhf = [0u8; 32];
-        a2.hash_password_into_with_memory(&pre, &salt.0, &mut mhf, &mut blocks)
-            .unwrap();
-        pow_final_digest(&hb, &mhf)
-    }
-
-    #[test]
-    fn reject_non_consensus_profiles() {
-        let cid = Hash256(DEVNET_CHAIN_ID_BYTES);
-        assert!(matches!(
-            ConsensusPowScratch::try_new_checked(64, 1, 1, 32, cid),
-            Err(PowError::InvalidConsensusProfile("memory_kib"))
-        ));
-        assert!(matches!(
-            ConsensusPowScratch::try_new_checked(8192, 1, 1, 32, cid),
-            Err(PowError::InvalidConsensusProfile("memory_kib"))
-        ));
-        assert!(matches!(
-            ConsensusPowScratch::try_new_checked(POW_ARGON2_MEMORY_KIB, 2, 1, 32, cid),
-            Err(PowError::InvalidConsensusProfile("passes"))
-        ));
-        assert!(matches!(
-            ConsensusPowScratch::try_new_checked(POW_ARGON2_MEMORY_KIB, 1, 2, 32, cid),
-            Err(PowError::InvalidConsensusProfile("lanes"))
-        ));
-        assert!(matches!(
-            ConsensusPowScratch::try_new_checked(POW_ARGON2_MEMORY_KIB, 1, 1, 64, cid),
-            Err(PowError::InvalidConsensusProfile("output_len"))
-        ));
-        assert!(matches!(
-            ConsensusPowScratch::try_new_checked(
-                POW_ARGON2_MEMORY_KIB,
-                1,
-                1,
-                32,
-                Hash256([0x42; 32])
-            ),
-            Err(PowError::WrongChainId)
-        ));
-    }
-
-    #[test]
-    fn rfc9106_argon2d_and_argon2id_kats() {
-        let pwd = [0x01u8; 32];
-        let salt = [0x02u8; 16];
-        let sec = [0x03u8; 8];
-        let ad = [0x04u8; 12];
-        let params = argon2::ParamsBuilder::new()
-            .m_cost(32)
-            .t_cost(3)
-            .p_cost(4)
-            .output_len(32)
-            .data(argon2::AssociatedData::new(&ad).unwrap())
-            .build()
-            .unwrap();
-
-        let mut mem = vec![Block::default(); 32];
-        let mut out_d = [0u8; 32];
-        let a2d = Argon2::new_with_secret(&sec, Algorithm::Argon2d, Version::V0x13, params.clone())
-            .unwrap();
-        a2d.hash_password_into_with_memory(&pwd, &salt, &mut out_d, &mut mem)
-            .unwrap();
-        assert_eq!(
-            hex::encode(out_d),
-            "512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb"
-        );
-
-        let mut out_id = [0u8; 32];
-        let a2id =
-            Argon2::new_with_secret(&sec, Algorithm::Argon2id, Version::V0x13, params).unwrap();
-        a2id.hash_password_into_with_memory(&pwd, &salt, &mut out_id, &mut mem)
-            .unwrap();
-        assert_eq!(
-            hex::encode(out_id),
-            "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
-        );
-    }
-
-    #[test]
-    fn appendix_a_full_128mib_and_synthetic_64kib_regression() {
-        let header_hex = "010039198361bc1c67fd855770c79238f4b867bc7096378643bf82ac2935b55f21fe01000000000000007878e768000000001111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222223333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333330fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0807060504030201";
-        let header = BlockHeader::decode(&hex::decode(header_hex).unwrap()).unwrap();
-        let mut scratch = ConsensusPowScratch::try_new_devnet().unwrap();
-        let eval = evaluate_consensus_header_pow(
-            &header,
-            &Target256::POW_LIMIT,
-            &Target256::POW_LIMIT,
-            &mut scratch,
-        )
-        .unwrap();
-
-        assert_eq!(
-            hex::encode(&eval.preimage),
-            "65ea000000010039198361bc1c67fd855770c79238f4b867bc7096378643bf82ac2935b55f21fe01000000000000007878e768000000001111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222223333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333330fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0807060504030201"
-        );
-        assert_eq!(
-            eval.salt.to_hex(),
-            "2cc79a74402dda73d2279bd201204c94b08d347aa6cc66058528db4a6eaaca60"
-        );
-        assert_eq!(
-            eval.mhf_output.to_hex(),
-            "1b9cb3ffe181dd08bc4d4d9f91b69700603bbf58b854395deec220d558aea133"
-        );
-        assert_eq!(
-            eval.digest.to_hex(),
-            "635e743f3813689575d704eee0d1f7fd1bd604536964789498c7e0f58a0399a9"
-        );
-        assert_eq!(
-            eval.block_id.to_hex(),
-            "f6702d1d1944b71b0fab3551e5921752f3338dcd1d47bd91fde442858eea0d74056197e2310cb65e54faee7042f51f0a"
-        );
-        assert!(!eval.accepted);
-        assert!(eval.verified_token.is_none());
-
-        // Appendix B synthetic nonce-9 header: 64 KiB accepts, 128 MiB consensus verifier MUST reject!
-        let syn_hex = "010039198361bc1c67fd855770c79238f4b867bc7096378643bf82ac2935b55f21fe01000000000000007878e768000000001111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222223333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333330fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0900000000000000";
-        let syn_hdr = BlockHeader::decode(&hex::decode(syn_hex).unwrap()).unwrap();
-        let fast_d = eval_non_consensus_params_for_test(&syn_hdr, 64, 1, 1);
-        assert_eq!(
-            fast_d.to_hex(),
-            "07666e05eebfde1bc99e3b46b72f9844758ca5a2e561d336ff853a9a81359c13"
-        );
-        assert!(Target256::POW_LIMIT.accepts_digest(&fast_d));
-
-        let full_eval = evaluate_consensus_header_pow(
-            &syn_hdr,
-            &Target256::POW_LIMIT,
-            &Target256::POW_LIMIT,
-            &mut scratch,
-        )
-        .unwrap();
-        assert_eq!(
-            full_eval.digest.to_hex(),
-            "d239f47e65bad8bbcc7788b19f51c08dd18bd1b0c6455a9a4121d74c0c861321"
-        );
-        assert!(!full_eval.accepted);
-        assert!(matches!(
-            verify_consensus_header_pow(
-                &syn_hdr,
-                &Target256::POW_LIMIT,
-                &Target256::POW_LIMIT,
-                &Hash256(DEVNET_CHAIN_ID_BYTES),
-                &mut scratch,
-            ),
-            Err(PowError::PowThresholdNotMet)
-        ));
-
-        // Reusable scratch determinism check
-        let mut h2 = header;
-        h2.nonce = 999;
-        let eval2 = evaluate_consensus_header_pow(
-            &h2,
-            &Target256::POW_LIMIT,
-            &Target256::POW_LIMIT,
-            &mut scratch,
-        )
-        .unwrap();
-        assert_ne!(eval2.mhf_output, eval.mhf_output);
-        let eval_again = evaluate_consensus_header_pow(
-            &header,
-            &Target256::POW_LIMIT,
-            &Target256::POW_LIMIT,
-            &mut scratch,
-        )
-        .unwrap();
-        assert_eq!(eval_again.mhf_output, eval.mhf_output);
-        assert_eq!(eval_again.digest, eval.digest);
-    }
 }

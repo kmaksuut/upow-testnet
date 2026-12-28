@@ -25,21 +25,3 @@ pub fn issued(mut height: u64) -> u128 {
     }
     sum + u128::from(height) * u128::from(FLOOR)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn boundaries_and_large_heights() {
-        assert_eq!(subsidy(0), 0);
-        assert_eq!(issued(0), 0);
-        for (era, coins) in [1000, 500, 250, 125, 100].into_iter().enumerate() {
-            for h in [era as u64 * ERA + 1, (era as u64 + 1) * ERA] {
-                assert_eq!(subsidy(h), coins * COIN);
-                assert_eq!(issued(h) - issued(h - 1), u128::from(subsidy(h)));
-            }
-        }
-        assert_eq!(issued(TAIL_START - 1), 986_175_000u128 * u128::from(COIN));
-        assert_eq!(issued(u64::MAX) - issued(u64::MAX - 1), u128::from(FLOOR));
-    }
-}

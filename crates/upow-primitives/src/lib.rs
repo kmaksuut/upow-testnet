@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Core constants, fixed-width byte/integer types, and canonical wire codec
-//! for U-PoW profile `UPOW-DEVNET-0.8-A`.
+//! for U-PoW profile `UPOW-TESTNET-1`.
 //!
 //! No `serde` or `bincode` is used for consensus serialization.
 

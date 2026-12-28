@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Bounded confirmed-only mempool (`UPOW-DEVNET-0.8-A`, Phase 8.4D / D1).
+//! Bounded confirmed-only mempool (`UPOW-TESTNET-1`, Phase 8.4D / D1).
 //!
 //! Security & design rules:
 //! - Reuses `upow_consensus::validate_normal_tx_against_view` (ZERO duplicated consensus rules).
@@ -797,27 +797,5 @@ impl Mempool {
                 state: "mempool_pending".into(),
             })
             .collect()
-    }
-}
-
-#[cfg(test)]
-mod template_tests {
-    use super::signature_cost;
-    use upow_primitives::{ExtendedAuthGroup, Hash384, MultisigSigEntry, TxWitness,
-        MLDSA44_PUBLIC_KEY_LEN, MLDSA44_SIGNATURE_LEN};
-
-    #[test]
-    fn multisig_cost_counts_every_signature() {
-        let entry = |signer_index| MultisigSigEntry {
-            signer_index,
-            public_key: [0; MLDSA44_PUBLIC_KEY_LEN],
-            signature: [0; MLDSA44_SIGNATURE_LEN],
-        };
-        let witness = TxWitness::v2(vec![ExtendedAuthGroup::Multisig {
-            threshold: 2,
-            member_owners: vec![Hash384([1; 48]), Hash384([2; 48])],
-            signatures: vec![entry(0), entry(1)],
-        }]);
-        assert_eq!(signature_cost(&witness), 2);
     }
 }

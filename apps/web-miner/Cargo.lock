@@ -226,7 +226,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "upow-crypto"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fips204",
  "sha3",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "upow-pow"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "thiserror",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "upow-primitives"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "hex",
  "thiserror",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "upow-web-miner"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "getrandom",
  "upow-pow",

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Local offline ML-DSA-44 wallet, Bech32m addresses, encrypted Argon2id + AES-256-GCM keystore,
-//! and deterministic transfer builder (`UPOW-DEVNET-0.8-A`, Phase 8.4D).
+//! and deterministic transfer builder (`UPOW-TESTNET-1`, Phase 8.4D).
 
 pub mod address;
 pub mod keystore;

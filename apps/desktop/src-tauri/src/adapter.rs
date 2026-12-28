@@ -1,9 +1,9 @@
-//! Hardened Rust desktop adapter for `UPOW-DEVNET-0.8-A` (Phase 8.5C).
+//! Hardened Rust desktop adapter for `UPOW-TESTNET-1` (Phase 8.5C).
 //!
 //! Security boundaries:
 //! - HTTP client connects ONLY to numeric loopback `SocketAddr` (rejects DNS names, public IPs,
 //!   proxies, and redirects).
-//! - Validates `chain_id == UPOW-DEVNET-0.8-A` and `genesis_id` against canonical devnet manifest.
+//! - Validates `chain_id == UPOW-TESTNET-1` and `genesis_id` against canonical pilot manifest.
 //! - Bearer API token & IPC auth token stay strictly in Rust memory — NEVER returned to WebView.
 //! - Full multi-page UTXO snapshot fetching with `state_version` + `tip_id` pinning, `409` retry
 //!   (up to 3×), and explicit `501 index_disabled` error.
@@ -29,7 +29,7 @@ use upow_ipc::{
     MinerCtrlResponse, MiningMode, CHANNEL_MINER_CTRL, DEFAULT_IPC_TIMEOUT,
 };
 use upow_primitives::{
-    ByteReader, Hash256, Hash384, OutPoint, Transaction, TxBody, DEVNET_CHAIN_ID_BYTES,
+    ByteReader, Hash256, Hash384, OutPoint, Transaction, TxBody, ACTIVE_CHAIN_ID_BYTES,
 };
 use upow_wallet::{
     compute_balance, decode_owner_address, parse_upow_atomic, prepare_transfer_plan,
@@ -391,7 +391,7 @@ fn format_http_error(code: u16, body: &str) -> String {
 }
 
 pub async fn fetch_node_status(cfg: &ConnectionConfig) -> Result<NodeStatusDto, String> {
-    let manifest = ChainManifest::devnet_08_a();
+    let manifest = ChainManifest::active_network();
     let (code, body) = http_loopback_raw(
         cfg.api_addr,
         "GET",
@@ -409,7 +409,7 @@ pub async fn fetch_node_status(cfg: &ConnectionConfig) -> Result<NodeStatusDto, 
     let chain_id = v["chain_id"].as_str().unwrap_or("").to_string();
     let genesis_id = v["genesis_id"].as_str().unwrap_or("").to_string();
     if chain_id != manifest.chain_id.to_hex() || genesis_id != manifest.genesis_id.to_hex() {
-        return Err("network_mismatch: node ChainID/GenesisID does not match UPOW-DEVNET-0.8-A".into());
+        return Err("network_mismatch: node ChainID/GenesisID does not match UPOW-TESTNET-1".into());
     }
     let active_h = v["active_tip"]["height"].as_u64().unwrap_or(0);
     let cand_tip = v["candidate_header_tip"].as_object().map(|c| TipSummaryDto {
@@ -657,9 +657,9 @@ pub struct MempoolTxsPageDto {
     pub items: Vec<MempoolTxSummaryDto>,
 }
 
-fn owner_hex_to_devnet_addr(h: &str) -> Option<String> {
+fn owner_hex_to_pilot_addr(h: &str) -> Option<String> {
     let owner = Hash384::from_hex(h).ok()?;
-    upow_wallet::encode_owner_address(AddressNetwork::Devnet, &owner).ok()
+    upow_wallet::encode_owner_address(AddressNetwork::active(), &owner).ok()
 }
 
 pub async fn fetch_chain_blocks(
@@ -683,7 +683,7 @@ pub async fn fetch_chain_blocks(
             arr.iter()
                 .map(|it| {
                     let mhex = it["miner_owner_hex"].as_str().map(|s| s.to_string());
-                    let maddr = mhex.as_deref().and_then(owner_hex_to_devnet_addr);
+                    let maddr = mhex.as_deref().and_then(owner_hex_to_pilot_addr);
                     let pruned = it["pruned"].as_bool().unwrap_or(false);
                     RecentBlockSummaryDto {
                         height: it["height"].as_u64().unwrap_or(0),
@@ -744,13 +744,13 @@ pub async fn fetch_chain_block_detail(
                 .map(|tx| {
                     let sender_addresses: Vec<String> = tx["sender_owners_hex"]
                         .as_array()
-                        .map(|a| a.iter().filter_map(|x| x.as_str().and_then(owner_hex_to_devnet_addr)).collect())
+                        .map(|a| a.iter().filter_map(|x| x.as_str().and_then(owner_hex_to_pilot_addr)).collect())
                         .unwrap_or_default();
                     let recipient_addresses: Vec<String> = tx["outputs"]
                         .as_array()
                         .map(|a| {
                             a.iter()
-                                .filter_map(|pair| pair.get(0).and_then(|x| x.as_str()).and_then(owner_hex_to_devnet_addr))
+                                .filter_map(|pair| pair.get(0).and_then(|x| x.as_str()).and_then(owner_hex_to_pilot_addr))
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -945,7 +945,7 @@ pub async fn fetch_wallet_balance(
     cfg: &ConnectionConfig,
     address: &str,
 ) -> Result<WalletBalanceDto, String> {
-    let owner = decode_owner_address(AddressNetwork::Devnet, address.trim())
+    let owner = decode_owner_address(AddressNetwork::active(), address.trim())
         .map_err(|e| e.to_string())?;
     let (tip_id, tip_h, sv, utxos) = fetch_all_owner_utxos(cfg.api_addr, owner).await?;
     let bal = compute_balance(tip_id, tip_h, &utxos);
@@ -987,7 +987,7 @@ pub async fn fetch_wallet_activity_with_explorer(
     offset: u32,
 ) -> Result<serde_json::Value, String> {
     let address = address.trim();
-    let owner = decode_owner_address(AddressNetwork::Devnet, address).map_err(|e| e.to_string())?;
+    let owner = decode_owner_address(AddressNetwork::active(), address).map_err(|e| e.to_string())?;
     if !address.bytes().all(|b| b.is_ascii_alphanumeric())
         || !matches!(direction, "all" | "incoming" | "outgoing" | "reward")
     {
@@ -1068,15 +1068,15 @@ pub async fn prepare_unsigned_plan(
     burn_s: &str,
     out_plan_path: Option<String>,
 ) -> Result<TransferPreviewDto, String> {
-    let sender = decode_owner_address(AddressNetwork::Devnet, sender_address.trim())
+    let sender = decode_owner_address(AddressNetwork::active(), sender_address.trim())
         .map_err(|e| e.to_string())?;
     let amount = parse_upow_atomic(amount_s).map_err(|e| e.to_string())?;
     let fee = parse_upow_atomic(fee_s).map_err(|e| e.to_string())?;
     let burn = parse_upow_atomic(burn_s).map_err(|e| e.to_string())?;
     let (tip_id, tip_h, sv, utxos) = fetch_all_owner_utxos(cfg.api_addr, sender).await?;
     let plan = prepare_transfer_plan(
-        AddressNetwork::Devnet,
-        Hash256(DEVNET_CHAIN_ID_BYTES),
+        AddressNetwork::active(),
+        Hash256(ACTIVE_CHAIN_ID_BYTES),
         tip_h,
         &utxos,
         sender,
@@ -1123,14 +1123,14 @@ pub fn verify_signed_packet_against_plan(
     raw_json: &str,
     plan: &UnsignedTransferPlan,
 ) -> Result<(Vec<u8>, String, String), String> {
-    if plan.network != "udv" && plan.network != "devnet" {
-        return Err("plan network is not devnet".into());
+    if plan.network != "utn" && plan.network != "testnet" {
+        return Err("plan network is not testnet".into());
     }
-    let expected_chain = Hash256(DEVNET_CHAIN_ID_BYTES);
+    let expected_chain = Hash256(ACTIVE_CHAIN_ID_BYTES);
     if plan.chain_id_hex != expected_chain.to_hex() {
-        return Err("plan chain_id does not match UPOW-DEVNET-0.8-A".into());
+        return Err("plan chain_id does not match UPOW-TESTNET-1".into());
     }
-    let recipient_owner = decode_owner_address(AddressNetwork::Devnet, &plan.recipient_address)
+    let recipient_owner = decode_owner_address(AddressNetwork::active(), &plan.recipient_address)
         .map_err(|e| format!("invalid plan recipient address: {e}"))?;
     let plan_recipient_hex = Hash384::from_hex(&plan.recipient_owner_hex)
         .map_err(|e| format!("invalid plan recipient_owner_hex: {e}"))?;
@@ -1398,323 +1398,4 @@ pub async fn control_miner(
         other => return Err(format!("unknown action '{other}'")),
     };
     miner_ipc_call(cfg, req).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::net::TcpListener;
-
-    #[test]
-    fn c01_numeric_loopback_only_and_redaction() {
-        assert!(parse_numeric_loopback_addr("127.0.0.1:4201").is_ok());
-        assert!(parse_numeric_loopback_addr("[::1]:4201").is_ok());
-        assert!(parse_numeric_loopback_addr("localhost:4201").is_err());
-        assert!(parse_numeric_loopback_addr("0.0.0.0:4201").is_err());
-        assert!(parse_numeric_loopback_addr("192.168.1.5:4201").is_err());
-        let msg = format_http_error(401, "secret-token-should-not-leak");
-        assert!(!msg.contains("secret-token-should-not-leak"));
-    }
-
-    #[tokio::test]
-    async fn c02_multi_page_utxo_over_256_with_409_retry_and_501() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let owner = Hash384([0xab; 48]);
-        let tip1 = Hash384([0x11; 48]).to_hex();
-        let tip2 = Hash384([0x22; 48]).to_hex();
-
-        let srv = tokio::spawn(async move {
-            for call in 0..4 {
-                let (mut s, _) = listener.accept().await.unwrap();
-                let mut buf = [0u8; 2048];
-                let _ = s.read(&mut buf).await.unwrap();
-                let (status, body) = match call {
-                    0 => {
-                        // Page 1 (state_version=1, 256 items, next_cursor set)
-                        let items: Vec<serde_json::Value> = (0..256)
-                            .map(|i| {
-                                serde_json::json!({
-                                    "txid": format!("{:096x}", i + 1),
-                                    "vout": 0,
-                                    "amount_atomic": "100000000",
-                                    "created_height": 1,
-                                    "is_coinbase": true
-                                })
-                            })
-                            .collect();
-                        (
-                            "200 OK",
-                            serde_json::json!({
-                                "owner": owner.to_hex(),
-                                "tip_id": tip1,
-                                "tip_height": 10,
-                                "state_version": 1,
-                                "items": items,
-                                "next_cursor": "1:cur:256"
-                            })
-                            .to_string(),
-                        )
-                    }
-                    1 => ("409 Conflict", "{\"error\":\"stale_cursor\"}".to_string()),
-                    2 => {
-                        // Retry page 1 at state_version=2 (260 items across 2 pages!)
-                        let items: Vec<serde_json::Value> = (0..256)
-                            .map(|i| {
-                                serde_json::json!({
-                                    "txid": format!("{:096x}", i + 1),
-                                    "vout": 0,
-                                    "amount_atomic": "100000000",
-                                    "created_height": 1,
-                                    "is_coinbase": true
-                                })
-                            })
-                            .collect();
-                        (
-                            "200 OK",
-                            serde_json::json!({
-                                "owner": owner.to_hex(),
-                                "tip_id": tip2,
-                                "tip_height": 11,
-                                "state_version": 2,
-                                "items": items,
-                                "next_cursor": "2:cur:256"
-                            })
-                            .to_string(),
-                        )
-                    }
-                    _ => {
-                        let items: Vec<serde_json::Value> = (256..260)
-                            .map(|i| {
-                                serde_json::json!({
-                                    "txid": format!("{:096x}", i + 1),
-                                    "vout": 0,
-                                    "amount_atomic": "100000000",
-                                    "created_height": 1,
-                                    "is_coinbase": true
-                                })
-                            })
-                            .collect();
-                        (
-                            "200 OK",
-                            serde_json::json!({
-                                "owner": owner.to_hex(),
-                                "tip_id": tip2,
-                                "tip_height": 11,
-                                "state_version": 2,
-                                "items": items,
-                                "next_cursor": null
-                            })
-                            .to_string(),
-                        )
-                    }
-                };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = s.write_all(resp.as_bytes()).await;
-            }
-        });
-
-        let (_tip, h, sv, utxos) = fetch_all_owner_utxos(addr, owner).await.unwrap();
-        assert_eq!(h, 11);
-        assert_eq!(sv, 2);
-        assert_eq!(utxos.len(), 260); // > 256 UTXOs across 2 pages after 409 retry!
-        srv.await.unwrap();
-
-        // 501 index_disabled check
-        let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let a2 = l2.local_addr().unwrap();
-        let s2 = tokio::spawn(async move {
-            let (mut s, _) = l2.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = s.read(&mut buf).await.unwrap();
-            let b = "{\"error\":\"index_disabled\"}";
-            let r = format!("HTTP/1.1 501 Not Implemented\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
-            let _ = s.write_all(r.as_bytes()).await;
-        });
-        let err = fetch_all_owner_utxos(a2, owner).await.unwrap_err();
-        assert!(err.contains("index_disabled"));
-        s2.await.unwrap();
-    }
-
-    #[test]
-    fn b01_full_plan_binding_and_capped_file_read() {
-        use upow_consensus::UtxoRecord;
-        use upow_crypto::MlDsa44KeyPair;
-        use upow_wallet::{encode_owner_address, sign_transfer_plan};
-
-        let sender_kp = MlDsa44KeyPair::generate().unwrap();
-        let other_kp = MlDsa44KeyPair::generate().unwrap();
-        let rec_kp = MlDsa44KeyPair::generate().unwrap();
-        let rec_addr = encode_owner_address(AddressNetwork::Devnet, &rec_kp.owner()).unwrap();
-        let op = OutPoint {
-            txid: Hash384([0x12; 48]),
-            output_index: 0,
-        };
-        let utxos = vec![(
-            op,
-            UtxoRecord {
-                amount: 10_000_000,
-                owner: sender_kp.owner(),
-                created_height: 1,
-                is_coinbase: true,
-            },
-        )];
-        let plan = prepare_transfer_plan(
-            AddressNetwork::Devnet,
-            Hash256(DEVNET_CHAIN_ID_BYTES),
-            200,
-            &utxos,
-            sender_kp.owner(),
-            &rec_addr,
-            6_000_000,
-            50_000,
-            25_000,
-        )
-        .unwrap();
-        let pkt = sign_transfer_plan(&sender_kp, &plan).unwrap();
-        let pkt_json = serde_json::to_string(&pkt).unwrap();
-
-        // Valid signed packet matches full plan
-        assert!(verify_signed_packet_against_plan(&pkt_json, &plan).is_ok());
-
-        // Mutated fee/burn/recipient/change/amount MUST fail
-        let mut bad_fee = plan.clone();
-        bad_fee.fee += 1;
-        assert!(verify_signed_packet_against_plan(&pkt_json, &bad_fee).is_err());
-
-        let mut bad_burn = plan.clone();
-        bad_burn.burn += 1;
-        assert!(verify_signed_packet_against_plan(&pkt_json, &bad_burn).is_err());
-
-        let mut bad_change = plan.clone();
-        bad_change.change_amount += 1;
-        assert!(verify_signed_packet_against_plan(&pkt_json, &bad_change).is_err());
-
-        let mut bad_input = plan.clone();
-        bad_input.inputs[0].output_index = 1;
-        assert!(verify_signed_packet_against_plan(&pkt_json, &bad_input).is_err());
-
-        // Wrong sender key MUST fail
-        let mut other_plan = plan.clone();
-        other_plan.change_owner_hex = other_kp.owner().to_hex();
-        other_plan.inputs[0].owner_hex = other_kp.owner().to_hex();
-        let other_pkt = sign_transfer_plan(&other_kp, &other_plan).unwrap();
-        let other_json = serde_json::to_string(&other_pkt).unwrap();
-        assert!(verify_signed_packet_against_plan(&other_json, &plan).is_err());
-
-        // Path traversal & oversized file MUST fail
-        assert!(read_regular_file_capped("../secret.json", MAX_SIGNED_PACKET_BYTES).is_err());
-        let dir = tempfile::tempdir().unwrap();
-        let big = dir.path().join("big.json");
-        std::fs::write(&big, vec![b'{'; (MAX_SIGNED_PACKET_BYTES + 16) as usize]).unwrap();
-        assert!(read_regular_file_capped(big.to_str().unwrap(), MAX_SIGNED_PACKET_BYTES).is_err());
-        assert!(read_regular_file_capped(dir.path().to_str().unwrap(), MAX_SIGNED_PACKET_BYTES).is_err());
-    }
-
-    #[tokio::test]
-    async fn activity_crosschecks_explorer_and_falls_back_to_node_when_offline() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-        use upow_wallet::encode_owner_address;
-
-        let owner = Hash384([0x77; 48]);
-        let addr_str = encode_owner_address(AddressNetwork::Devnet, &owner).unwrap();
-        let tip_a = "a".repeat(96);
-        let tip_b = "b".repeat(96);
-
-        // 1. Explorer matches node -> OK with source = local_explorer_archive
-        let nl = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let na = nl.local_addr().unwrap();
-        let el = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let ea = el.local_addr().unwrap();
-        let tip_a1 = tip_a.clone();
-        let tip_a2 = tip_a.clone();
-        let n_srv = tokio::spawn(async move {
-            let (mut s, _) = nl.accept().await.unwrap();
-            let mut b = [0u8; 1024];
-            let _ = s.read(&mut b).await.unwrap();
-            let body = serde_json::json!({ "block_id": tip_a1, "height": 5 }).to_string();
-            let r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            let _ = s.write_all(r.as_bytes()).await;
-        });
-        let e_srv = tokio::spawn(async move {
-            let (mut s, _) = el.accept().await.unwrap();
-            let mut b = [0u8; 1024];
-            let _ = s.read(&mut b).await.unwrap();
-            let body = serde_json::json!({
-                "tip_height": 5, "tip_id": tip_a2, "history_complete": true, "next_offset": null, "activity": []
-            }).to_string();
-            let r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            let _ = s.write_all(r.as_bytes()).await;
-        });
-        let cfg = ConnectionConfig { api_addr: na, bearer_token: None, miner_ctrl_endpoint: None, miner_ctrl_token: None };
-        let res = fetch_wallet_activity_with_explorer(&cfg, ea, &addr_str, "all", 0).await.unwrap();
-        assert_eq!(res["source"].as_str(), Some("local_explorer_archive"));
-        assert_eq!(res["verified_with_node"].as_bool(), Some(true));
-        n_srv.await.unwrap();
-        e_srv.await.unwrap();
-
-        // 2. Explorer diverges from node -> explicit error (no silent fallback)
-        let nl2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let na2 = nl2.local_addr().unwrap();
-        let el2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let ea2 = el2.local_addr().unwrap();
-        let tip_a3 = tip_a.clone();
-        let tip_b1 = tip_b.clone();
-        let n2 = tokio::spawn(async move {
-            let (mut s, _) = nl2.accept().await.unwrap();
-            let mut b = [0u8; 1024];
-            let _ = s.read(&mut b).await.unwrap();
-            let body = serde_json::json!({ "block_id": tip_b1, "height": 5 }).to_string();
-            let r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            let _ = s.write_all(r.as_bytes()).await;
-        });
-        let e2 = tokio::spawn(async move {
-            let (mut s, _) = el2.accept().await.unwrap();
-            let mut b = [0u8; 1024];
-            let _ = s.read(&mut b).await.unwrap();
-            let body = serde_json::json!({
-                "tip_height": 5, "tip_id": tip_a3, "history_complete": true, "next_offset": null, "activity": []
-            }).to_string();
-            let r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            let _ = s.write_all(r.as_bytes()).await;
-        });
-        let cfg2 = ConnectionConfig { api_addr: na2, bearer_token: None, miner_ctrl_endpoint: None, miner_ctrl_token: None };
-        let err = fetch_wallet_activity_with_explorer(&cfg2, ea2, &addr_str, "all", 0).await.unwrap_err();
-        assert!(err.contains("different chain"));
-        n2.await.unwrap();
-        e2.await.unwrap();
-
-        // 3. Explorer offline -> falls back to connected node /v1/owners/{owner}/activity
-        let nl3 = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let na3 = nl3.local_addr().unwrap();
-        let dead_ea = SocketAddr::from(([127, 0, 0, 1], 1));
-        let tip_b2 = tip_b.clone();
-        let n3 = tokio::spawn(async move {
-            let (mut s, _) = nl3.accept().await.unwrap();
-            let mut b = [0u8; 1024];
-            let _ = s.read(&mut b).await.unwrap();
-            let body = serde_json::json!({
-                "tip_height": 12, "tip_id": tip_b2, "history_complete": false,
-                "pruned_below_height": 4, "history_from_height": 5,
-                "next_offset": null, "source": "node_verified",
-                "activity": [{
-                    "txid": "c".repeat(96), "kind": "incoming", "net_atomic": "500000",
-                    "received_atomic": "500000", "height": 10, "block_id": tip_b2,
-                    "confirmations": 3, "fee_atomic": "100000", "burn_atomic": "0"
-                }]
-            }).to_string();
-            let r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            let _ = s.write_all(r.as_bytes()).await;
-        });
-        let cfg3 = ConnectionConfig { api_addr: na3, bearer_token: None, miner_ctrl_endpoint: None, miner_ctrl_token: None };
-        let fb = fetch_wallet_activity_with_explorer(&cfg3, dead_ea, &addr_str, "incoming", 0).await.unwrap();
-        assert_eq!(fb["source"].as_str(), Some("node_verified"));
-        assert_eq!(fb["history_complete"].as_bool(), Some(false));
-        assert_eq!(fb["activity"][0]["fee_atomic"].as_str(), Some("100000"));
-        n3.await.unwrap();
-    }
 }

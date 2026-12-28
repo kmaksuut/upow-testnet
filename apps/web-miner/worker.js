@@ -1,6 +1,6 @@
 "use strict";
-const chain = "39198361bc1c67fd855770c79238f4b867bc7096378643bf82ac2935b55f21fe";
-const genesis = "c583246085505788168a2c1bfcefb6ae4ec595dc870597887d28c07f38fb7ae1c813360249407898a6004e68883d33da";
+const chain = "7a49eb71fab842291c5837d8f100022afeaf95c2b26644cfa00dd6d36f6f8076";
+const genesis = "d48d1a5e73d671009dd206c7237cc355582e2ef2b159530dce37073689d82e01a8808540b3a8f9af0400cb01872ca2d6";
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function request(route, body) {
   const response = await fetch("/mine/" + route, {
@@ -8,7 +8,7 @@ async function request(route, body) {
     signal: AbortSignal.timeout(15000), redirect: "error", cache: "no-store"
   });
   if (response.status === 409) return null;
-  if (!response.ok) throw Error(({400:"Invalid address or candidate.",403:"Access requires a signed-in private network device.",429:"Provider busy. Try again later."})[response.status] || "Work provider unavailable. Check node synchronization.");
+  if (!response.ok) throw Error(({400:"Invalid address or candidate.",403:"Access requires a signed-in test network device.",429:"Provider busy. Try again later."})[response.status] || "Work provider unavailable. Check node synchronization.");
   return response.json();
 }
 function check(job, address) {

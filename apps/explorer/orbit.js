@@ -30,18 +30,10 @@ function estimateSolo() {
     number(720 * share) + " expected blocks/day · " +
     number(-100 * Math.expm1(-720 * share)) + "% chance of at least one in 24 h (Poisson estimate).";
 }
-function showEra() {
-  const index = byId("era").valueAsNumber - 1;
-  const units = Math.floor(1e9 / (2 ** index));
-  byId("period").textContent = units ? String(index + 1) : "After issuance";
-  byId("subsidy").textContent = units ? (units / 1e8).toFixed(8) + " UPOW" : "Fees only";
-  byId("range").textContent = "#" + (index * 1050000 + 1).toLocaleString("en-US") +
-    (units ? " – #" + ((index + 1) * 1050000).toLocaleString("en-US") : " onward");
-}
 for (const id of ["personal", "network"]) byId(id).addEventListener("input", estimateSolo);
-byId("era").addEventListener("input", showEra);
+
 estimateSolo();
-showEra();
+
 
 function previewInteger(id, render) {
   const input = document.getElementById(id);

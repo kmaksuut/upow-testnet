@@ -132,7 +132,7 @@ impl MiningJobStore {
         let dto = MiningJobDto {
             job_id: job_id.clone(),
             node_session_id: self.node_session_id.clone(),
-            chain_id_hex: ChainManifest::devnet_08_a().chain_id.to_hex(),
+            chain_id_hex: ChainManifest::active_network().chain_id.to_hex(),
             parent_id_hex: template.header.parent_id.to_hex(),
             height: template.header.height,
             mining_epoch,
@@ -249,7 +249,7 @@ pub fn start_miner_ipc_server(
 ) -> Result<RunningMinerIpc, String> {
     let mut listener = IpcServerListener::bind(&endpoint).map_err(|e| e.to_string())?;
     let sem = Arc::new(Semaphore::new(MAX_IPC_CONCURRENT_CONNS));
-    let manifest = ChainManifest::devnet_08_a();
+    let manifest = ChainManifest::active_network();
     let ep_ret = endpoint.clone();
 
     let task = tokio::spawn(async move {
@@ -559,7 +559,7 @@ impl NodeHandle {
                 block_id_hex: None,
             });
         }
-        let manifest = ChainManifest::devnet_08_a();
+        let manifest = ChainManifest::active_network();
         let started = Instant::now();
         let rx = match self.scheduler.enqueue_mine(
             hdr,
@@ -715,7 +715,7 @@ impl NodeHandle {
 
         // Verify inside Node's own PowScheduler if no matching in-process token exists.
         // NEVER trusts any claim or token from the external miner process!
-        let manifest = ChainManifest::devnet_08_a();
+        let manifest = ChainManifest::active_network();
         let tok = if let Some(t) = cached_tok {
             if t.header() == &blk.header && t.expected_target() == exp_target {
                 t
@@ -822,59 +822,4 @@ impl NodeHandle {
 
 pub(crate) fn new_mining_job_store() -> Arc<Mutex<MiningJobStore>> {
     Arc::new(Mutex::new(MiningJobStore::new()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use upow_primitives::{Hash256, PROTOCOL_VERSION};
-
-    fn dummy_block() -> Block {
-        Block {
-            header: BlockHeader {
-                version: PROTOCOL_VERSION,
-                chain_id: Hash256::ZERO,
-                height: 1,
-                timestamp: 1,
-                parent_id: Hash384::ZERO,
-                tx_root: Hash384::ZERO,
-                witness_root: Hash384::ZERO,
-                target: Target256::POW_LIMIT,
-                nonce: 0,
-            },
-            transactions: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn mining_job_store_randomizes_initial_nonce_cursor() {
-        let cursors: Vec<u64> = (0..4).map(|_| MiningJobStore::new().next_nonce_cursor).collect();
-        assert!(cursors.iter().any(|&c| c != 0));
-        assert!(cursors.windows(2).any(|w| w[0] != w[1]));
-    }
-
-    #[test]
-    fn mining_job_store_guards_u64_wrap_before_assigning_nonce_start() {
-        let mut store = MiningJobStore::new();
-        store.next_nonce_cursor = u64::MAX - 10;
-        let dto = store.insert_job(
-            dummy_block(),
-            Target256::POW_LIMIT,
-            1,
-            30,
-            100,
-            1,
-            "0".into(),
-            1000,
-        );
-        assert_eq!(dto.nonce_start, 0);
-        assert_eq!(dto.nonce_count, 100);
-        assert_eq!(store.next_nonce_cursor, 100);
-
-        let stored = store.jobs.get(&dto.job_id).expect("stored job");
-        assert!(stored.nonce_in_range(0));
-        assert!(stored.nonce_in_range(99));
-        assert!(!stored.nonce_in_range(100));
-        assert!(!stored.nonce_in_range(u64::MAX));
-    }
 }

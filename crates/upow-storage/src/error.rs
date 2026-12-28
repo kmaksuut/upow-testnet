@@ -48,7 +48,7 @@ pub enum StorageError {
     CommittedReloadRequired(String),
     #[error("store poisoned after post-commit failure; call reload_authoritative_state()")]
     StorePoisonedReloadRequired,
-    #[error("benchmark synthetic DB rejected by live devnet opener")]
+    #[error("benchmark synthetic DB rejected by live pilot opener")]
     BenchmarkDbRejected,
     #[error("quarantined DB is read-only and cannot mine, apply, or serve as active node")]
     QuarantinedDbReadOnly,

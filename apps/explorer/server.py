@@ -25,14 +25,14 @@ HERE = Path(__file__).resolve().parent
 HEX_ID = re.compile(r"[0-9a-f]{96}")
 BASE32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32M = 0x2BC830A3
-# UPOW-DEVNET-0.8-A display constants from upow-primitives/constants.rs and upow-consensus/monetary.rs.
+# UPOW-TESTNET-1 display constants from upow-primitives/constants.rs and upow-consensus/monetary.rs.
 NOMINAL_MAX_SUPPLY = 2_100_000_000_000_000
 EXACT_MAX_MINTED = 2_099_999_986_350_000
 TARGET_BLOCK_SECONDS = 120
 MEMPOOL_PAGE_SIZE = 25
 READ_FILES = {"/": ("home.html", "text/html"), "/explorer": ("index.html", "text/html"),
               "/orbit.js": ("orbit.js", "text/javascript"), "/legal": ("legal.html", "text/html"),
-              "/whitepaper.pdf": ("whitepaper.pdf", "application/pdf"), "/addresses": ("index.html", "text/html"),
+              "/addresses": ("index.html", "text/html"),
               "/mempool": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
               "/app.js": ("app.js", "text/javascript")}
 
@@ -59,7 +59,7 @@ def convert_bits(data, source, destination, pad):
 
 def address_checksum(values):
     code = 1
-    for value in [3, 3, 3, 0, 21, 4, 22, *values]:
+    for value in [3, 3, 3, 0, 21, 20, 14, *values]:
         top = code >> 25
         code = ((code & 0x1FFFFFF) << 5) ^ value
         for shift, generator in enumerate((0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)):
@@ -71,17 +71,14 @@ def address_checksum(values):
 def owner_address(owner):
     words = convert_bits(b"\x01" + owner, 8, 5, True)
     check = address_checksum([*words, 0, 0, 0, 0, 0, 0]) ^ BECH32M
-    return "udv1" + "".join(BASE32[v] for v in [*words, *((check >> (5 * i)) & 31 for i in range(5, -1, -1))])
+    return "utn1" + "".join(BASE32[v] for v in [*words, *((check >> (5 * i)) & 31 for i in range(5, -1, -1))])
 
 
 def supply_view(minted, burned):
     return {
-        "nominal_max_atomic": str(NOMINAL_MAX_SUPPLY),
-        "scheduled_max_atomic": str(EXACT_MAX_MINTED),
         "minted_atomic": str(minted),
         "burned_atomic": str(burned),
         "circulating_atomic": str(minted - burned),
-        "remaining_to_mint_atomic": str(EXACT_MAX_MINTED - minted),
     }
 
 
@@ -101,8 +98,8 @@ def owner_activity(index, owner):
 
 
 def decode_owner(value):
-    if len(value) != 89 or not value.startswith("udv1"):
-        raise ValueError("Enter a valid devnet address.")
+    if len(value) != 89 or not value.startswith("utn1"):
+        raise ValueError("Enter a valid pilot address.")
     words = [BASE32.index(c) for c in value[4:]]
     if address_checksum(words) != BECH32M:
         raise ValueError("Invalid address checksum.")
@@ -197,6 +194,9 @@ def snapshot(path):
     try:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
+        first = db.execute("SELECT block_id FROM active_chain WHERE height=0").fetchone()
+        if not first or first[0].hex() != "d48d1a5e73d671009dd206c7237cc355582e2ef2b159530dce37073689d82e01a8808540b3a8f9af0400cb01872ca2d6":
+            raise ValueError("Expected UPOW-TESTNET-1 archive")
         yield db
     finally:
         db.close()
@@ -331,7 +331,7 @@ def block_view(row, index):
 
 class Explorer:
     def __init__(self, pilot_db, desktop_db=None):
-        self.sources = {"pilot": (pilot_db, 42881)}
+        self.sources = {"pilot": (pilot_db, 14201)}
         if desktop_db is not None and Path(desktop_db).is_file():
             self.sources["desktop"] = (desktop_db, 4201)
         self.indexes = {name: ChainIndex() for name in self.sources}
@@ -375,7 +375,7 @@ class Explorer:
         pool = api_get(port, "/v1/mempool/status") if path == "/api/dashboard" else {}
         storage = api_get(port, "/v1/storage/status") if path == "/api/dashboard" else {}
         peer_live = (
-            api_get(4201 if port == 42881 else 42881, "/v1/status")
+            api_get(4201 if port == 14201 else 14201, "/v1/status")
             if path == "/api/dashboard" and len(self.sources) > 1
             else {}
         )
@@ -429,7 +429,7 @@ class Explorer:
                 if q in pending and pending_pool.get("tip_id") == index.blocks[tip][0].hex():
                     return {"type": "pending_transaction", "source": source, **pending[q]}
                 return None
-            if q.startswith("udv1"):
+            if q.startswith("utn1"):
                 owner = decode_owner(q)
                 indexed = db.execute("SELECT owner_index_enabled FROM meta WHERE id=1").fetchone()[0]
                 balance_sql = ("SELECT u.amount,u.created_height,u.is_coinbase FROM owner_utxos i "
@@ -489,7 +489,7 @@ class Explorer:
         recent_transactions = [tx_view(tx, height, index) for tx in islice(transfers, 12)]
         return {
             "sources": list(self.sources.keys()),
-            "source": source, "network": live.get("network", "UPOW-DEVNET-0.8-A"),
+            "source": source, "network": live.get("network", "UPOW-TESTNET-1"),
             "chain_id": live.get("chain_id"), "genesis_id": live.get("genesis_id"),
             "updated": int(time()), "live": bool(live), "active": block_view(tip, index),
             "candidate": candidate, "other_active": other_tip, "same_tip": bool(other_tip and other_tip["id"] == this_id),
@@ -636,7 +636,7 @@ def make_handler(explorer):
 if __name__ == "__main__":
     root = Path(os.environ.get("LOCALAPPDATA", "."))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pilot-db", type=Path, default=root / "upow-pilot-881/chain/chain.db")
+    parser.add_argument("--pilot-db", type=Path, default=root / "upow-testnet-1/chain.db")
     parser.add_argument("--desktop-db", type=Path, default=None)
     parser.add_argument("--port", type=int, default=48800)
     args = parser.parse_args()

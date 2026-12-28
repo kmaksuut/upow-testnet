@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Loopback-only versioned HTTP v1 API for `UPOW-DEVNET-0.8-A` (Phase 8.4E).
+//! Loopback-only versioned HTTP v1 API for `UPOW-TESTNET-1` (Phase 8.4E).
 //!
 //! Security boundaries:
 //! - Loopback bind ONLY (`127.0.0.1` / `::1`). Public bind is explicitly rejected in Phase 8.4.
@@ -32,7 +32,7 @@ pub struct ApiConfig {
     pub bind_addr: SocketAddr,
     /// Optional CSPRNG Bearer token protecting `POST /v1/tx/submit`.
     pub bearer_token: Option<String>,
-    /// Explicit opt-in allowing unauthenticated loopback-only `POST /v1/tx/submit` (devnet only).
+    /// Explicit opt-in allowing unauthenticated loopback-only `POST /v1/tx/submit` (pilot only).
     pub allow_loopback_submit: bool,
     pub max_light_concurrency: usize,
     pub max_large_concurrency: usize,
@@ -40,7 +40,7 @@ pub struct ApiConfig {
 }
 
 impl ApiConfig {
-    pub fn loopback_devnet(bind_addr: SocketAddr) -> Self {
+    pub fn loopback_pilot(bind_addr: SocketAddr) -> Self {
         Self {
             bind_addr,
             bearer_token: None,

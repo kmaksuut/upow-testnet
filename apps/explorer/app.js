@@ -111,12 +111,9 @@ function mib(bytes) {
 }
 function renderSupply(supply) {
   byId("supply-metrics").replaceChildren(
-    metric("Nominal limit", money(supply?.nominal_max_atomic), "Protocol supply cap"),
-    metric("Scheduled issuance limit", money(supply?.scheduled_max_atomic), "Includes atomic rounding"),
     metric("Total minted", money(supply?.minted_atomic), "Minted on active chain"),
     metric("Circulating supply", money(supply?.circulating_atomic), "Total minted minus burned"),
     metric("Total burned", money(supply?.burned_atomic), "Removed from circulation"),
-    metric("Remaining issuance", money(supply?.remaining_to_mint_atomic), "Based on issuance schedule"),
   );
 }
 function applySources(sources) {

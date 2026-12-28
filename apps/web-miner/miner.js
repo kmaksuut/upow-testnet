@@ -15,8 +15,8 @@ function stop(reason) {
 el("start").onclick = () => {
   if (worker || document.hidden) return;
   const address = el("address").value.trim();
-  if (!/^udv1[a-z0-9]{85}$/.test(address)) {
-    el("status").textContent = "Enter an 89-character public devnet address.";
+  if (!/^utn1[a-z0-9]{85}$/.test(address)) {
+    el("status").textContent = "Enter an 89-character public testnet address.";
     return;
   }
   if (!el("agree").checked) {

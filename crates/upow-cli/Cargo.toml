@@ -16,16 +16,16 @@ path = "src/solo.rs"
 required-features = ["public-testnet"]
 
 [dependencies]
-upow-primitives = { version = "0.8.0", path = "../upow-primitives" }
-upow-crypto = { version = "0.8.0", path = "../upow-crypto" }
-upow-pow = { version = "0.8.0", path = "../upow-pow" }
-upow-consensus = { version = "0.8.0", path = "../upow-consensus" }
-upow-storage = { version = "0.8.0", path = "../upow-storage" }
-upow-node = { version = "0.8.0", path = "../upow-node" }
-upow-miner = { version = "0.8.0", path = "../upow-miner" }
-upow-ipc = { version = "0.8.0", path = "../upow-ipc" }
-upow-api = { version = "0.8.0", path = "../upow-api" }
-upow-wallet = { version = "0.8.0", path = "../upow-wallet" }
+upow-primitives = { version = "1.0.0", path = "../upow-primitives" }
+upow-crypto = { version = "1.0.0", path = "../upow-crypto" }
+upow-pow = { version = "1.0.0", path = "../upow-pow" }
+upow-consensus = { version = "1.0.0", path = "../upow-consensus" }
+upow-storage = { version = "1.0.0", path = "../upow-storage" }
+upow-node = { version = "1.0.0", path = "../upow-node" }
+upow-miner = { version = "1.0.0", path = "../upow-miner" }
+upow-ipc = { version = "1.0.0", path = "../upow-ipc" }
+upow-api = { version = "1.0.0", path = "../upow-api" }
+upow-wallet = { version = "1.0.0", path = "../upow-wallet" }
 tokio.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
@@ -33,7 +33,8 @@ hex.workspace = true
 tempfile.workspace = true
 
 [features]
+default = ["public-testnet"]
 public-testnet = ["upow-consensus/public-testnet"]
 
 [dev-dependencies]
-upow-mempool = { version = "0.8.0", path = "../upow-mempool" }
+upow-mempool = { version = "1.0.0", path = "../upow-mempool" }

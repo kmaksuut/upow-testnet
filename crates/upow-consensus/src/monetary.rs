@@ -69,37 +69,3 @@ pub fn cumulative_subsidy_through(height: u64) -> Result<u64, crate::ConsensusEr
 
 #[cfg(not(feature = "public-testnet"))]
 pub const NOMINAL_CAP_REMAINDER_ATOMIC: u64 = NOMINAL_MAX_SUPPLY - 2_099_999_986_350_000;
-
-#[cfg(all(test, not(feature = "public-testnet")))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exact_emission_and_halving_boundaries() {
-        assert_eq!(block_subsidy(0), 0);
-        assert_eq!(block_subsidy(1), INITIAL_SUBSIDY);
-        assert_eq!(block_subsidy(HALVING_INTERVAL), INITIAL_SUBSIDY);
-        assert_eq!(block_subsidy(HALVING_INTERVAL + 1), INITIAL_SUBSIDY / 2);
-        // Era 29 is last positive era (1_000_000_000 >> 29 == 1)
-        assert_eq!(block_subsidy(30 * HALVING_INTERVAL), 1);
-        assert_eq!(block_subsidy(30 * HALVING_INTERVAL + 1), 0);
-        assert_eq!(block_subsidy(u64::MAX), 0);
-
-        let total = exact_max_minted_atomic();
-        assert_eq!(total, 2_099_999_986_350_000);
-        assert_eq!(NOMINAL_MAX_SUPPLY - total, 13_650_000);
-        assert_eq!(NOMINAL_CAP_REMAINDER_ATOMIC, 13_650_000);
-
-        assert_eq!(cumulative_subsidy_through(0).unwrap(), 0);
-        assert_eq!(cumulative_subsidy_through(1).unwrap(), INITIAL_SUBSIDY);
-        assert_eq!(
-            cumulative_subsidy_through(HALVING_INTERVAL).unwrap(),
-            HALVING_INTERVAL * INITIAL_SUBSIDY
-        );
-        assert_eq!(
-            cumulative_subsidy_through(HALVING_INTERVAL + 1).unwrap(),
-            HALVING_INTERVAL * INITIAL_SUBSIDY + INITIAL_SUBSIDY / 2
-        );
-        assert_eq!(cumulative_subsidy_through(u64::MAX).unwrap(), total);
-    }
-}

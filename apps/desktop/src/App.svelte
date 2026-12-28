@@ -130,9 +130,9 @@
   let mempoolLoading = $state(false);
 
   // Advanced manual loopback override (auto-managed by launcher on startup).
-  let apiAddr = $state("127.0.0.1:4201");
+  let apiAddr = $state("127.0.0.1:14201");
   let bearerTokenFile = $state("");
-  let minerCtrlEndpoint = $state("\\\\.\\pipe\\upow-devnet-miner-ctrl");
+  let minerCtrlEndpoint = $state("\\\\.\\pipe\\upow-testnet-miner-ctrl");
   let minerCtrlTokenFile = $state("");
   let connectionEpoch = 0;
 
@@ -1360,7 +1360,7 @@
       <button class="brand" onclick={() => navigate("overview")} aria-label="U-PoW overview">
         <img class="brand-mark" src={logo} alt="" draggable="false" />
         {#if !sidebarCollapsed}
-          <span><strong>U-PoW</strong><small>PRIVATE DEVNET</small></span>
+          <span><strong>U-PoW</strong><small>PUBLIC TESTNET</small></span>
         {/if}
       </button>
       <Tooltip text={sidebarCollapsed ? "Expand menu" : "Collapse menu"} align="start">
@@ -1775,7 +1775,7 @@
           <h2>Solo mining</h2>
           <p class="support">The node connects automatically. Mining starts only with your approval.</p>
           <form class="stack" onsubmit={(event) => { event.preventDefault(); void minerAction("start"); }}>
-            <label>Reward address (defaults to local wallet)<input bind:value={payoutAddr} placeholder="udv1…" required /></label>
+            <label>Reward address (defaults to local wallet)<input bind:value={payoutAddr} placeholder="utn1…" required /></label>
             <div class="field-grid">
               <label>Workspace mode<select bind:value={miningMode}><option value="multi_scratch">Multi-core · Auto (N × 128 MiB)</option><option value="two_scratch">Single-core local · 2 × 128 MiB</option><option value="single_scratch">Shared low-mem · 1 × 128 MiB</option></select></label>
               <label>Miner power<select bind:value={cpuDutyPct}><option value={25}>Quiet · 25%</option><option value={50}>Balanced · 50%</option><option value={85}>High · 85%</option><option value={100}>Max · 100%</option></select></label>
@@ -1790,7 +1790,7 @@
               <button class="action danger" type="button" disabled={minerActionPending} onclick={() => minerAction("stop")}>Stop</button>
             </div>
           </form>
-          <p class="support">The node and active miner continue running after you close this window. The initial devnet reward is <strong>10 UPOW</strong> and requires <strong>100 blocks</strong> to mature. Time without a block is normal and earns no balance.</p>
+          <p class="support">The node and active miner continue running after you close this window. The initial testnet reward is <strong>1,000 UPOW</strong> and requires <strong>100 blocks</strong> to mature. Time without a block is normal and earns no balance.</p>
         </section>
         <section class="panel">
           <h2>Solo results and resources</h2>
@@ -1958,7 +1958,7 @@
               </div>
             {/if}
             {#if walletAddr}
-              <Tooltip text="Copy devnet receiving address" align="start">
+              <Tooltip text="Copy testnet receiving address" align="start">
                 {#snippet children(id)}
                   <button class="copy-value" type="button" aria-describedby={id}
                     data-copy-value={walletAddr} data-copy-label="Copy wallet address"
@@ -1970,7 +1970,7 @@
             {/if}
           </div>
           <form class="stack" onsubmit={(event) => { event.preventDefault(); void loadBalance(); }}>
-            <label>Devnet address<input bind:value={walletAddr} placeholder="udv1…" required /></label>
+            <label>testnet address<input bind:value={walletAddr} placeholder="utn1…" required /></label>
             <button class="action subtle">Refresh balance</button>
           </form>
           <details class="advanced-details">
@@ -1991,14 +1991,14 @@
         <section class="panel">
           <h2>Send</h2>
           <form class="stack" onsubmit={(event) => { event.preventDefault(); void makePlan(); }}>
-            <label>Recipient address<input bind:value={recipientAddr} placeholder="udv1…" required /></label>
+            <label>Recipient address<input bind:value={recipientAddr} placeholder="utn1…" required /></label>
             <div class="field-grid">
               <label>Amount (UPOW)<input bind:value={sendAmount} inputmode="decimal" required /></label>
               <label>Suggested transaction fee (UPOW)<input bind:value={feeAmount} inputmode="decimal" required /></label>
             </div>
             {#if feeEstimate}
               <p class="support" style="margin-top: 0">
-                Fee source: <strong>{feeEstimate.source === "node_mempool_policy" ? "Node mempool policy" : "Devnet default"}</strong> ({feeEstimate.fee_atomic} atomic units, estimated {feeEstimate.estimated_tx_bytes} B). The miner receives this fee. Inclusion is not guaranteed.
+                Fee source: <strong>{feeEstimate.source === "node_mempool_policy" ? "Node mempool policy" : "testnet default"}</strong> ({feeEstimate.fee_atomic} atomic units, estimated {feeEstimate.estimated_tx_bytes} B). The miner receives this fee. Inclusion is not guaranteed.
               </p>
             {/if}
 
@@ -2066,7 +2066,7 @@
       <div class="detail-grid">
         <section class="panel">
           <h2>Portable backup and recovery (UPOW-REC-v1)</h2>
-          <p class="support">Transfer the same ML-DSA-44 key and <code>udv1</code> address between Windows and Android. Recovery requires the backup file or code <strong>and</strong> the backup password. Keep both safe. Recovery works independently of DPAPI and Android Keystore.</p>
+          <p class="support">Transfer the same ML-DSA-44 key and <code>utn1</code> address between Windows and Android. Recovery requires the backup file or code <strong>and</strong> the backup password. Keep both safe. Recovery works independently of DPAPI and Android Keystore.</p>
           <form class="stack" onsubmit={(event) => { event.preventDefault(); void exportPortableBackup(); }}>
             {#if !localWallet?.auto_unlocked}
               <label>Current account password<input type="password" bind:value={recBackupCurrentPass} required /></label>
@@ -2155,7 +2155,7 @@
         <h2>Network profile</h2>
         <form class="stack" onsubmit={(event) => { event.preventDefault(); void applyConnection(); }}>
           <div class="field-grid">
-            <label>Node API (loopback)<input bind:value={apiAddr} placeholder="127.0.0.1:4201" required /></label>
+            <label>Node API (loopback)<input bind:value={apiAddr} placeholder="127.0.0.1:14201" required /></label>
             <label>API token file<input bind:value={bearerTokenFile} placeholder="Required for write operations" /></label>
             <label>Miner IPC address<input bind:value={minerCtrlEndpoint} /></label>
             <label>Miner token file<input bind:value={minerCtrlTokenFile} placeholder="Token file path" /></label>
@@ -2166,7 +2166,7 @@
           <summary>Advanced connection settings</summary>
           {#if connProfile}
             <p class="support" style="margin: 6px 0">
-              Profile: <strong>{connProfile.pilot_name ?? "Default local devnet"}</strong> · VPN: {connProfile.vpn_mode ?? "—"} · Peers: {connProfile.peers.length ? connProfile.peers.join(", ") : "Not configured"}
+              Profile: <strong>{connProfile.pilot_name ?? "Default local testnet"}</strong> · VPN: {connProfile.vpn_mode ?? "—"} · Peers: {connProfile.peers.length ? connProfile.peers.join(", ") : "Not configured"}
               {#if connProfile.profile_sha3_384}<br />SHA3-384: <code>{shortId(connProfile.profile_sha3_384)}</code>{/if}
             </p>
           {/if}

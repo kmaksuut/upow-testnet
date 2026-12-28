@@ -1,0 +1,25 @@
+[Unit]
+Description=U-PoW testnet archive validator
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=upow
+Group=upow
+StateDirectory=upow
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/upow
+EnvironmentFile=-/etc/upow/archive.env
+ExecStart=/opt/upow/bin/upow-cli node run --archive --data-dir /var/lib/upow/chain --listen 0.0.0.0:14101 --api 127.0.0.1:14201
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGINT
+TimeoutStopSec=120
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

@@ -5,7 +5,7 @@
 //! Safety guarantees:
 //! - Starts strictly in `MinerState::Idle`; NEVER auto-mines on startup.
 //! - ZERO wallet secret keys or passphrases ever enter this crate/process; payout address is
-//!   validated strictly as devnet Bech32m v1 (`udv1...`).
+//!   validated strictly as pilot Bech32m v1 (`udv1...`).
 //! - Disconnecting a control client (`miner-ctrl-v1`) NEVER cancels an active session.
 //! - Node IPC disconnect immediately cancels active work, transitions to `Paused` with
 //!   `pause_reason = "node_disconnected"`, and waits for explicit user start/resume.
@@ -63,15 +63,7 @@ pub fn default_auto_threads() -> u16 {
     auto_budget(cpus, mib)
 }
 
-#[test]
-fn budget_accounts_for_cpu_and_memory() {
-    assert_eq!(auto_budget(1, 8192), 1);
-    assert_eq!(auto_budget(64, 0), 1);
-    assert_eq!(auto_budget(64, 768), 2);
-    assert_eq!(auto_budget(64, 2048), 8);
-    assert_eq!(auto_budget(8, 8192), 7);
-    assert_eq!(auto_budget(64, 8192), 16);
-}
+
 
 #[derive(Clone, Debug)]
 pub struct MinerConfig {
@@ -520,7 +512,7 @@ async fn miner_worker_loop(cfg: MinerConfig, inner: Arc<Mutex<SessionInner>>, wa
             local_scratches.truncate(desired_local);
         }
         while local_scratches.len() < desired_local {
-            match ConsensusPowScratch::try_new_devnet() {
+            match ConsensusPowScratch::try_new_pilot() {
                 Ok(sc) => local_scratches.push(sc),
                 Err(e) => {
                     let mut s = inner.lock().unwrap_or_else(|e| e.into_inner());

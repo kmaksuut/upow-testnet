@@ -770,7 +770,7 @@ where
         .tempdir_in(staging_parent)
         .map_err(|e| SyncError::ArchiveReplay(e.to_string()))?;
     let db_path = stage.path().join("chain.db");
-    let mut staged = SqliteChainStore::open_devnet(&db_path, profile, owner_index_enabled)?;
+    let mut staged = SqliteChainStore::open_pilot(&db_path, profile, owner_index_enabled)?;
     for h in 1..=target_height {
         let blk = fetch_block(h)?;
         staged.apply_block(&blk, scratch)?;

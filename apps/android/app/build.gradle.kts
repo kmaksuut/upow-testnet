@@ -7,16 +7,20 @@ val pilotProfile = providers.gradleProperty("upowPilotProfile")
 val pilotAssets = layout.buildDirectory.dir("generated/pilotAssets")
 
 android {
-    namespace = "local.upow.devnet"
+    namespace = "local.upow.testnet1"
     compileSdk = 36
     ndkVersion = "27.1.12297006"
 
+    buildFeatures { buildConfig = true }
     defaultConfig {
-        applicationId = "local.upow.devnet"
+        val gateway = providers.gradleProperty("gatewayHost").orElse("gateway.invalid").get()
+        require(gateway.matches(Regex("[a-z0-9.-]+")))
+        buildConfigField("String", "GATEWAY_HOST", "\"" + gateway + "\"")
+        applicationId = "local.upow.testnet1"
         minSdk = 26
         targetSdk = 35
-        versionCode = 899
-        versionName = "0.8.9-rc.9"
+        versionCode = 10000
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

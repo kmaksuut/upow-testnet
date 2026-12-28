@@ -1,7 +1,7 @@
 //! Bech32m v1 network-aware address encoding for 48-byte `Owner` commitments (Phase 8.4D / D2).
 //!
 //! Length check (standard BIP-350 `<= 90` chars):
-//! - HRP: `udv` (devnet), `utn` (testnet), `upw` (mainnet) — 3 ASCII chars.
+//! - HRP: `udv` (pilot), `utn` (testnet), `upw` (mainnet) — 3 ASCII chars.
 //! - Payload: 1 B version (`0x01`) + 48 B `Owner` = 49 bytes = 392 bits = 79 base32 chars.
 //! - Total length = 3 (HRP) + 1 (`1`) + 79 (payload) + 6 (Bech32m checksum) = **89 chars <= 90**!
 
@@ -15,18 +15,18 @@ pub const MAX_BECH32M_ADDR_LEN: usize = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddressNetwork {
-    Devnet,
+    Pilot,
     Testnet,
     Mainnet,
 }
 
 impl AddressNetwork {
     pub const fn active() -> Self {
-        if upow_primitives::PUBLIC_TESTNET { Self::Testnet } else { Self::Devnet }
+        if upow_primitives::PUBLIC_TESTNET { Self::Testnet } else { Self::Pilot }
     }
     pub fn hrp_str(self) -> &'static str {
         match self {
-            AddressNetwork::Devnet => "udv",
+            AddressNetwork::Pilot => "udv",
             AddressNetwork::Testnet => "utn",
             AddressNetwork::Mainnet => "upw",
         }
@@ -34,7 +34,7 @@ impl AddressNetwork {
 
     pub fn parse_name(s: &str) -> Result<Self, AddressError> {
         match s {
-            "devnet" | "udv" | "UPOW-DEVNET-0.8-A" => Ok(AddressNetwork::Devnet),
+            "pilot" | "udv" | "UPOW-PILOT-0.8-A" => Ok(AddressNetwork::Pilot),
             "testnet" | "utn" | "UPOW-TESTNET-1" => Ok(AddressNetwork::Testnet),
             "mainnet" | "upw" => Ok(AddressNetwork::Mainnet),
             _ => Err(AddressError::WrongNetwork),

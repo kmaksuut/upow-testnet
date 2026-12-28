@@ -65,7 +65,7 @@
         objectURL = URL.createObjectURL(new Blob([json],{type:"application/json"}));
         const download = get("download");
         download.href = objectURL;
-        download.download = "upow-devnet-" + address.slice(-12) + ".wallet.json";
+        download.download = "upow-testnet-" + address.slice(-12) + ".wallet.json";
         get("created").hidden = false;
         get("saved").disabled = true;
         note("Encrypted backup verified locally. Save it before leaving this page.");

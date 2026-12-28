@@ -87,7 +87,7 @@ pub fn run(base: &str, address: &str, file: &str, duty: &str, once: bool) -> Res
     if !(16..=512).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("expected plain work token".into());
     }
-    let manifest = ChainManifest::devnet_08_a();
+    let manifest = ChainManifest::active_network();
     println!("SOLO trusted provider {base} payout={address} duty={duty}%");
     loop {
         let mut job = post(

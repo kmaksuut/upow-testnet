@@ -21,7 +21,7 @@ pub extern "C" fn attempt(nonce: u64) -> i32 {
     header.nonce = nonce;
     SCRATCH.with_borrow_mut(|slot| {
         if slot.is_none() {
-            *slot = ConsensusPowScratch::try_new_devnet().ok();
+            *slot = ConsensusPowScratch::try_new_pilot().ok();
         }
         let Some(scratch) = slot else { return -2 };
         evaluate_consensus_header_pow(&header, &header.target, &Target256::POW_LIMIT, scratch)

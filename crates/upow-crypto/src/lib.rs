@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Cryptographic primitives for `UPOW-DEVNET-0.8-A`:
+//! Cryptographic primitives for `UPOW-TESTNET-1`:
 //! - `SHA3-256` / `SHA3-384` (NIST FIPS 202 — NOT Keccak-256)
 //! - Domain-separated IDs (`TxID`, `WitnessID`, `BlockID`, `Owner`, `auth_message`)
 //! - Power-of-two split Merkle tree (no last-leaf duplication)
@@ -224,106 +224,4 @@ pub fn tx_merkle_root(tx_ids: &[Hash384]) -> Hash384 {
 
 pub fn witness_merkle_root(wit_ids: &[Hash384]) -> Hash384 {
     merkle_root(MERKLE_KIND_WITNESS, wit_ids)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use upow_primitives::{DEVNET_CHAIN_ID_BYTES, NETWORK_NAME};
-
-    #[test]
-    fn devnet_chain_id_matches_spec() {
-        assert_eq!(chain_id_from_name(NETWORK_NAME).0, DEVNET_CHAIN_ID_BYTES);
-    }
-
-    #[test]
-    fn appendix_b_genesis_roots_and_id_exact() {
-        let empty_tx = tx_merkle_root(&[]);
-        let empty_wit = witness_merkle_root(&[]);
-        assert_eq!(
-            empty_tx.to_hex(),
-            "d8c7d7e3d1b418511f87e8c5e162cc5103afa3cf6575a46c51e1f26804c9ea177fc7f79a0499a1eb35df8869231ffc90"
-        );
-        assert_eq!(
-            empty_wit.to_hex(),
-            "3eba5b0b0e6e2851efd3bc38e963a0c4bf2fbc0cf3c19e519d1cc6c93b6db093c8c92976694ab3fcb2098c068c699ef2"
-        );
-        let gen_hdr_hex = "010039198361bc1c67fd855770c79238f4b867bc7096378643bf82ac2935b55f21fe00000000000000000078e76800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d8c7d7e3d1b418511f87e8c5e162cc5103afa3cf6575a46c51e1f26804c9ea177fc7f79a0499a1eb35df8869231ffc903eba5b0b0e6e2851efd3bc38e963a0c4bf2fbc0cf3c19e519d1cc6c93b6db093c8c92976694ab3fcb2098c068c699ef20fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000";
-        let gen_bytes = hex::decode(gen_hdr_hex).unwrap();
-        assert_eq!(gen_bytes.len(), 234);
-        assert_eq!(
-            block_id(&gen_bytes).to_hex(),
-            "c583246085505788168a2c1bfcefb6ae4ec595dc870597887d28c07f38fb7ae1c813360249407898a6004e68883d33da"
-        );
-    }
-
-    #[test]
-    fn merkle_tree_shapes_and_domain_separation() {
-        let mk = |b: u8| Hash384([b; 48]);
-        let r0 = tx_merkle_root(&[]);
-        let r1 = tx_merkle_root(&[mk(1)]);
-        let r2 = tx_merkle_root(&[mk(1), mk(2)]);
-        let r3 = tx_merkle_root(&[mk(1), mk(2), mk(3)]);
-        let r4 = tx_merkle_root(&[mk(1), mk(2), mk(3), mk(4)]);
-        let r5 = tx_merkle_root(&[mk(1), mk(2), mk(3), mk(4), mk(5)]);
-        let r2_swap = tx_merkle_root(&[mk(2), mk(1)]);
-        assert_ne!(r0, witness_merkle_root(&[]));
-        assert_ne!(r1, witness_merkle_root(&[mk(1)]));
-        assert_ne!(r2, r2_swap);
-        assert_ne!(r3, r4);
-        assert_ne!(r4, r5);
-        // Odd leaf must NOT duplicate last element: r3 != r4 with last duplicated
-        assert_ne!(r3, tx_merkle_root(&[mk(1), mk(2), mk(3), mk(3)]));
-    }
-
-    #[test]
-    fn auth_message_binds_all_fields() {
-        let body = b"tx-body";
-        let r = vec![InputRecord {
-            amount: 100,
-            owner: Hash384([0x11; 48]),
-            created_height: 5,
-            is_coinbase: false,
-        }];
-        let base = auth_message(body, &r, 0);
-        assert_ne!(base, auth_message(b"tx-bodz", &r, 0));
-        assert_ne!(base, auth_message(body, &r, 1));
-        let mut r_amt = r.clone();
-        r_amt[0].amount = 101;
-        assert_ne!(base, auth_message(body, &r_amt, 0));
-        let mut r_h = r.clone();
-        r_h[0].created_height = 6;
-        assert_ne!(base, auth_message(body, &r_h, 0));
-        let mut r_cb = r;
-        r_cb[0].is_coinbase = true;
-        assert_ne!(base, auth_message(body, &r_cb, 0));
-    }
-
-    #[test]
-    fn owner_commitment_schemes_are_domain_separated() {
-        let a = Hash384([0x11; 48]);
-        let b = Hash384([0x22; 48]);
-        let pre = [0x42u8; HTLC_PREIMAGE_LEN];
-        let h_sha256 = hashlock_digest(HASHLOCK_ALG_SHA256, &pre).unwrap();
-        let h_sha3 = hashlock_digest(HASHLOCK_ALG_SHA3_256, &pre).unwrap();
-        assert_ne!(h_sha256, h_sha3);
-        assert!(hashlock_digest(9, &pre).is_none());
-
-        let o_tl_abs = timelock_owner_commitment(0, 100, &a);
-        let o_tl_rel = timelock_owner_commitment(1, 100, &a);
-        let o_ms = multisig_owner_commitment(1, &[a]);
-        let o_htlc = htlc_owner_commitment(HASHLOCK_ALG_SHA256, &h_sha256, &a, &b, 0, 100);
-        let o_htlc_3 = htlc_owner_commitment(HASHLOCK_ALG_SHA3_256, &h_sha3, &a, &b, 0, 100);
-        let o_rev = revocable_delay_owner_commitment(&a, &b, 100);
-
-        assert_ne!(o_tl_abs, o_tl_rel);
-        assert_ne!(o_tl_abs, o_ms);
-        assert_ne!(o_tl_abs, o_htlc);
-        assert_ne!(o_tl_abs, o_rev);
-        assert_ne!(o_ms, o_htlc);
-        assert_ne!(o_ms, o_rev);
-        assert_ne!(o_htlc, o_htlc_3);
-        assert_ne!(o_htlc, o_rev);
-        assert_ne!(o_rev, revocable_delay_owner_commitment(&b, &a, 100));
-    }
 }

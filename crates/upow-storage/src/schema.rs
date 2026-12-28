@@ -14,7 +14,7 @@ pub const MIN_PRUNE_HORIZON: u64 = 512;
 /// Explicit database role separating live network state from synthetic/quarantined DBs (A-10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DbRole {
-    DevnetLive,
+    PilotLive,
     BenchmarkSynthetic,
     RestoredLocalBackup,
     QuarantinedV1,
@@ -23,7 +23,7 @@ pub enum DbRole {
 impl DbRole {
     pub fn as_str(&self) -> &'static str {
         match self {
-            DbRole::DevnetLive => "devnet_live",
+            DbRole::PilotLive => "pilot_live",
             DbRole::BenchmarkSynthetic => "benchmark_synthetic",
             DbRole::RestoredLocalBackup => "restored_local_backup",
             DbRole::QuarantinedV1 => "quarantined_v1",
@@ -32,7 +32,7 @@ impl DbRole {
 
     pub fn parse(s: &str) -> Result<Self, StorageError> {
         match s {
-            "devnet_live" => Ok(DbRole::DevnetLive),
+            "pilot_live" => Ok(DbRole::PilotLive),
             "benchmark_synthetic" => Ok(DbRole::BenchmarkSynthetic),
             "restored_local_backup" => Ok(DbRole::RestoredLocalBackup),
             "quarantined_v1" => Ok(DbRole::QuarantinedV1),
@@ -170,7 +170,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
             storage_revision    INTEGER NOT NULL DEFAULT 0 CHECK (storage_revision >= 0),
             pruned_below_height INTEGER NOT NULL CHECK (pruned_below_height >= 0),
             owner_index_enabled INTEGER NOT NULL CHECK (owner_index_enabled IN (0, 1)),
-            db_role             TEXT    NOT NULL DEFAULT 'devnet_live',
+            db_role             TEXT    NOT NULL DEFAULT 'pilot_live',
             validation_origin   TEXT    NOT NULL DEFAULT 'genesis_replay'
         );
 
@@ -266,7 +266,7 @@ pub fn migrate_if_needed(conn: &mut Connection, hook: FailpointHook) -> Result<(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
         "ALTER TABLE meta ADD COLUMN storage_revision INTEGER NOT NULL DEFAULT 0 CHECK (storage_revision >= 0);
-         ALTER TABLE meta ADD COLUMN db_role TEXT NOT NULL DEFAULT 'devnet_live';
+         ALTER TABLE meta ADD COLUMN db_role TEXT NOT NULL DEFAULT 'pilot_live';
          ALTER TABLE meta ADD COLUMN validation_origin TEXT NOT NULL DEFAULT 'genesis_replay';
          ALTER TABLE headers ADD COLUMN cum_work BLOB NOT NULL DEFAULT X'00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000' CHECK (length(cum_work) = 64);
          CREATE INDEX IF NOT EXISTS idx_headers_parent ON headers(parent_id);",

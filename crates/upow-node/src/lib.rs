@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! U-PoW node orchestration, single-scratch PoW scheduler, header-first sync engine,
-//! and pruned/archive serving (`UPOW-DEVNET-0.8-A`, Phase 8.4C).
+//! and pruned/archive serving (`UPOW-TESTNET-1`, Phase 8.4C).
 
 pub mod mining;
 pub mod node;

@@ -1,5 +1,5 @@
 // Zero-dependency minimal QR Code (Model 2, Byte mode, EC Level L, Versions 1..=6) SVG matrix generator.
-// Covers standard ASCII / Bech32m addresses up to 134 bytes (U-PoW `udv1...` addresses are ~87 chars).
+// Covers standard ASCII / Bech32m addresses up to 134 bytes (U-PoW `utn1...` addresses are ~87 chars).
 
 const CAP_L = [0, 17, 32, 53, 78, 106, 134];
 const TOTAL_CW = [0, 26, 44, 70, 100, 134, 172];

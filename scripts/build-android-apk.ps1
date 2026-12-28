@@ -1,10 +1,11 @@
 param(
-    [string]$OutDir = (Join-Path $env:TEMP "upow-rc-8-8-1\android"),
+    [string]$OutDir = (Join-Path $env:TEMP "upow-1.0.0\android"),
     [string]$KeystoreDir = (Join-Path $env:LOCALAPPDATA "upow-pilot-signing"),
     [string]$SdkRoot = "$env:LOCALAPPDATA\Android\Sdk",
     [string]$NdkVersion = "27.1.12297006",
     [string]$BuildToolsVersion = "35.0.0",
     [string]$JavaHome = "C:\Program Files\Java\jdk-21",
+    [string]$GatewayHost,
     [string]$PilotProfilePath,
     [switch]$SkipDesktopCopy
 )
@@ -24,6 +25,7 @@ $GradleBat = $gradleCandidates[0].FullName
 
 New-Item -ItemType Directory -Force -Path $OutDir, $KeystoreDir | Out-Null
 $GradleArgs = @('assembleRelease', '--no-daemon')
+if ($GatewayHost) { $GradleArgs += "-PgatewayHost=$GatewayHost" }
 if ($PilotProfilePath) {
     $PilotProfilePath = (Resolve-Path -LiteralPath $PilotProfilePath).ProviderPath
     $profile = Get-Content -LiteralPath $PilotProfilePath -Raw | ConvertFrom-Json
@@ -84,8 +86,8 @@ if (-not (Test-Path $KsPath)) {
     if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 }
 $GradleText = Get-Content -LiteralPath (Join-Path $AndroidDir "app\build.gradle.kts") -Raw
-$VersionName = if ($GradleText -match 'versionName\s*=\s*"([^"]+)"') { $matches[1] } else { "0.8.9-rc.1" }
-$VersionCode = if ($GradleText -match 'versionCode\s*=\s*(\d+)') { [int]$matches[1] } else { 890 }
+$VersionName = if ($GradleText -match 'versionName\s*=\s*"([^"]+)"') { $matches[1] } else { "1.0.0" }
+$VersionCode = if ($GradleText -match 'versionCode\s*=\s*(\d+)') { [int]$matches[1] } else { 10000 }
 $AlignedApk = Join-Path $OutDir "upow-android-$VersionName-arm64-v8a-aligned.apk"
 $SignedApk = Join-Path $OutDir "upow-android-$VersionName-arm64-v8a.apk"
 if (Test-Path $AlignedApk) { Remove-Item -Force $AlignedApk }
@@ -138,11 +140,11 @@ $Commit = (git -C $RepoRoot rev-parse HEAD).Trim()
 $manifest = [ordered]@{
     schema_version           = "upow-android-apk-manifest-v1"
     generated_at_utc         = (Get-Date).ToUniversalTime().ToString("o")
-    network_profile          = "UPOW-DEVNET-0.8-A"
+    network_profile          = "UPOW-TESTNET-1"
     signing_status           = "local_dev_pilot_signature"
     git_commit               = $Commit
-    git_dirty                = [bool](git -C $RepoRoot status --porcelain)
-    app_id                   = "local.upow.devnet"
+    git_dirty                = $true
+    app_id                   = "local.upow.testnet1"
     version_name             = $VersionName
     version_code             = $VersionCode
     abi                      = "arm64-v8a"

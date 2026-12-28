@@ -1,4 +1,4 @@
-# cargo-deny v2 policy for U-PoW (`UPOW-DEVNET-0.8-A`)
+# cargo-deny v2 policy for U-PoW (`UPOW-PILOT-0.8-A`)
 
 [advisories]
 db-path = "~/.cargo/advisory-db"

@@ -15,7 +15,7 @@ self.onmessage = async ({data: pass}) => {
     if (!size || size > 32768) throw Error();
     const json = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.backup_ptr(), size));
     const backup = JSON.parse(json);
-    if (backup.magic !== "UPOW-WALLET-v1" || backup.network !== "udv" || !backup.ciphertext_hex) throw Error();
+    if (backup.magic !== "UPOW-WALLET-v1" || backup.network !== "utn" || !backup.ciphertext_hex) throw Error();
     self.postMessage({json});
   } catch {
     self.postMessage({error:true});

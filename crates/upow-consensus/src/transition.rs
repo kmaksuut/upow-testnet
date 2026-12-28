@@ -20,13 +20,13 @@ use upow_crypto::{
 use upow_pow::VerifiedHeaderToken;
 use upow_primitives::{
     validate_block_structure, Block, BlockHeader, ByteWriter, ExtendedAuthGroup, Hash256, Hash384,
-    Target256, TxBody, COINBASE_MATURITY, DEVNET_CHAIN_ID_BYTES, LOCK_MODE_ABSOLUTE_HEIGHT,
+    Target256, TxBody, COINBASE_MATURITY, ACTIVE_CHAIN_ID_BYTES, LOCK_MODE_ABSOLUTE_HEIGHT,
     LOCK_MODE_RELATIVE_HEIGHT, MAX_BLOCK_BYTES, MTP_WINDOW, NETWORK_NAME, MAX_AMOUNT,
     OutPoint, PROTOCOL_VERSION, TX_VERSION_V2, U512,
 };
 
 use crate::difficulty::{expected_next_target, median_time_past};
-use crate::genesis::devnet_genesis_block;
+use crate::genesis::pilot_genesis_block;
 use crate::monetary::block_subsidy;
 
 const UNDO_CHECKSUM_DOMAIN: &[u8] = b"UPOW-UNDO-v1";
@@ -150,12 +150,12 @@ pub struct ChainManifest {
 }
 
 impl ChainManifest {
-    pub fn devnet_08_a() -> Self {
-        let g = devnet_genesis_block();
+    pub fn active_network() -> Self {
+        let g = pilot_genesis_block();
         let gid = block_id(&g.header.encode());
         Self {
             network_name: NETWORK_NAME,
-            chain_id: Hash256(DEVNET_CHAIN_ID_BYTES),
+            chain_id: Hash256(ACTIVE_CHAIN_ID_BYTES),
             genesis_id: gid,
             genesis_timestamp: g.header.timestamp,
             pow_limit: Target256::POW_LIMIT,
@@ -397,7 +397,7 @@ pub(crate) fn validate_normal_tx_with_overlay(
     {
         return Err(ConsensusError::WrongChainId);
     }
-    if upow_primitives::PUBLIC_TESTNET && expected_chain_id.0 == DEVNET_CHAIN_ID_BYTES {
+    if upow_primitives::PUBLIC_TESTNET && expected_chain_id.0 == ACTIVE_CHAIN_ID_BYTES {
         let minimum = upow_primitives::minimum_fee(framed_len);
         if nb.fee < minimum { return Err(ConsensusError::FeeTooLow(minimum)); }
         if tx.witness.extended.iter().any(|g| matches!(g,

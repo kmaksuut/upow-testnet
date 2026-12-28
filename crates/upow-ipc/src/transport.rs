@@ -1,6 +1,6 @@
 //! OS-user-private framed local IPC transport (`UPI1`, Phase 8.5A).
 //!
-//! - Windows: named pipe (`\\.\pipe\upow-devnet-*`) with `reject_remote_clients(true)`.
+//! - Windows: named pipe (`\\.\pipe\upow-testnet-*`) with `reject_remote_clients(true)`.
 //!   Accept loop immediately creates the next pipe server instance before spawning the handler.
 //! - Unix: Unix domain socket with `0o600` owner-only permissions.
 //! - Length-prefixed JSON capped strictly at `MAX_IPC_FRAME_BYTES` (64 KiB) **before allocation**.
@@ -21,7 +21,7 @@ use crate::protocol::{IpcEnvelope, IPC_MAGIC, IPC_PROTOCOL_VERSION, MAX_IPC_FRAM
 
 pub const DEFAULT_IPC_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_IPC_CONCURRENT_CONNS: usize = 8;
-pub const WINDOWS_PIPE_PREFIX: &str = r"\\.\pipe\upow-devnet-";
+pub const WINDOWS_PIPE_PREFIX: &str = r"\\.\pipe\upow-testnet-";
 
 #[derive(Debug, Error)]
 pub enum IpcTransportError {

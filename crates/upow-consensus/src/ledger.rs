@@ -1,4 +1,4 @@
-//! Atomic in-memory reference UTXO ledger (`UPOW-DEVNET-0.8-A`, Phase 8.3A hardened).
+//! Atomic in-memory reference UTXO ledger (`UPOW-TESTNET-1`, Phase 8.3A hardened).
 //!
 //! Security guarantees:
 //! - All fields of `RefChainState` are private; access is via read-only getters.
@@ -39,8 +39,8 @@ pub struct RefChainState {
 }
 
 impl RefChainState {
-    pub fn new_devnet_genesis() -> Self {
-        Self::new_from_manifest(ChainManifest::devnet_08_a())
+    pub fn new_pilot_genesis() -> Self {
+        Self::new_from_manifest(ChainManifest::active_network())
     }
 
     pub fn new_from_manifest(manifest: ChainManifest) -> Self {
@@ -242,47 +242,9 @@ impl RefChainState {
         Ok(new_undos)
     }
 
-    /// Test-only synthetic oracle apply (strictly gated behind `feature = "test-harness"`).
-    /// HARD-REJECTS `UPOW-DEVNET-0.8-A` ChainID so it can NEVER forge a devnet block!
-    #[cfg(feature = "test-harness")]
-    pub fn apply_block_for_sim_harness_only(
-        &mut self,
-        block: &Block,
-    ) -> Result<BlockUndo, ConsensusError> {
-        sim_harness::ensure_not_devnet(self.manifest.chain_id)?;
-        let (raw, _exp_target, tx_ids, _wids) = precheck_block_before_pow(self, block)?;
-        let bid = upow_crypto::block_id(&block.header.encode());
-        let delta =
-            crate::transition::plan_block_body_with_checked_header(self, block, raw, tx_ids, bid)?;
-        self.commit_delta(delta)
-    }
 
-    #[cfg(feature = "test-harness")]
-    pub fn reorg_for_sim_harness_only(
-        &mut self,
-        old_undos: &[BlockUndo],
-        new_branch: &[Block],
-    ) -> Result<Vec<BlockUndo>, ConsensusError> {
-        sim_harness::ensure_not_devnet(self.manifest.chain_id)?;
-        if new_branch.is_empty() {
-            return Err(ConsensusError::EmptyReorgBranch);
-        }
-        let orig_tip = self.tip.clone();
-        let mut staged = self.clone();
-        for u in old_undos.iter().rev() {
-            staged.undo_block(u)?;
-        }
-        let mut new_undos = Vec::with_capacity(new_branch.len());
-        for blk in new_branch {
-            let u = staged.apply_block_for_sim_harness_only(blk)?;
-            new_undos.push(u);
-        }
-        if !is_better_tip(&staged.tip, &orig_tip) {
-            return Err(ConsensusError::ForkChoiceRejected);
-        }
-        *self = staged;
-        Ok(new_undos)
-    }
+
+
 }
 
 impl ChainReadView for RefChainState {
@@ -306,60 +268,8 @@ impl ChainReadView for RefChainState {
     }
 }
 
-/// Strictly isolated synthetic simulation harness (`test-harness` feature only).
-#[cfg(feature = "test-harness")]
-pub mod sim_harness {
-    use super::*;
-    use upow_crypto::{block_id, chain_id_from_name};
-    use upow_primitives::{BlockHeader, DEVNET_CHAIN_ID_BYTES, GENESIS_TIMESTAMP};
 
-    pub const SIM_NETWORK_NAME: &str = "UPOW-UNIT-TEST-ORACLE-ONLY";
 
-    pub fn sim_chain_id() -> Hash256 {
-        chain_id_from_name(SIM_NETWORK_NAME)
-    }
-
-    pub fn ensure_not_devnet(chain_id: Hash256) -> Result<(), ConsensusError> {
-        if chain_id.0 == DEVNET_CHAIN_ID_BYTES {
-            return Err(ConsensusError::WrongChainId);
-        }
-        Ok(())
-    }
-
-    pub fn sim_manifest() -> ChainManifest {
-        let cid = sim_chain_id();
-        assert_ne!(cid.0, DEVNET_CHAIN_ID_BYTES);
-        let hdr = BlockHeader {
-            version: PROTOCOL_VERSION,
-            chain_id: cid,
-            height: 0,
-            timestamp: GENESIS_TIMESTAMP,
-            parent_id: Hash384::ZERO,
-            tx_root: tx_merkle_root(&[]),
-            witness_root: witness_merkle_root(&[]),
-            target: Target256::POW_LIMIT,
-            nonce: 0,
-        };
-        let gid = block_id(&hdr.encode());
-        ChainManifest {
-            network_name: SIM_NETWORK_NAME,
-            chain_id: cid,
-            genesis_id: gid,
-            genesis_timestamp: GENESIS_TIMESTAMP,
-            pow_limit: Target256::POW_LIMIT,
-        }
-    }
-
-    pub fn plan_sim_block(
-        view: &dyn ChainReadView,
-        block: &Block,
-    ) -> Result<ValidatedBlockDelta, ConsensusError> {
-        ensure_not_devnet(view.manifest().chain_id)?;
-        let (raw, _exp_target, tx_ids, _wids) = precheck_block_before_pow(view, block)?;
-        let bid = block_id(&block.header.encode());
-        crate::transition::plan_block_body_with_checked_header(view, block, raw, tx_ids, bid)
-    }
-}
 
 /// Helper to build a signed normal transaction for tests/CLI/miners.
 pub fn build_signed_tx(

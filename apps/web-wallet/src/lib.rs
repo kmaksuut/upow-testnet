@@ -38,7 +38,7 @@ pub extern "C" fn generate(len: usize) -> usize {
                 return None;
             }
             let pass = &bytes[..len];
-            let wallet = WalletKeystore::generate(AddressNetwork::Devnet).ok()?;
+            let wallet = WalletKeystore::generate(AddressNetwork::active()).ok()?;
             let json = wallet.export_encrypted_json(pass).ok()?;
             let restored = WalletKeystore::from_encrypted_json(&json, pass).ok()?;
             (wallet.address == restored.address).then_some(json)

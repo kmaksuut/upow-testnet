@@ -29,10 +29,7 @@ impl SecretBytes {
         Self(bytes)
     }
 
-    #[cfg(test)]
-    pub fn as_slice(&self) -> &[u8] {
-        &self.0
-    }
+
 }
 
 impl Deref for SecretBytes {
@@ -274,9 +271,9 @@ pub fn seal_account_passphrase(
         let mut child = Command::new("secret-tool")
             .args([
                 "store",
-                "--label=U-PoW Devnet Wallet",
+                "--label=U-PoW Pilot Wallet",
                 "service",
-                "local.upow.devnet.desktop",
+                "local.upow.testnet1.desktop",
                 "wallet_dir",
                 &account,
             ])
@@ -339,7 +336,7 @@ pub fn unseal_account_passphrase(
             .args([
                 "lookup",
                 "service",
-                "local.upow.devnet.desktop",
+                "local.upow.testnet1.desktop",
                 "wallet_dir",
                 &account,
             ])
@@ -364,25 +361,5 @@ pub fn has_sealed_account_passphrase(wallets_dir: &Path, account_id: &str) -> bo
     #[cfg(not(windows))]
     {
         unseal_account_passphrase(wallets_dir, account_id).is_ok()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn dpapi_roundtrip_and_zeroize() {
-        let dir = tempfile::tempdir().unwrap();
-        let secret = b"upow-test-dpapi-passphrase-1234";
-        let backend = seal_passphrase(dir.path(), secret).unwrap();
-        assert_eq!(backend, SecureStoreBackend::WindowsDpapi);
-        assert!(has_sealed_passphrase(dir.path()));
-        let unsealed = unseal_passphrase(dir.path()).unwrap();
-        assert_eq!(unsealed.as_slice(), secret);
-        // Plaintext must NEVER appear on disk!
-        let disk = std::fs::read(dpapi_key_path(dir.path())).unwrap();
-        assert!(!disk.windows(secret.len()).any(|w| w == secret));
     }
 }

@@ -273,7 +273,7 @@ pub struct PowScheduler {
 impl PowScheduler {
     /// Allocates exactly ONE `128 MiB` `ConsensusPowScratch` on a dedicated OS thread.
     pub fn spawn(cfg: PowSchedulerConfig) -> Result<Self, PowScheduleError> {
-        let scratch = ConsensusPowScratch::try_new_devnet()?;
+        let scratch = ConsensusPowScratch::try_new_pilot()?;
         let (epoch_watch, _) = tokio::sync::watch::channel(0u64);
         let shared = Arc::new(Shared {
             cfg,
