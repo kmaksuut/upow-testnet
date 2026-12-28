@@ -357,7 +357,7 @@ pre:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 2px
 .tx-item-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
 @media (max-width: 720px) { .wallet-card-grid { grid-template-columns: 1fr; } }
 
-/* --- Phase 8.9.2: U-PoW Node Studio shell, intro, collapsible sidebar, subtabs & charts --- */
+/* --- U-PoW Node Studio shell, intro, collapsible sidebar, subtabs & charts --- */
 .sr-only {
   position: absolute;
   width: 1px;

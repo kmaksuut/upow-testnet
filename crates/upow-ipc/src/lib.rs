@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! OS-user-private versioned local IPC (`UPI1`) for U-PoW Phase 8.5.
+//! OS-user-private versioned local IPC (`UPI1`) for U-PoW.
 
 pub mod protocol;
 pub mod transport;

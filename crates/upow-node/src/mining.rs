@@ -1,4 +1,4 @@
-//! Decoupled Node mining job manager & `node-miner-v1` local IPC server (Phase 8.5B).
+//! Decoupled Node mining job manager & `node-miner-v1` local IPC server.
 //!
 //! Security & lifecycle guarantees:
 //! - Templates stay inside Node (bounded `<= 16` active jobs); only job header metadata crosses IPC.

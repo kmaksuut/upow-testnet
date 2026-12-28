@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Durable SQLite WAL storage engine for `UPOW-TESTNET-1` (Phase 8.4A hardened).
+//! Durable SQLite WAL storage engine for `UPOW-TESTNET-1`.
 
 pub mod backup;
 pub mod error;

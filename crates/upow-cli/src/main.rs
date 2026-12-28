@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Offline core CLI for `UPOW-TESTNET-1` (Phase 8.4A hardened).
+//! Offline core CLI for `UPOW-TESTNET-1`.
 //!
 //! Safety guarantees:
 //! - NO `--skip-pow` or `--trusted-skip` flags allowed.

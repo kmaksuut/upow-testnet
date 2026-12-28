@@ -1,5 +1,5 @@
 //! SQLite WAL schema v2, DB roles/provenance, resource profiles, and v1->v2 migration
-//! (`UPOW-STORAGE-v2`, Phase 8.4A / A-02, A-03, A-06, A-09, A-10, A-12).
+//! (`UPOW-STORAGE-v2`).
 
 use rusqlite::{params, Connection, TransactionBehavior};
 use upow_consensus::ChainManifest;

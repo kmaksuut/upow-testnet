@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Loopback-only versioned HTTP v1 API for `UPOW-TESTNET-1` (Phase 8.4E).
+//! Loopback-only versioned HTTP v1 API for `UPOW-TESTNET-1`.
 //!
 //! Security boundaries:
-//! - Loopback bind ONLY (`127.0.0.1` / `::1`). Public bind is explicitly rejected in Phase 8.4.
+//! - Loopback bind ONLY (`127.0.0.1` / `::1`). Public bind is explicitly rejected.
 //! - DNS-rebinding & CSRF protection: strict `Host` & `Origin` checks, ZERO wildcard CORS.
 //! - `POST /v1/tx/submit` requires Bearer token (or explicit `allow_loopback_submit: true`).
 //! - Bounded concurrency (`Semaphore` 8 light / 1 large), `512 KiB` body limit, structured JSON errors.
@@ -54,7 +54,7 @@ impl ApiConfig {
 
 #[derive(Debug, Error)]
 pub enum ApiError {
-    #[error("public API bind rejected in Phase 8.4 (loopback only)")]
+    #[error("public API bind rejected (loopback only)")]
     NonLoopbackBindRejected,
     #[error("bind failed: {0}")]
     BindFailed(String),

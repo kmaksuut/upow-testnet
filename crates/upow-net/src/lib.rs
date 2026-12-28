@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Bounded P2P wire codec, Noise_XX TCP transport, and peer management (`UPW1`, Phase 8.4B).
+//! Bounded P2P wire codec, Noise_XX TCP transport, and peer management (`UPW1`).
 
 pub mod identity;
 pub mod peer;

@@ -1,5 +1,5 @@
 //! Header-first sync engine, orphan/future pools, archive/pruned serving, and deep reorg replay
-//! (Phase 8.4C / B3, C1, C2).
+//!.
 //!
 //! Strict cheap pre-MHF validation order:
 //! 1. Canonical 234 B decode (`BlockHeader::decode`).

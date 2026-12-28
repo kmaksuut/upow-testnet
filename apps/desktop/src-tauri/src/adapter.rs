@@ -1,4 +1,4 @@
-//! Hardened Rust desktop adapter for `UPOW-TESTNET-1` (Phase 8.5C).
+//! Hardened Rust desktop adapter for `UPOW-TESTNET-1`.
 //!
 //! Security boundaries:
 //! - HTTP client connects ONLY to numeric loopback `SocketAddr` (rejects DNS names, public IPs,

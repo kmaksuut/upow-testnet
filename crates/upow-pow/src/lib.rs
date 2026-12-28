@@ -2,7 +2,7 @@
 
 //! U-PoW consensus Proof-of-Work (`UPOW-TESTNET-1`, Section 4.7).
 //!
-//! Security boundaries (Phase 8.3A):
+//! Security boundaries:
 //! - Fixed private `ConsensusPowProfile::UPOW_PILOT_08_A` (128 MiB Argon2d v0x13, t=1, p=1, out=32).
 //! - Fallible allocation (`try_new_pilot`); NEVER silently reduces memory below 128 MiB.
 //! - Opaque `VerifiedHeaderToken` can ONLY be produced by `upow-pow` after full 128 MiB MHF

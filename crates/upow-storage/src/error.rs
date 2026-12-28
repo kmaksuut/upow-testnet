@@ -1,5 +1,5 @@
 //! Error hierarchy separating IO/DB/corruption/lock/resource errors from
-//! consensus invalidity (Phase 8.4A / A-07).
+//! consensus invalidity.
 
 use thiserror::Error;
 use upow_consensus::ConsensusError;

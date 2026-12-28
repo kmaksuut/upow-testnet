@@ -1,5 +1,5 @@
 //! Global bounded PoW scheduler owning exactly **1** `128 MiB` `ConsensusPowScratch`
-//! on a dedicated OS worker thread (Phase 8.4C / B3 / MHF DoS policy).
+//! on a dedicated OS worker thread.
 //!
 //! Guarantees:
 //! - Never spawns unbounded `tokio::spawn_blocking` tasks for Argon2d.

@@ -1,4 +1,4 @@
-//! OS-user-private framed local IPC transport (`UPI1`, Phase 8.5A).
+//! OS-user-private framed local IPC transport (`UPI1`).
 //!
 //! - Windows: named pipe (`\\.\pipe\upow-testnet-*`) with `reject_remote_clients(true)`.
 //!   Accept loop immediately creates the next pipe server instance before spawning the handler.

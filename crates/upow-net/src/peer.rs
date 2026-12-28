@@ -1,5 +1,5 @@
 //! Bounded peer manager, abuse scoring with decay, duplicate/self-connection rejection,
-//! and handshake validation (Phase 8.4B / B2).
+//! and handshake validation.
 //!
 //! NEVER bans on `SoftFuture`, `MissingDependency`, `PrunedOrUnavailable`, `ResourceLimit`, or `IoOrDb`!
 

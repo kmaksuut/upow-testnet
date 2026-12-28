@@ -1,4 +1,4 @@
-//! Local consistent SQLite Online Backup API (`backup-v2`, Phase 8.4A / A-02, A-03).
+//! Local consistent SQLite Online Backup API (`backup-v2`).
 //!
 //! Preserves EVERY table, canonical 234 B header, `active_chain`, `cum_work`, UTXO, counters,
 //! rolling MTP, retained bodies/undos, and prune horizon. ZERO synthetic headers!

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Bounded confirmed-only mempool (`UPOW-TESTNET-1`, Phase 8.4D / D1).
+//! Bounded confirmed-only mempool (`UPOW-TESTNET-1`).
 //!
 //! Security & design rules:
 //! - Reuses `upow_consensus::validate_normal_tx_against_view` (ZERO duplicated consensus rules).

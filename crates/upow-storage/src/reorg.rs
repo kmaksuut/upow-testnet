@@ -1,4 +1,4 @@
-//! Atomic SQLite disk reorg (Phase 8.4A / A-05, A-06, A-07, A-08):
+//! Atomic SQLite disk reorg:
 //! - `reorg_from_spool` streams ONE block at a time from bounded disk `BlockSpool` (no 4 GiB RAM vec!).
 //! - Uses bounded `load_undo_bounded`, fallible `TxReadView`, fresh DB `owner_index_enabled`,
 //!   and poisons the handle if a post-commit error occurs.

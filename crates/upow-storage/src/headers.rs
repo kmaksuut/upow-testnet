@@ -1,4 +1,4 @@
-//! Branch-aware persistent Header DAG operations (Phase 8.4B / B3).
+//! Branch-aware persistent Header DAG operations.
 //! Stores verified headers separately from the active full-block chain.
 //! `HeaderVerified` NEVER activates the UTXO ledger!
 

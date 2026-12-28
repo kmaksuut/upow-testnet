@@ -16,7 +16,7 @@ pub const SERVICE_ARCHIVE: u64 = 1 << 0;
 pub const SERVICE_PRUNED: u64 = 1 << 1;
 pub const SERVICE_TX_RELAY: u64 = 1 << 2;
 
-// Strict per-message payload byte caps (Phase 8.4B / B2)
+// Strict per-message payload byte caps
 pub const MAX_HELLO_BYTES: usize = 1024;
 pub const MAX_PING_BYTES: usize = 128;
 pub const MAX_LOCATOR_IDS: usize = 64;

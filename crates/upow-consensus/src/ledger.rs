@@ -1,4 +1,4 @@
-//! Atomic in-memory reference UTXO ledger (`UPOW-TESTNET-1`, Phase 8.3A hardened).
+//! Atomic in-memory reference UTXO ledger (`UPOW-TESTNET-1`).
 //!
 //! Security guarantees:
 //! - All fields of `RefChainState` are private; access is via read-only getters.

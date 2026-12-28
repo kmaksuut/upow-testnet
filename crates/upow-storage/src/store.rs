@@ -1,4 +1,4 @@
-//! Core durable SQLite WAL chain store (`SqliteChainStore`, Phase 8.4A hardened).
+//! Core durable SQLite WAL chain store (`SqliteChainStore`).
 //!
 //! Guarantees:
 //! - OS-level exclusive writer lock (`DirWriterLock`) on writer handles.

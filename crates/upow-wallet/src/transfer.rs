@@ -1,5 +1,5 @@
 //! Exact 8-decimal atomic parsing, deterministic coin selection, unsigned transfer plan,
-//! and offline ML-DSA-44 signing with immediate local verification (Phase 8.4D / D2).
+//! and offline ML-DSA-44 signing with immediate local verification.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

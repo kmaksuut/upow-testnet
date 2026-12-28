@@ -2,6 +2,8 @@
 
 Universal Proof of Work is a CPU-mined blockchain for the UPOW-TESTNET-1 network. The release number identifies the software. Test units have no monetary value. The network has no designated administrator who can reverse a confirmed spend or halt independent peers.
 
+[Installation, API integration, mining and forking guide](GUIDE.md)
+
 ## Repository map
 
 | Directory | Purpose |
@@ -51,18 +53,7 @@ For the website, install apps/explorer/requirements.txt and run python apps/expl
 
 To mine on a separate authorized machine, use upow-solo --gateway https://HOST --payout-address ADDRESS --work-token-file FILE --cpu-duty 50. This requires a trusted work provider and system curl. Pool commands are excluded from the public L1 runtime. Never place wallet keys or a mining process on an archive-only host.
 
-## Development history
-
-| Phase | Design outcome |
-| --- | --- |
-| 1–7 | Ledger model, deterministic encoding, ownership, proof of work and the mathematical foundations of transaction validation |
-| 8.0–8.4 | Rust implementation, persistent chain state, block validation, undo, local IPC, synchronization and peer recovery |
-| 8.5 | Desktop wallet, node lifecycle and CPU miner controls |
-| 8.6–8.7 | Dependency policy, network resilience, transfer measurement and differential checks against selected Lean models |
-| 8.8–8.8.1 | Archive versus pruning, storage comparisons, mobile participation and private gateway experiments |
-| 8.9–8.9.2 | Account isolation, reorganization-aware history, explorer events, portable recovery and wallet-only mobile operation |
-| 8.9.3–8.9.4 | Separate solo work provider, resource controls and storage research. SQLite remains the primary store |
-| 1.0.0 | Single public testnet identity, fee floor, continuing issuance, DNS discovery, gateway failover and standalone solo worker |
+## Protocol
 
 The block interval targets 120 seconds. Block size is limited to 8 MiB. Each Argon2d worker needs a 128 MiB workspace in addition to system overhead. ML-DSA-44 signatures authorize spends. The block subsidy starts at 1,000 UPOW and steps down to a continuing 100 UPOW from height 2,103,841. Channel and atomic-swap models remain experimental.
 

@@ -1,4 +1,4 @@
-//! Live multi-peer node orchestration (`UPOW-TESTNET-1`, Phase 8.4E).
+//! Live multi-peer node orchestration (`UPOW-TESTNET-1`).
 //!
 //! Architecture (deadlock-free DAG):
 //! - Single-writer `StoreActor` on a dedicated OS thread owns `SqliteChainStore`, `BlockSpool`,

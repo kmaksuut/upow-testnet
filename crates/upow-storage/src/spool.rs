@@ -1,4 +1,4 @@
-//! Bounded disk-backed block spool for streaming sync & shallow reorg (Phase 8.4A / A-08).
+//! Bounded disk-backed block spool for streaming sync & shallow reorg.
 //! Prevents holding `512 × 8 MiB = 4 GiB` of candidate block bodies in RAM.
 
 use std::fs::{File, OpenOptions};

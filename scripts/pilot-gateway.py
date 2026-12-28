@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""U-PoW Phase 8.8 / 8.8.1 narrow authenticated pilot gateway (stdlib only).
+"""U-PoW narrow authenticated pilot gateway (stdlib only).
 
 Security properties:
 - Proxies strictly to a loopback `upow-cli` HTTP API (`127.0.0.1` / `::1`).
@@ -630,7 +630,7 @@ def _expect_status(req, expected_code: int, label: str):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="U-PoW Phase 8.8 / 8.8.1 Narrow Pilot Gateway")
+    ap = argparse.ArgumentParser(description="U-PoW Narrow Pilot Gateway")
     ap.add_argument("--listen", default="127.0.0.1:8443")
     ap.add_argument("--node-api", default="http://127.0.0.1:14201")
     ap.add_argument("--node-token-file")

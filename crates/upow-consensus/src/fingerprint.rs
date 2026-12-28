@@ -1,6 +1,6 @@
 //! Constant-memory streaming `SHA3-384` state fingerprint (`UPOW-STATE-FP-v1`).
 //!
-//! Fallible API (Phase 8.4A / A-04): NEVER panics on malformed/unsorted/duplicate input.
+//! Fallible API: NEVER panics on malformed/unsorted/duplicate input.
 
 use sha3::{Digest, Sha3_384};
 use upow_primitives::{Hash384, OutPoint, MTP_WINDOW};

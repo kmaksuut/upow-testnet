@@ -1,4 +1,4 @@
-//! Bech32m v1 network-aware address encoding for 48-byte `Owner` commitments (Phase 8.4D / D2).
+//! Bech32m v1 network-aware address encoding for 48-byte `Owner` commitments.
 //!
 //! Length check (standard BIP-350 `<= 90` chars):
 //! - HRP: `udv` (pilot), `utn` (testnet), `upw` (mainnet) — 3 ASCII chars.

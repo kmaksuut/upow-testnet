@@ -1,4 +1,4 @@
-//! History pruning policy (Phase 8.4A / A-06, A-09):
+//! History pruning policy:
 //! - Enforces `keep_recent >= MIN_PRUNE_HORIZON (512)`.
 //! - Reads active height & `pruned_below_height` fresh INSIDE `BEGIN IMMEDIATE` and increments
 //!   `storage_revision` atomically so concurrent stale handles cannot race.

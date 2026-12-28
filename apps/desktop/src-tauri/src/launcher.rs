@@ -1,4 +1,4 @@
-//! Detached local `upow-cli` node & miner launcher for `UPOW-TESTNET-1` (Phase 8.7D).
+//! Detached local `upow-cli` node & miner launcher for `UPOW-TESTNET-1`.
 //!
 //! Guarantees:
 //! - App-owned data dir (`UPOW_DESKTOP_DATA_DIR` or OS local app data directory).

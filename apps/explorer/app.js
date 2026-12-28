@@ -19,7 +19,7 @@ let chainRefreshPending = false;
 const addressPage = location.pathname === "/addresses";
 const mempoolPage = location.pathname === "/mempool";
 const dashboardPage = !addressPage && !mempoolPage;
-const sourceLabel = (source) => source === "desktop" ? "Desktop node" : "Private archive node";
+const sourceLabel = (source) => source === "desktop" ? "Desktop node" : "Testnet archive node";
 let mempoolOffset = 0;
 let mempoolRevision = 0;
 const extraQuery = new URLSearchParams(location.search);

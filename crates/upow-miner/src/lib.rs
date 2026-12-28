@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Independent opt-in U-PoW miner daemon & `miner-ctrl-v1` IPC server (Phase 8.5B).
+//! Independent opt-in U-PoW miner daemon & `miner-ctrl-v1` IPC server.
 //!
 //! Safety guarantees:
 //! - Starts strictly in `MinerState::Idle`; NEVER auto-mines on startup.

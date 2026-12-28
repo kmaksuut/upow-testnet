@@ -1,4 +1,4 @@
-//! Diagnostic UTXO dump (`UPOWSNAP` v1, Phase 8.4A / A-02, A-03, A-04).
+//! Diagnostic UTXO dump (`UPOWSNAP` v1).
 //!
 //! IMPORTANT:
 //! - Block headers in `UPOW-TESTNET-1` do NOT carry a consensus UTXO root.

@@ -1,4 +1,4 @@
-//! Encrypted local ML-DSA-44 keystore (Phase 8.4D / D2).
+//! Encrypted local ML-DSA-44 keystore.
 //!
 //! Security properties:
 //! - KDF: **Argon2id v0x13** (separate from PoW Argon2d!), default `m=32768 KiB, t=3, p=1`,

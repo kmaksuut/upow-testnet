@@ -1,4 +1,4 @@
-//! Online node, API client, and encrypted wallet CLI commands (Phase 8.4E).
+//! Online node, API client, and encrypted wallet CLI commands.
 //!
 //! Security rules:
 //! - Wallet passphrases are read from `--passphrase-file` or stdin — NEVER accepted via CLI argv.
@@ -112,7 +112,7 @@ fn http_request_loopback(
     body: &[u8],
 ) -> Result<(u16, String), String> {
     if !addr.ip().is_loopback() {
-        return Err("API client only connects to loopback addresses in Phase 8.4".into());
+        return Err("API client only connects to loopback addresses".into());
     }
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| format!("connect {addr} failed: {e}"))?;

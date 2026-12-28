@@ -1,6 +1,6 @@
 param(
     [string]$OutDir = (Join-Path $env:TEMP "upow-1.0.0\android"),
-    [string]$KeystoreDir = (Join-Path $env:LOCALAPPDATA "upow-pilot-signing"),
+    [string]$KeystoreDir = (Join-Path $env:LOCALAPPDATA "upow-testnet-signing"),
     [string]$SdkRoot = "$env:LOCALAPPDATA\Android\Sdk",
     [string]$NdkVersion = "27.1.12297006",
     [string]$BuildToolsVersion = "35.0.0",
@@ -71,18 +71,18 @@ try {
 $UnsignedApk = Join-Path $AndroidDir "app\build\outputs\apk\release\app-release-unsigned.apk"
 if (-not (Test-Path $UnsignedApk)) { throw "Missing unsigned APK at $UnsignedApk" }
 
-# 3. Align & sign with owner-controlled repo-external dev-pilot keystore
+# 3. Align & sign with owner-controlled repo-external testnet keystore
 Write-Host "=== 3/4 Aligning & signing APK (external keystore) ==="
-$KsPath = Join-Path $KeystoreDir "upow-dev-pilot.jks"
-$PassPath = Join-Path $KeystoreDir "upow-dev-pilot.pass"
+$KsPath = Join-Path $KeystoreDir "upow-testnet.jks"
+$PassPath = Join-Path $KeystoreDir "upow-testnet.pass"
 if (-not (Test-Path $KsPath)) {
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     $b = New-Object byte[] 24; $rng.GetBytes($b); $rng.Dispose()
     $pass = -join ($b | ForEach-Object { $_.ToString("x2") })
     [System.IO.File]::WriteAllText($PassPath, $pass, [System.Text.UTF8Encoding]::new($false))
-    & $KeyTool -genkeypair -v -keystore $KsPath -storetype JKS -alias upow-pilot-dev `
-        -keyalg RSA -keysize 2048 -validity 3650 -storepass $pass -keypass $pass `
-        -dname "CN=U-PoW Local Dev Pilot, O=UPOW, C=TR" | Out-Null
+    & $KeyTool -genkeypair -v -keystore $KsPath -storetype JKS -alias upow-testnet `
+        -keyalg RSA -keysize 2048 -validity 3650 -storepass:file $PassPath -keypass:file $PassPath `
+        -dname "CN=U-PoW Testnet, O=UPOW" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 }
 $GradleText = Get-Content -LiteralPath (Join-Path $AndroidDir "app\build.gradle.kts") -Raw
@@ -95,7 +95,7 @@ if (Test-Path $SignedApk) { Remove-Item -Force $SignedApk }
 
 & $ZipAlign -P 16 -f 4 $UnsignedApk $AlignedApk
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
-& $ApkSigner sign --ks $KsPath --ks-key-alias upow-pilot-dev --ks-pass "file:$PassPath" --out $SignedApk $AlignedApk
+& $ApkSigner sign --ks $KsPath --ks-key-alias upow-testnet --ks-pass "file:$PassPath" --out $SignedApk $AlignedApk
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
 Remove-Item -Force $AlignedApk
 
@@ -141,7 +141,7 @@ $manifest = [ordered]@{
     schema_version           = "upow-android-apk-manifest-v1"
     generated_at_utc         = (Get-Date).ToUniversalTime().ToString("o")
     network_profile          = "UPOW-TESTNET-1"
-    signing_status           = "local_dev_pilot_signature"
+    signing_status           = "testnet_signature"
     git_commit               = $Commit
     git_dirty                = $true
     app_id                   = "local.upow.testnet1"
@@ -158,7 +158,7 @@ $manifest = [ordered]@{
     native_lib_sha256        = $SoSha
     bundled_profile_sha256   = $profileHash
     signing_cert_sha256      = $CertSha256
-    keystore_location        = "repo-external (%LOCALAPPDATA%\upow-pilot-signing\upow-dev-pilot.jks)"
+    keystore_location        = "repo-external (%LOCALAPPDATA%\upow-testnet-signing\upow-testnet.jks)"
     install_command          = "adb install -r $(Split-Path -Leaf $SignedApk)"
 }
 $MfPath = Join-Path $OutDir "apk-manifest.json"

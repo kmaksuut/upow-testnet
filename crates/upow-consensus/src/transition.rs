@@ -1,5 +1,5 @@
 //! Single shared consensus state-transition engine for BOTH in-memory (`RefChainState`)
-//! and durable disk (`SqliteChainStore`) backends (Phase 8.3A/B).
+//! and durable disk (`SqliteChainStore`) backends.
 //!
 //! Guarantees:
 //! - Structural validation runs via `upow_primitives::validate_block_structure` (typed/wire parity).
@@ -360,7 +360,7 @@ pub trait ChainReadView {
 }
 
 /// Result of validating a single normal transaction against a read-only UTXO view/overlay.
-/// Shared identically between consensus block validation and `upow-mempool` (Phase 8.4D).
+/// Shared identically between consensus block validation and `upow-mempool`.
 #[derive(Clone, Debug)]
 pub struct ValidatedNormalTx {
     pub txid: Hash384,

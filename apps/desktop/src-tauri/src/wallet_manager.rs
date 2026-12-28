@@ -1,4 +1,4 @@
-//! Local encrypted wallet manager for Phase 8.7D desktop first-launch experience.
+//! Local encrypted wallet manager for desktop first-launch experience.
 //!
 //! Guarantees:
 //! - Generates **at most one** local encrypted keystore (`UPOW-WALLET-v1`, CLI-compatible) at
