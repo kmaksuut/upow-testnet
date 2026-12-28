@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-export-portable-wallet-backup"
+description = "Enables the export_portable_wallet_backup command without any pre-configured scope."
+commands.allow = ["export_portable_wallet_backup"]
+
+[[permission]]
+identifier = "deny-export-portable-wallet-backup"
+description = "Denies the export_portable_wallet_backup command without any pre-configured scope."
+commands.deny = ["export_portable_wallet_backup"]

@@ -1,0 +1,23 @@
+name: Public L1 rehearsal
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-l1:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build isolated pilot for negative checks
+        run: cargo build --locked --release -p upow-cli --target-dir target/pilot-review
+      - name: Verify the public profile and real proof of work
+        run: cargo test --locked --release -p upow-consensus -p upow-cli --features upow-cli/public-testnet --target-dir target/public-testnet --lib --test public_l1
+      - name: Build isolated L1 executable
+        run: cargo build --locked --release -p upow-cli --features public-testnet --target-dir target/public-testnet
+      - name: Test five validators and a signed payment
+        run: python -u scripts/test-public-l1.py target/public-testnet/release/upow-cli.exe --pilot-cli target/pilot-review/release/upow-cli.exe --transfer

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fetch-chain-block-detail"
+description = "Enables the fetch_chain_block_detail command without any pre-configured scope."
+commands.allow = ["fetch_chain_block_detail"]
+
+[[permission]]
+identifier = "deny-fetch-chain-block-detail"
+description = "Denies the fetch_chain_block_detail command without any pre-configured scope."
+commands.deny = ["fetch_chain_block_detail"]

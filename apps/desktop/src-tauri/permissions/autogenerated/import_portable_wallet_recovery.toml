@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-portable-wallet-recovery"
+description = "Enables the import_portable_wallet_recovery command without any pre-configured scope."
+commands.allow = ["import_portable_wallet_recovery"]
+
+[[permission]]
+identifier = "deny-import-portable-wallet-recovery"
+description = "Denies the import_portable_wallet_recovery command without any pre-configured scope."
+commands.deny = ["import_portable_wallet_recovery"]

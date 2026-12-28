@@ -1,0 +1,26 @@
+[package]
+name = "upow-node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+upow-primitives = { version = "0.8.0", path = "../upow-primitives" }
+upow-crypto = { version = "0.8.0", path = "../upow-crypto" }
+upow-pow = { version = "0.8.0", path = "../upow-pow" }
+upow-consensus = { version = "0.8.0", path = "../upow-consensus" }
+upow-storage = { version = "0.8.0", path = "../upow-storage" }
+upow-net = { version = "0.8.0", path = "../upow-net" }
+upow-ipc = { version = "0.8.0", path = "../upow-ipc" }
+upow-mempool = { version = "0.8.0", path = "../upow-mempool" }
+tokio.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+tempfile.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+upow-wallet = { version = "0.8.0", path = "../upow-wallet" }

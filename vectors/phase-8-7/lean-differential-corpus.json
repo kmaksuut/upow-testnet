@@ -1,0 +1,40 @@
+﻿{
+  "schema": "upow-devnet08-lean-differential-v1",
+  "constants": {"coin": 100000000, "nominal_max_supply": 2100000000000000, "coinbase_maturity": 100, "header_encoded_len": 234, "outpoint_encoded_len": 52},
+  "accounting_cases": [
+    {"id": "valid_1in_2out_burn0", "spend_height": 101, "utxo_amount": 1000000000, "utxo_created": 1, "utxo_coinbase": true, "outputs": [600000000, 399900000], "fee": 100000, "burn": 0, "duplicate_input": false, "missing_input": false, "lean": {"ok": true, "in_sum": 1000000000, "out_sum": 999900000, "fee": 100000, "burn": 0}},
+    {"id": "valid_1in_2out_with_burn", "spend_height": 101, "utxo_amount": 1000000000, "utxo_created": 1, "utxo_coinbase": true, "outputs": [600000000, 399650000], "fee": 100000, "burn": 250000, "duplicate_input": false, "missing_input": false, "lean": {"ok": true, "in_sum": 1000000000, "out_sum": 999650000, "fee": 100000, "burn": 250000}},
+    {"id": "reject_immature_age_99", "spend_height": 100, "utxo_amount": 1000000000, "utxo_created": 1, "utxo_coinbase": true, "outputs": [999900000], "fee": 100000, "burn": 0, "duplicate_input": false, "missing_input": false, "lean": {"ok": false, "error": "ImmatureCoinbase"}},
+    {"id": "reject_zero_output", "spend_height": 101, "utxo_amount": 1000000000, "utxo_created": 1, "utxo_coinbase": true, "outputs": [0, 999900000], "fee": 100000, "burn": 0, "duplicate_input": false, "missing_input": false, "lean": {"ok": false, "error": "ZeroValueOutput"}},
+    {"id": "reject_value_conservation_plus1", "spend_height": 101, "utxo_amount": 1000000000, "utxo_created": 1, "utxo_coinbase": true, "outputs": [999900001], "fee": 100000, "burn": 0, "duplicate_input": false, "missing_input": false, "lean": {"ok": false, "error": "ValueConservation"}},
+    {"id": "reject_duplicate_input", "spend_height": 101, "utxo_amount": 1000000000, "utxo_created": 1, "utxo_coinbase": true, "outputs": [1999900000], "fee": 100000, "burn": 0, "duplicate_input": true, "missing_input": false, "lean": {"ok": false, "error": "DuplicateInput"}},
+    {"id": "reject_missing_input", "spend_height": 101, "utxo_amount": 1000000000, "utxo_created": 1, "utxo_coinbase": true, "outputs": [999900000], "fee": 100000, "burn": 0, "duplicate_input": false, "missing_input": true, "lean": {"ok": false, "error": "MissingInput"}},
+    {"id": "valid_nominal_max_supply_exact", "spend_height": 10, "utxo_amount": 2100000000000000, "utxo_created": 1, "utxo_coinbase": false, "outputs": [2099999999999900], "fee": 100, "burn": 0, "duplicate_input": false, "missing_input": false, "lean": {"ok": true, "in_sum": 2100000000000000, "out_sum": 2099999999999900, "fee": 100, "burn": 0}},
+    {"id": "reject_nominal_max_supply_plus1", "spend_height": 10, "utxo_amount": 2100000000000001, "utxo_created": 1, "utxo_coinbase": false, "outputs": [2100000000000000], "fee": 1, "burn": 0, "duplicate_input": false, "missing_input": false, "lean": {"ok": false, "error": "AmountOverflow"}}
+  ],
+  "encoding": {
+    "header_version": 1,
+    "header_chain_byte": 57,
+    "header_height": 42,
+    "header_timestamp": 1760005040,
+    "header_parent_byte": 171,
+    "header_tx_root_byte": 205,
+    "header_witness_root_byte": 239,
+    "header_target_byte": 15,
+    "header_nonce": 123456789,
+    "header_encoded_len": 234,
+    "header_encoded_hex": "010039393939393939393939393939393939393939393939393939393939393939392a00000000000000b08be76800000000ababababababababababababababababababababababababababababababababababababababababababababababababcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f15cd5b0700000000",
+    "outpoint_txid_byte": 85,
+    "outpoint_index": 7,
+    "outpoint_encoded_len": 52,
+    "outpoint_encoded_hex": "55555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555507000000"
+  },
+  "block_work_cases": [
+    {"label": "zero", "target_hex": "0000000000000000000000000000000000000000000000000000000000000000", "expected_work_dec": null},
+    {"label": "pow_limit", "target_hex": "0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "expected_work_dec": "16"},
+    {"label": "half_pow_limit", "target_hex": "07ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "expected_work_dec": "32"},
+    {"label": "one", "target_hex": "0000000000000000000000000000000000000000000000000000000000000001", "expected_work_dec": "57896044618658097711785492504343953926634992332820282019728792003956564819968"},
+    {"label": "pow_2_240", "target_hex": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "expected_work_dec": "65536"},
+    {"label": "pow_2_200", "target_hex": "0000000000000100000000000000000000000000000000000000000000000000", "expected_work_dec": "72057594037927935"}
+  ]
+}

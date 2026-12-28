@@ -1,0 +1,21 @@
+[package]
+name = "upow-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+upow-primitives = { version = "0.8.0", path = "../upow-primitives" }
+upow-node = { version = "0.8.0", path = "../upow-node" }
+upow-mempool = { version = "0.8.0", path = "../upow-mempool" }
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+upow-crypto = { version = "0.8.0", path = "../upow-crypto" }

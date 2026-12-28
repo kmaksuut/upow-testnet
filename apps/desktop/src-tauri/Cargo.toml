@@ -1,0 +1,29 @@
+[workspace]
+
+[package]
+name = "upow-desktop"
+version = "0.8.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
+hex = "0.4"
+thiserror = "2.0"
+tempfile = "3"
+upow-primitives = { version = "0.8.0", path = "../../../crates/upow-primitives" }
+upow-crypto = { version = "0.8.0", path = "../../../crates/upow-crypto" }
+upow-consensus = { version = "0.8.0", path = "../../../crates/upow-consensus" }
+upow-wallet = { version = "0.8.0", path = "../../../crates/upow-wallet" }
+upow-ipc = { version = "0.8.0", path = "../../../crates/upow-ipc" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

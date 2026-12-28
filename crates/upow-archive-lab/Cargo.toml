@@ -1,0 +1,53 @@
+[workspace]
+
+[package]
+name = "upow-archive-lab"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0 OR MIT"
+description = "Isolated Phase 8.9.4 experimental archive research prototype for U-PoW"
+
+[features]
+default = []
+# Gates all experimental archive layouts, CLI binary, and verification suite.
+experimental-archive = ["dep:zstd"]
+# Strictly for synthetic SIM_TEST_CHAIN_ID signed workload generation.
+# Hard-rejects UPOW-DEVNET-0.8-A ChainID.
+sim-workload-gen = ["experimental-archive", "upow-consensus/test-harness"]
+
+[[bin]]
+name = "upow-archive-lab"
+path = "src/bin/upow_archive_lab.rs"
+required-features = ["experimental-archive"]
+
+[[test]]
+name = "lean_differential"
+path = "tests/lean_differential.rs"
+required-features = ["experimental-archive"]
+
+[[test]]
+name = "archive_vertical_slice"
+path = "tests/archive_vertical_slice.rs"
+required-features = ["experimental-archive"]
+
+[dependencies]
+upow-primitives = { version = "0.8.0", path = "../upow-primitives" }
+upow-crypto = { version = "0.8.0", path = "../upow-crypto" }
+upow-pow = { version = "0.8.0", path = "../upow-pow" }
+upow-consensus = { version = "0.8.0", path = "../upow-consensus" }
+upow-storage = { version = "0.8.0", path = "../upow-storage" }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }
+sha3 = "0.10"
+hex = "0.4"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3"
+rand = "0.8"
+zstd = { version = "0.13.6", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-backup-local-wallet"
+description = "Enables the backup_local_wallet command without any pre-configured scope."
+commands.allow = ["backup_local_wallet"]
+
+[[permission]]
+identifier = "deny-backup-local-wallet"
+description = "Denies the backup_local_wallet command without any pre-configured scope."
+commands.deny = ["backup_local_wallet"]

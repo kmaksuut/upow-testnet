@@ -1,0 +1,19 @@
+[package]
+name = "upow-web-wallet"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+upow-wallet = { path = "../../crates/upow-wallet" }
+getrandom = { version = "0.2", features = ["custom"] }
+zeroize = "1"
+[profile.release]
+opt-level = 3
+panic = "abort"
+lto = true
+strip = true

@@ -1,0 +1,21 @@
+{
+  "note": "Synthetic negative fixtures from Phase 8.2 audit (Appendix B). NOT valid devnet blocks/txs.",
+  "synthetic_pow_nonce9": {
+    "nonce": 9,
+    "expected_fast_accept": true,
+    "expected_full_accept": false,
+    "fast_digest": "07666e05eebfde1bc99e3b46b72f9844758ca5a2e561d336ff853a9a81359c13",
+    "full_digest": "d239f47e65bad8bbcc7788b19f51c08dd18bd1b0c6455a9a4121d74c0c861321",
+    "header": "010039198361bc1c67fd855770c79238f4b867bc7096378643bf82ac2935b55f21fe01000000000000007878e768000000001111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222223333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333330fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0900000000000000"
+  },
+  "synthetic_tx_129_outputs": {
+    "outputs": 129,
+    "inputs": 1,
+    "groups": 1,
+    "outputs_plus_fee": 130,
+    "input_value": 130,
+    "body_bytes": 7337,
+    "frame_bytes": 11079,
+    "exceeds_per_tx_output_cap": true
+  }
+}

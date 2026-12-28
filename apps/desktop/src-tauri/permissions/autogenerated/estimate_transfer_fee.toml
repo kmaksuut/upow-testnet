@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-estimate-transfer-fee"
+description = "Enables the estimate_transfer_fee command without any pre-configured scope."
+commands.allow = ["estimate_transfer_fee"]
+
+[[permission]]
+identifier = "deny-estimate-transfer-fee"
+description = "Denies the estimate_transfer_fee command without any pre-configured scope."
+commands.deny = ["estimate_transfer_fee"]

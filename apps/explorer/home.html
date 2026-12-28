@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>U-PoW · Universal Proof of Work</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/orbit.js"></script>
+</head>
+<body>
+<main class="home landing">
+<header>
+  <a href="/" class="brand"><svg class="mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <circle cx="128" cy="128" r="128" fill="#ffb38b"/>
+  <path d="M78 76v55a50 50 0 0 0 100 0V76" stroke="#392018" stroke-width="25" stroke-linecap="round" fill="none"/>
+  <path d="M128 88l15 15-15 15-15-15z" fill="#392018"/>
+</svg> U-PoW</a>
+  <nav><a href="#algorithm">Protocol</a><a href="/whitepaper.pdf">Whitepaper</a><a href="/explorer">Explorer ↗</a></nav>
+</header>
+<section class="cover">
+  <div>
+    <span class="kicker">U-PoW &nbsp; / &nbsp; Private devnet</span>
+    <h1>Universal<br>Proof of Work<span>.</span></h1>
+    <p>Explore the chain, follow a payment or mine a block with your CPU. Start in your browser on the private network.</p>
+    <div class="actions"><a class="cta" href="/explorer">Open explorer ↗</a><a class="secondary" href="/mine/">Solo miner</a></div>
+  </div>
+  <div class="emblem" aria-hidden="true"><svg class="mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <circle cx="128" cy="128" r="128" fill="#ffb38b"/>
+  <path d="M78 76v55a50 50 0 0 0 100 0V76" stroke="#392018" stroke-width="25" stroke-linecap="round" fill="none"/>
+  <path d="M128 88l15 15-15 15-15-15z" fill="#392018"/>
+</svg></div>
+</section>
+<div class="facts">
+  <div><small id="source">Checking node</small><strong id="height">—</strong></div>
+  <div><small>Target interval</small><strong>120 s</strong></div>
+  <div><small>Block limit</small><strong>8 MiB</strong></div>
+  <div><small>Work algorithm</small><strong>Argon2d</strong></div>
+</div>
+<section id="algorithm">
+  <h2>How it works</h2>
+  <details open><summary>Verify the chain</summary>
+    <p>Each full node checks transactions, signatures and proof of work. Pruned nodes discard older block bodies after validation. Archive nodes keep them for other peers.</p>
+    <a href="/addresses">Browse addresses ↗</a> &nbsp; <a href="/mempool">View pending transfers ↗</a>
+  </details>
+  <details><summary>Estimate solo mining time</summary>
+    <p>Each worker uses a 128 MiB Argon2d workspace. The estimate assumes constant hash rates and a two-minute average interval. Actual rewards vary. This calculator does not start a miner.</p>
+    <div class="inputs"><label>Your H/s<input type="number" id="personal" min="0" value="2"></label><label>Network H/s<input type="number" id="network" min="0" value="200"></label></div>
+    <p>Mean time to a block · <output id="wait"></output></p><p id="estimate"></p>
+  </details>
+  <details><summary>Send and receive UPOW</summary>
+    <p>Keep your encrypted backup and passphrase safe. Your wallet signs locally with ML-DSA-44. A miner includes the payment in a block, and each new block adds a confirmation. One UPOW equals 100,000,000 uni. Devnet tokens have no monetary value.</p>
+  </details>
+  <details><summary>Compare issuance schedules</summary>
+    <p>The private devnet starts at 10 UPOW per block. Select an era below.</p>
+    <label>Devnet era<input id="era" type="range" min="1" max="31" value="1"></label>
+    <p><output id="period"></output> · <output id="subsidy"></output> · <output id="range"></output></p>
+    <p>The separate public testnet profile starts at 1,000 UPOW and settles at 100. This preview excludes fees and burns.</p>
+    <label>Testnet height<input id="candidate-height" type="number" min="0" max="1000000000" value="2103841"></label>
+    <p><output id="candidate-reward"></output> per block · <output id="candidate-gross"></output></p>
+  </details>
+  <details><summary>Experimental payment routing</summary>
+    <p>Offline illustration of splitting a payment between two routes with capacity of 300,000 uni each. No funds move.</p>
+    <label>Amount in uni<input id="demo-route" type="number" min="1" max="600000" value="400000"></label><p>Route A + B · <output id="demo-split"></output></p>
+  </details>
+</section>
+<footer><span>U-PoW · Private development network</span><a href="/legal">Terms &amp; privacy</a></footer>
+</main>
+</body>
+</html>

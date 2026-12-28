@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-wallet-accounts"
+description = "Enables the list_wallet_accounts command without any pre-configured scope."
+commands.allow = ["list_wallet_accounts"]
+
+[[permission]]
+identifier = "deny-list-wallet-accounts"
+description = "Denies the list_wallet_accounts command without any pre-configured scope."
+commands.deny = ["list_wallet_accounts"]

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solo miner · U-PoW</title><link rel="stylesheet" href="/mine/style.css"><script defer src="/mine/miner.js"></script><script defer src="/mine/create.js"></script></head>
+<body><main class="home mining">
+<header><a class="brand" href="/"><svg class="mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <circle cx="128" cy="128" r="128" fill="#ffb38b"/>
+  <path d="M78 76v55a50 50 0 0 0 100 0V76" stroke="#392018" stroke-width="25" stroke-linecap="round" fill="none"/>
+  <path d="M128 88l15 15-15 15-15-15z" fill="#392018"/>
+</svg> U-PoW</a><nav><a href="/explorer">Explorer ↗</a><a href="/#algorithm">Protocol</a></nav></header>
+<section><span class="eyebrow">PRIVATE DEVNET / WEBASSEMBLY</span><h1>Solo miner<span>.</span></h1>
+<p>Mine on this device with one CPU worker. Your provider builds the block and knows your payout address. Use a trusted provider. Devnet coins have no monetary value.</p></section>
+<article class="console">
+<details id="keyPanel"><summary>Create a new address <span>+ Local wallet</span></summary>
+<p>Generate ML-DSA-44 keys on this device. The private key is provided in an encrypted wallet file. Restore it in U-PoW Desktop or Android using the file contents and your passphrase. Neither can be recovered by the website.</p>
+<p>Limit of three addresses per browser profile in 24 hours. Only creation times are saved. No blockchain registration or IP tracking is needed.</p>
+<label for="keypass">Backup passphrase · at least 16 characters</label>
+<input id="keypass" autocomplete="new-password" type="password" maxlength="256">
+<label for="repeat">Confirm passphrase</label>
+<input id="repeat" autocomplete="new-password" type="password" maxlength="256">
+<button id="create" type="button">Generate keypair</button>
+<p id="keyMessage" role="status"></p>
+<div id="created" hidden>
+<label for="newAddress">New reward address</label><textarea readonly id="newAddress" rows="3"></textarea>
+<details><summary>Public key · ML-DSA-44</summary><textarea readonly id="publicKey" rows="5"></textarea></details>
+<a id="download" class="cta" download>Save encrypted private key ↓</a>
+<label class="consent"><input id="saved" type="checkbox" disabled>I have saved the file and stored my passphrase separately.</label>
+<button id="use" disabled>Use this address</button> <button id="discard">Discard</button></div></details>
+<label for="address">Public devnet reward address</label>
+<input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="89" placeholder="udv1… • Never enter a private key">
+<label for="duty">CPU duty per worker</label>
+<select id="duty"><option value="25">Light · 25%</option><option value="50">Balanced · 50%</option><option value="75">High · 75%</option></select>
+<label class="consent"><input id="agree" type="checkbox"> I have permission to use this device. Mining uses 128 MiB plus overhead, consumes battery and may heat the device.</label>
+<div><button class="cta" id="start">Start mining</button> <button id="stop" disabled>Stop</button></div>
+<p id="status" role="status">Idle · Stops when you leave this tab. No automatic restart.</p>
+<div class="ribbon"><div><small>Job height</small><strong id="height">—</strong></div><div><small>Attempts</small><strong id="attempts">0</strong></div><div><small>Average H/s</small><strong id="rate">0</strong></div><div><small>Accepted</small><strong id="wins">0</strong></div></div>
+<p id="receipt">Verify any reward in the active chain. A provider response alone cannot prove payment.</p></article>
+<footer>Argon2d · SHA3-256 · Solo only<a href="/legal">Terms and privacy ↗</a></footer></main></body></html>

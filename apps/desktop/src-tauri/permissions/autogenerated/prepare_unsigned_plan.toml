@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-prepare-unsigned-plan"
+description = "Enables the prepare_unsigned_plan command without any pre-configured scope."
+commands.allow = ["prepare_unsigned_plan"]
+
+[[permission]]
+identifier = "deny-prepare-unsigned-plan"
+description = "Denies the prepare_unsigned_plan command without any pre-configured scope."
+commands.deny = ["prepare_unsigned_plan"]

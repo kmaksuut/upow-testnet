@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-init-or-load-local-wallet"
+description = "Enables the init_or_load_local_wallet command without any pre-configured scope."
+commands.allow = ["init_or_load_local_wallet"]
+
+[[permission]]
+identifier = "deny-init-or-load-local-wallet"
+description = "Denies the init_or_load_local_wallet command without any pre-configured scope."
+commands.deny = ["init_or_load_local_wallet"]

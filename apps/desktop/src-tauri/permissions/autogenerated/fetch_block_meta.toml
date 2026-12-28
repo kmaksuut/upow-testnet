@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fetch-block-meta"
+description = "Enables the fetch_block_meta command without any pre-configured scope."
+commands.allow = ["fetch_block_meta"]
+
+[[permission]]
+identifier = "deny-fetch-block-meta"
+description = "Denies the fetch_block_meta command without any pre-configured scope."
+commands.deny = ["fetch_block_meta"]

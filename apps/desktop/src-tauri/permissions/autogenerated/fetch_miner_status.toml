@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fetch-miner-status"
+description = "Enables the fetch_miner_status command without any pre-configured scope."
+commands.allow = ["fetch_miner_status"]
+
+[[permission]]
+identifier = "deny-fetch-miner-status"
+description = "Denies the fetch_miner_status command without any pre-configured scope."
+commands.deny = ["fetch_miner_status"]

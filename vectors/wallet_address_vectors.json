@@ -1,0 +1,22 @@
+{
+  "format": "UPOW-WALLET-ADDRESS-V1-BECH32M",
+  "version_byte": 1,
+  "max_length": 90,
+  "encoded_length": 89,
+  "vectors": [
+    {
+      "name": "zero_owner",
+      "owner_hex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "devnet": "udv1qyqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq8vtlnq",
+      "testnet": "utn1qyqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmekqyk",
+      "mainnet": "upw1qyqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdwjd92"
+    },
+    {
+      "name": "pattern_owner",
+      "owner_hex": "abababababababababababababababababababababababababababababababababababababababababababababababab",
+      "devnet": "udv1qx46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2cq3dc3g",
+      "testnet": "utn1qx46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2cuys8x7",
+      "mainnet": "upw1qx46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2c2n528z"
+    }
+  ]
+}

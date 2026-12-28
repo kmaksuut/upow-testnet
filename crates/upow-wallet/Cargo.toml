@@ -1,0 +1,21 @@
+[package]
+name = "upow-wallet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+upow-primitives = { version = "0.8.0", path = "../upow-primitives" }
+upow-crypto = { version = "0.8.0", path = "../upow-crypto" }
+upow-consensus = { version = "0.8.0", path = "../upow-consensus" }
+bech32.workspace = true
+argon2.workspace = true
+aes-gcm.workspace = true
+zeroize.workspace = true
+rand.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+tempfile.workspace = true

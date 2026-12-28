@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-check-tx-lifecycle"
+description = "Enables the check_tx_lifecycle command without any pre-configured scope."
+commands.allow = ["check_tx_lifecycle"]
+
+[[permission]]
+identifier = "deny-check-tx-lifecycle"
+description = "Denies the check_tx_lifecycle command without any pre-configured scope."
+commands.deny = ["check_tx_lifecycle"]

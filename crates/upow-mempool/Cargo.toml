@@ -1,0 +1,17 @@
+[package]
+name = "upow-mempool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+upow-primitives = { version = "0.8.0", path = "../upow-primitives" }
+upow-crypto = { version = "0.8.0", path = "../upow-crypto" }
+upow-consensus = { version = "0.8.0", path = "../upow-consensus" }
+thiserror.workspace = true
+serde.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+upow-pow = { version = "0.8.0", path = "../upow-pow" }

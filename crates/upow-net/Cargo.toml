@@ -1,0 +1,20 @@
+[package]
+name = "upow-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+upow-primitives = { version = "0.8.0", path = "../upow-primitives" }
+upow-crypto = { version = "0.8.0", path = "../upow-crypto" }
+tokio.workspace = true
+snow.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+upow-consensus = { version = "0.8.0", path = "../upow-consensus" }
+upow-storage = { version = "0.8.0", path = "../upow-storage" }
+tempfile.workspace = true

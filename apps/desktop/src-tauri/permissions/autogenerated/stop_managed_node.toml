@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stop-managed-node"
+description = "Enables the stop_managed_node command without any pre-configured scope."
+commands.allow = ["stop_managed_node"]
+
+[[permission]]
+identifier = "deny-stop-managed-node"
+description = "Denies the stop_managed_node command without any pre-configured scope."
+commands.deny = ["stop_managed_node"]

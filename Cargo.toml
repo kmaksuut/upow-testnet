@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/upow-primitives",
+    "crates/upow-crypto",
+    "crates/upow-pow",
+    "crates/upow-consensus",
+    "crates/upow-storage",
+    "crates/upow-net",
+    "crates/upow-ipc",
+    "crates/upow-node",
+    "crates/upow-miner",
+    "crates/upow-mempool",
+    "crates/upow-wallet",
+    "crates/upow-api",
+    "crates/upow-cli",
+]
+
+[workspace.package]
+version = "0.8.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0 OR MIT"
+
+[workspace.dependencies]
+sha3 = "0.10"
+argon2 = { version = "0.5", default-features = false }
+fips204 = { version = "0.5.2", default-features = false, features = ["ml-dsa-44", "default-rng"] }
+zeroize = { version = "1.8", features = ["derive"] }
+hex = "0.4"
+thiserror = "2.0"
+rand = "0.8"
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }
+tempfile = "3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "signal"] }
+snow = "0.10"
+bech32 = "0.12"
+aes-gcm = "0.10"
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query", "matched-path"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

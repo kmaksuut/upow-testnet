@@ -1,0 +1,128 @@
+{
+  "note": "Python independent bigint implementation of specified adapted ASERT arithmetic; not a BCH compact-target vector.",
+  "target_spacing_s": 120,
+  "half_life_s": 172800,
+  "genesis_timestamp": 1760000000,
+  "pow_limit": "0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "vectors": [
+    {
+      "next_height": "1",
+      "parent_height": "0",
+      "parent_timestamp": "0",
+      "target": "0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010"
+    },
+    {
+      "next_height": "2",
+      "parent_height": "1",
+      "parent_timestamp": "1760000120",
+      "target": "0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010"
+    },
+    {
+      "next_height": "2",
+      "parent_height": "1",
+      "parent_timestamp": "1760000000",
+      "target": "0ffe0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010"
+    },
+    {
+      "next_height": "2",
+      "parent_height": "1",
+      "parent_timestamp": "1760000119",
+      "target": "0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010"
+    },
+    {
+      "next_height": "2",
+      "parent_height": "1",
+      "parent_timestamp": "1760000121",
+      "target": "0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010"
+    },
+    {
+      "next_height": "1442",
+      "parent_height": "1441",
+      "parent_timestamp": "1760000120",
+      "target": "07ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020"
+    },
+    {
+      "next_height": "1442",
+      "parent_height": "1441",
+      "parent_timestamp": "1760000119",
+      "target": "07ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020"
+    },
+    {
+      "next_height": "1442",
+      "parent_height": "1441",
+      "parent_timestamp": "1760000121",
+      "target": "080007ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001f"
+    },
+    {
+      "next_height": "2882",
+      "parent_height": "2881",
+      "parent_timestamp": "1760000120",
+      "target": "03ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040"
+    },
+    {
+      "next_height": "1000000000",
+      "parent_height": "999999999",
+      "parent_timestamp": "0",
+      "target": "0000000000000000000000000000000000000000000000000000000000000001",
+      "work": "00000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "next_height": "2",
+      "parent_height": "1",
+      "parent_timestamp": "18446744073709551615",
+      "target": "0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010"
+    },
+    {
+      "next_height": "18446744073709551615",
+      "parent_height": "18446744073709551614",
+      "parent_timestamp": "0",
+      "target": "0000000000000000000000000000000000000000000000000000000000000001",
+      "work": "00000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "next_height": "18446744073709551615",
+      "parent_height": "18446744073709551614",
+      "parent_timestamp": "18446744073709551615",
+      "target": "0000000000000000000000000000000000000000000000000000000000000001",
+      "work": "00000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "next_height": "5000",
+      "parent_height": "4999",
+      "parent_timestamp": "1758871880",
+      "target": "0003ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000"
+    },
+    {
+      "next_height": "5000",
+      "parent_height": "4999",
+      "parent_timestamp": "1760513480",
+      "target": "0b500fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016"
+    },
+    {
+      "next_height": "5000",
+      "parent_height": "4999",
+      "parent_timestamp": "1760513479",
+      "target": "0b500fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016"
+    },
+    {
+      "next_height": "5000",
+      "parent_height": "4999",
+      "parent_timestamp": "1760513481",
+      "target": "0b5017ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016"
+    }
+  ]
+}

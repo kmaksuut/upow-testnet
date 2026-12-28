@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-control-miner"
+description = "Enables the control_miner command without any pre-configured scope."
+commands.allow = ["control_miner"]
+
+[[permission]]
+identifier = "deny-control-miner"
+description = "Denies the control_miner command without any pre-configured scope."
+commands.deny = ["control_miner"]

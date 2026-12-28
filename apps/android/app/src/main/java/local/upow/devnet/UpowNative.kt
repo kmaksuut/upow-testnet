@@ -1,0 +1,18 @@
+package local.upow.devnet
+
+object UpowNative {
+    init {
+        System.loadLibrary("upow_android")
+    }
+
+    external fun nativeValidatePilotProfile(rawJson: String): String
+    external fun nativeListWalletAccounts(walletsDir: String): String
+    external fun nativeCreateWalletAccount(walletsDir: String, label: String, passphrase: String): String
+    external fun nativeSetActiveWalletAccount(walletsDir: String, accountId: String): String
+    external fun nativeExportWalletRecovery(walletsDir: String, accountId: String, currentPass: String, backupPass: String): String
+    external fun nativeImportWalletRecovery(walletsDir: String, codeOrJson: String, recoveryPass: String, label: String, localPass: String): String
+    external fun nativePrepareRemoteTransfer(walletsDir: String, accountId: String, remoteUtxosJson: String, recipient: String, amount: String): String
+    external fun nativeSignPreparedTransfer(walletsDir: String, accountId: String, previewJson: String, passphrase: String): String
+    external fun nativeEvalRemoteWorkSlice(jobJson: String, maxNonces: Int, cpuDutyPct: Int): String
+    external fun nativeStopRemoteMiner(): String
+}

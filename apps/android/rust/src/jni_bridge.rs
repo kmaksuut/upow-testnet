@@ -1,0 +1,226 @@
+//! Minimal zero-dependency C-ABI JNI bridge for `local.upow.devnet.UpowNative`.
+//!
+//! Vtable indices verified directly against Android NDK 27.1.12297006 `sysroot/usr/include/jni.h`:
+//! - `NewStringUTF` = 167
+//! - `GetStringUTFChars` = 169
+//! - `ReleaseStringUTFChars` = 170
+
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::ptr;
+
+pub type JniEnvPtr = *mut *const *const c_void;
+pub type JObject = *mut c_void;
+pub type JString = *mut c_void;
+pub type JInt = i32;
+
+type NewStringUtfFn = unsafe extern "C" fn(JniEnvPtr, *const c_char) -> JString;
+type GetStringUtfCharsFn = unsafe extern "C" fn(JniEnvPtr, JString, *mut u8) -> *const c_char;
+type ReleaseStringUtfCharsFn = unsafe extern "C" fn(JniEnvPtr, JString, *const c_char);
+
+unsafe fn jstring_to_rust(env: JniEnvPtr, js: JString) -> String {
+    if env.is_null() || js.is_null() {
+        return String::new();
+    }
+    let vtbl = *env;
+    let get_fn: GetStringUtfCharsFn = std::mem::transmute(*vtbl.add(169));
+    let rel_fn: ReleaseStringUtfCharsFn = std::mem::transmute(*vtbl.add(170));
+    let cptr = get_fn(env, js, ptr::null_mut());
+    if cptr.is_null() {
+        return String::new();
+    }
+    let out = CStr::from_ptr(cptr).to_string_lossy().into_owned();
+    rel_fn(env, js, cptr);
+    out
+}
+
+unsafe fn rust_to_jstring(env: JniEnvPtr, s: &str) -> JString {
+    if env.is_null() {
+        return ptr::null_mut();
+    }
+    let vtbl = *env;
+    let new_fn: NewStringUtfFn = std::mem::transmute(*vtbl.add(167));
+    let clean = s.replace('\0', "");
+    match CString::new(clean) {
+        Ok(c) => new_fn(env, c.as_ptr()),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+fn json_err(msg: &str) -> String {
+    serde_json::json!({ "ok": false, "error": msg }).to_string()
+}
+
+fn run_jni_safe<F: FnOnce() -> String>(f: F) -> String {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(out) => out,
+        Err(payload) => {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                *s
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.as_str()
+            } else {
+                "unknown panic"
+            };
+            json_err(&format!("native panic: {msg}"))
+        }
+    }
+}
+
+/// Validates a `upow-pilot-profile-v1` JSON string and returns parsed metadata + SHA3-384 digest.
+///
+/// # Safety
+/// Must be called from the JVM via JNI with a valid `env` pointer and valid `raw_json` reference (or null).
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeValidatePilotProfile(
+    env: JniEnvPtr,
+    _cls: JObject,
+    raw_json: JString,
+) -> JString {
+    let raw = jstring_to_rust(env, raw_json);
+    let out = run_jni_safe(|| match crate::validate_pilot_profile_json(&raw) {
+        Ok((prof, sha)) => serde_json::json!({
+            "ok": true,
+            "profile": prof,
+            "profile_sha3_384": sha,
+        })
+        .to_string(),
+        Err(e) => json_err(&e),
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// Lists wallet account metadata stored in `wallets_dir` (never returns secrets).
+///
+/// # Safety
+/// Must be called from the JVM via JNI with a valid `env` pointer and valid `wallets_dir` reference (or null).
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeListWalletAccounts(
+    env: JniEnvPtr,
+    _cls: JObject,
+    wallets_dir: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, wallets_dir);
+    let out = run_jni_safe(|| crate::list_wallet_accounts(&dir).unwrap_or_else(|e| json_err(&e)));
+    rust_to_jstring(env, &out)
+}
+
+/// Creates a new encrypted ML-DSA-44 `UPOW-WALLET-v1` account inside `wallets_dir`.
+///
+/// # Safety
+/// Must be called from the JVM via JNI with a valid `env` pointer and valid string references (or null).
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeCreateWalletAccount(
+    env: JniEnvPtr,
+    _cls: JObject,
+    wallets_dir: JString,
+    label: JString,
+    passphrase: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, wallets_dir);
+    let lbl = jstring_to_rust(env, label);
+    let pass = jstring_to_rust(env, passphrase);
+    let out = run_jni_safe(|| {
+        crate::create_wallet_account(&dir, &lbl, &pass).unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// Sets the active wallet account ID in `wallets_dir/accounts.json`.
+///
+/// # Safety
+/// Must be called from the JVM via JNI with a valid `env` pointer and valid string references (or null).
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeSetActiveWalletAccount(
+    env: JniEnvPtr,
+    _cls: JObject,
+    wallets_dir: JString,
+    account_id: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, wallets_dir);
+    let aid = jstring_to_rust(env, account_id);
+    let out = run_jni_safe(|| {
+        crate::set_active_wallet_account(&dir, &aid).unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeExportWalletRecovery(
+    env: JniEnvPtr, _cls: JObject, dir: JString, id: JString, current_pass: JString, backup_pass: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, dir);
+    let id = jstring_to_rust(env, id);
+    let cp = jstring_to_rust(env, current_pass);
+    let bp = jstring_to_rust(env, backup_pass);
+    let out = run_jni_safe(|| crate::export_wallet_recovery(&dir, &id, &cp, &bp).unwrap_or_else(|e| json_err(&e)));
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeImportWalletRecovery(
+    env: JniEnvPtr, _cls: JObject, dir: JString, code: JString, rec_pass: JString, label: JString, local_pass: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, dir);
+    let code = jstring_to_rust(env, code);
+    let rp = jstring_to_rust(env, rec_pass);
+    let lbl = jstring_to_rust(env, label);
+    let lp = jstring_to_rust(env, local_pass);
+    let out = run_jni_safe(|| crate::import_wallet_recovery(&dir, &code, &rp, &lbl, &lp).unwrap_or_else(|e| json_err(&e)));
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativePrepareRemoteTransfer(
+    env: JniEnvPtr, _cls: JObject, dir: JString, id: JString, remote_utxos: JString, recipient: JString, amount: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, dir);
+    let id = jstring_to_rust(env, id);
+    let ru = jstring_to_rust(env, remote_utxos);
+    let rec = jstring_to_rust(env, recipient);
+    let amt = jstring_to_rust(env, amount);
+    let out = run_jni_safe(|| crate::wallet_chain::prepare_remote(&dir, &id, &ru, &rec, &amt).unwrap_or_else(|e| json_err(&e)));
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeSignPreparedTransfer(
+    env: JniEnvPtr, _cls: JObject, dir: JString, id: JString, preview: JString, pass: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, dir);
+    let id = jstring_to_rust(env, id);
+    let prev = jstring_to_rust(env, preview);
+    let p = jstring_to_rust(env, pass);
+    let out = run_jni_safe(|| crate::wallet_chain::sign_prepared(&dir, &id, &prev, &p).unwrap_or_else(|e| json_err(&e)));
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeEvalRemoteWorkSlice(
+    env: JniEnvPtr, _cls: JObject, job_json: JString, max_nonces: JInt, cpu_duty_pct: JInt,
+) -> JString {
+    let jj = jstring_to_rust(env, job_json);
+    let mn = max_nonces.clamp(1, 32) as u64;
+    let duty = cpu_duty_pct.clamp(10, 100) as u8;
+    let out = run_jni_safe(|| crate::remote_miner::eval_remote_job_slice(&jj, mn, duty).unwrap_or_else(|e| json_err(&e)));
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_devnet_UpowNative_nativeStopRemoteMiner(
+    env: JniEnvPtr, _cls: JObject,
+) -> JString {
+    let out = run_jni_safe(crate::remote_miner::stop_remote_miner);
+    rust_to_jstring(env, &out)
+}

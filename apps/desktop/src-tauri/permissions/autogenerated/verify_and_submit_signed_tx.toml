@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-verify-and-submit-signed-tx"
+description = "Enables the verify_and_submit_signed_tx command without any pre-configured scope."
+commands.allow = ["verify_and_submit_signed_tx"]
+
+[[permission]]
+identifier = "deny-verify-and-submit-signed-tx"
+description = "Denies the verify_and_submit_signed_tx command without any pre-configured scope."
+commands.deny = ["verify_and_submit_signed_tx"]

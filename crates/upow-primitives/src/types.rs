@@ -1,0 +1,129 @@
+//! Fixed-width hashes and big-endian unsigned 256-bit PoW target.
+
+use crate::constants::POW_LIMIT_BYTES;
+use crate::u512::U512;
+use core::fmt;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Hash256(pub [u8; 32]);
+
+impl Hash256 {
+    pub const ZERO: Self = Self([0u8; 32]);
+
+    pub fn from_hex(s: &str) -> Result<Self, hex::FromHexError> {
+        let bytes = hex::decode(s)?;
+        if bytes.len() != 32 {
+            return Err(hex::FromHexError::InvalidStringLength);
+        }
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&bytes);
+        Ok(Self(out))
+    }
+
+    pub fn to_hex(&self) -> String {
+        hex::encode(self.0)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Hash256 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Hash256({})", hex::encode(self.0))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hash384(pub [u8; 48]);
+
+impl Default for Hash384 {
+    fn default() -> Self {
+        Self([0u8; 48])
+    }
+}
+
+impl Hash384 {
+    pub const ZERO: Self = Self([0u8; 48]);
+
+    pub fn from_hex(s: &str) -> Result<Self, hex::FromHexError> {
+        let bytes = hex::decode(s)?;
+        if bytes.len() != 48 {
+            return Err(hex::FromHexError::InvalidStringLength);
+        }
+        let mut out = [0u8; 48];
+        out.copy_from_slice(&bytes);
+        Ok(Self(out))
+    }
+
+    pub fn to_hex(&self) -> String {
+        hex::encode(self.0)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 48] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Hash384 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Hash384({})", hex::encode(self.0))
+    }
+}
+
+/// Big-endian unsigned 256-bit target (`digest_BE <= target_BE`).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Target256(pub [u8; 32]);
+
+impl Target256 {
+    pub const ZERO: Self = Self([0u8; 32]);
+    pub const POW_LIMIT: Self = Self(POW_LIMIT_BYTES);
+
+    pub fn from_be_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn to_be_bytes(&self) -> [u8; 32] {
+        self.0
+    }
+
+    pub fn from_hex(s: &str) -> Result<Self, hex::FromHexError> {
+        let h = Hash256::from_hex(s)?;
+        Ok(Self(h.0))
+    }
+
+    pub fn to_hex(&self) -> String {
+        hex::encode(self.0)
+    }
+
+    pub fn is_valid_within(&self, pow_limit: &Target256) -> bool {
+        *self > Self::ZERO && *self <= *pow_limit
+    }
+
+    /// Returns `true` iff `uint256_BE(digest) <= uint256_BE(self)`.
+    pub fn accepts_digest(&self, digest: &Hash256) -> bool {
+        digest.0 <= self.0
+    }
+
+    /// Convert big-endian 32-byte target into `U512` (zero-extended high limbs).
+    pub fn to_u512(&self) -> U512 {
+        U512::from_be_bytes_32(&self.0)
+    }
+
+    /// Block work: `floor(2^256 / (target + 1))` computed exactly in `U512`.
+    pub fn block_work(&self) -> Option<U512> {
+        if *self == Self::ZERO {
+            return None;
+        }
+        let denom = self.to_u512().checked_add(U512::ONE)?;
+        let two_256 = U512::one_shl(256);
+        Some(two_256.div_exact_floor(denom))
+    }
+}
+
+impl fmt::Debug for Target256 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Target256({})", hex::encode(self.0))
+    }
+}

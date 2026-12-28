@@ -1,0 +1,31 @@
+name: Source checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo check --locked --workspace --all-targets
+      - run: cargo test --locked --release -p upow-api -p upow-mempool -p upow-net -p upow-wallet
+      - run: cargo test --locked -p upow-consensus --test phase87_lean_differential --test phase89_lean_differential
+      - run: python scripts/pilot-gateway.py --self-test
+      - run: npm ci --prefix apps/desktop --ignore-scripts
+      - run: npm --prefix apps/desktop run check
+      - run: npm --prefix apps/desktop run build
+      - run: node scripts/test-desktop-guards.mjs
+      - run: npm --prefix apps/desktop audit
+      - run: python scripts/export-source.py "$env:RUNNER_TEMP/upow-source.zip"

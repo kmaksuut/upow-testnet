@@ -1,0 +1,28 @@
+[package]
+name = "upow-consensus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+public-testnet = ["upow-primitives/public-testnet"]
+default = []
+# Strictly for dev-dependency differential/property testing on a synthetic SIM_TEST_CHAIN_ID.
+# Hard-rejects UPOW-DEVNET-0.8-A ChainID; never enabled in production crates or CLI.
+test-harness = []
+
+[dependencies]
+upow-primitives = { version = "0.8.0", path = "../upow-primitives" }
+upow-crypto = { version = "0.8.0", path = "../upow-crypto" }
+upow-pow = { version = "0.8.0", path = "../upow-pow" }
+sha3.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+rand.workspace = true
+
+[[test]]
+name = "v2_contracts_and_l2"
+required-features = ["test-harness"]
