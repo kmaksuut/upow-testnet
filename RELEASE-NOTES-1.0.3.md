@@ -1,6 +1,6 @@
 # U-PoW 1.0.3 Release Notes (`UPOW-TESTNET-2` Pre-Release)
 
-> **Pre-Release Candidate (Local Branch `release/1.0.3`).** Not yet pushed, tagged remotely, published, or deployed to the live VPS. All consensus constants for `UPOW-TESTNET-2` remain 100% unchanged from `1.0.2`.
+> **Testnet Pre-Release (`v1.0.3`, `prerelease=true`).** All consensus constants for `UPOW-TESTNET-2` remain 100% unchanged from `1.0.2`. **Upgrading from `1.0.2` is an in-place upgrade — NO chain reset is required.** Testnet tokens carry zero monetary value; Mainnet readiness remains **No-go**.
 
 ## Highlights
 
@@ -14,7 +14,8 @@
 - **Web Miner & Shared React 19 UI:** Added `packages/network-model` (EN+TR i18n, canonical metrics, emission/DAA schedule), `packages/ui` (Light/Dark graphite+copper), new `apps/explorer/ui` SPA, and resilient `apps/web-miner/worker.js` (`BigInt` nonces, `Retry-After` backoff, `409` tip change, zero auto-rePOST) with `--locked` `miner.wasm` & `keys.wasm`.
 - **Desktop Node Studio (React 19 + Tauri 2):** Migrated UI off Svelte to React 19 + `packages/ui`, added 11 new 1.0.3 Tauri commands, and enforced local `updater_policy.rs` manifest checks.
 - **CLI v2 Subcommands:** Added `wallet prepare-multi-send`, `wallet prepare-burn`, and `wallet simulate`; fixed stale `"UPOW-TESTNET-1"` error text.
-- **Android Flavors & Version Bump:** Bumped to `1.0.3` (`versionCode = 10003`), added `directTestnet` / `playStore` product flavors (`MINING_ENABLED = false` in `playStore`).
+- **Android Flavors & Version Bump:** Bumped to `1.0.3` (`versionCode = 10003`), added `directTestnet` (`upow-android-1.0.3-arm64-v8a.apk`, `MINING_ENABLED = true`) and `playStore` (`upow-android-1.0.3-play-arm64-v8a.apk`, `MINING_ENABLED = false`) product flavors, signed with the existing `1.0.2` continuity certificate (`9fe9cba0...2a72`).
+- **Linux Standalone Static-Pie Builds:** `upow-cli-1.0.3-linux-x86_64.tar.gz` and `upow-solo-1.0.3-linux-x86_64.tar.gz` (`x86_64-unknown-linux-musl`).
 - **Monochrome Whitepaper & Governance Docs:** Added `docs/whitepaper/upow-whitepaper-1.0.3.pdf` (pure black-on-white serif PDF via `docs/whitepaper/build_whitepaper.py`), `LIVE-HEALTH.md`, `DEFENSIVE-CHECKS.md`, and `RELEASE-READINESS.md`.
 
 ## Upgrade / Compatibility Notes

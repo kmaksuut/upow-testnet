@@ -7,6 +7,8 @@ param(
     [string]$JavaHome = "C:\Program Files\Java\jdk-21",
     [string]$GatewayHost,
     [string]$PilotProfilePath,
+    [ValidateSet("directTestnet", "playStore")]
+    [string]$Flavor = "directTestnet",
     [switch]$SkipDesktopCopy
 )
 
@@ -24,7 +26,8 @@ if ($gradleCandidates.Count -eq 0) { throw "Cached Gradle 8.11.1 not found under
 $GradleBat = $gradleCandidates[0].FullName
 
 New-Item -ItemType Directory -Force -Path $OutDir, $KeystoreDir | Out-Null
-$GradleArgs = @('assembleRelease', '--no-daemon')
+$GradleTask = if ($Flavor -eq "playStore") { "assemblePlayStoreRelease" } else { "assembleDirectTestnetRelease" }
+$GradleArgs = @($GradleTask, '--no-daemon')
 if ($GatewayHost) { $GradleArgs += "-PgatewayHost=$GatewayHost" }
 if ($PilotProfilePath) {
     $PilotProfilePath = (Resolve-Path -LiteralPath $PilotProfilePath).ProviderPath
@@ -64,11 +67,11 @@ Write-Host "=== 2/4 Building Android release APK via Gradle 8.11.1 ==="
 Push-Location $AndroidDir
 try {
     & $GradleBat @GradleArgs
-    if ($LASTEXITCODE -ne 0) { throw "Gradle assembleRelease failed" }
+    if ($LASTEXITCODE -ne 0) { throw "Gradle $GradleTask failed" }
 } finally {
     Pop-Location
 }
-$UnsignedApk = Join-Path $AndroidDir "app\build\outputs\apk\release\app-release-unsigned.apk"
+$UnsignedApk = Join-Path $AndroidDir "app\build\outputs\apk\$Flavor\release\app-$Flavor-release-unsigned.apk"
 if (-not (Test-Path $UnsignedApk)) { throw "Missing unsigned APK at $UnsignedApk" }
 
 # 3. Align & sign with owner-controlled repo-external testnet keystore
@@ -88,8 +91,9 @@ if (-not (Test-Path $KsPath)) {
 $GradleText = Get-Content -LiteralPath (Join-Path $AndroidDir "app\build.gradle.kts") -Raw
 $VersionName = if ($GradleText -match 'versionName\s*=\s*"([^"]+)"') { $matches[1] } else { "1.0.0" }
 $VersionCode = if ($GradleText -match 'versionCode\s*=\s*(\d+)') { [int]$matches[1] } else { 10000 }
-$AlignedApk = Join-Path $OutDir "upow-android-$VersionName-arm64-v8a-aligned.apk"
-$SignedApk = Join-Path $OutDir "upow-android-$VersionName-arm64-v8a.apk"
+$ApkStem = if ($Flavor -eq "playStore") { "upow-android-$VersionName-play-arm64-v8a" } else { "upow-android-$VersionName-arm64-v8a" }
+$AlignedApk = Join-Path $OutDir "$ApkStem-aligned.apk"
+$SignedApk = Join-Path $OutDir "$ApkStem.apk"
 if (Test-Path $AlignedApk) { Remove-Item -Force $AlignedApk }
 if (Test-Path $SignedApk) { Remove-Item -Force $SignedApk }
 
@@ -141,6 +145,8 @@ $manifest = [ordered]@{
     schema_version           = "upow-android-apk-manifest-v1"
     generated_at_utc         = (Get-Date).ToUniversalTime().ToString("o")
     network_profile          = "UPOW-TESTNET-2"
+    flavor                   = $Flavor
+    mining_enabled           = ($Flavor -eq "directTestnet")
     signing_status           = "testnet_signature"
     git_commit               = $Commit
     git_dirty                = $true

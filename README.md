@@ -2,13 +2,13 @@
 
 **U-PoW** is an experimental, CPU-oriented Proof-of-Work blockchain using **Argon2d** (`128 MiB` scratchpad per worker) and **ML-DSA-44** (NIST FIPS 204 post-quantum signatures).
 
-> **Testnet prerelease only.** Testnet tokens have no monetary value. Mainnet is not launched. Downloads: [U-PoW 1.0.2 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.2) (do not use `/releases/latest`; `1.0.0` and `1.0.1` binaries are incompatible with `UPOW-TESTNET-2`).
+> **Testnet prerelease only.** Testnet tokens have no monetary value. Mainnet is not launched. Downloads: [U-PoW 1.0.3 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.3) (do not use `/releases/latest`; `1.0.0` and `1.0.1` binaries are incompatible with `UPOW-TESTNET-2`). `1.0.3` is 100% consensus-compatible with `1.0.2` — **no chain reset is required** when upgrading.
 
 ## Authoritative `UPOW-TESTNET-2` Identity
 
 | Parameter | Value |
 | --- | --- |
-| Release version | `1.0.3` (local pre-release branch `release/1.0.3`; live VPS currently `1.0.2`) |
+| Release version | `1.0.3` (`v1.0.3` prerelease; in-place upgrade from `1.0.2`, no chain reset) |
 | Network name | `UPOW-TESTNET-2` |
 | Chain ID (SHA3-256) | `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf` |
 | Genesis ID | `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6` |
@@ -36,7 +36,7 @@ upow-solo --payout-address ut21... --cpu-duty 25
 - **Full-block accounting & V2 decoder**: authoritative block totals on `upow-node`, Desktop, and Explorer plus `Target256::relative_difficulty()` and `decode_tx_evidence`.
 - **Gateway & explorer hardening**: fixed TOCTOU lease-slot race in `pilot-gateway.py`, preserved `Retry-After` in `gateway_router.py`, fixed live defect `N1` (`work_per_second` parity), 128-bit supply counters, snapshot UTXO pagination, and React 19 UI packages (`packages/network-model`, `packages/ui`, `apps/explorer/ui`).
 - **Desktop Node Studio**: migrated off Svelte to React 19 + `packages/ui`, added 11 new 1.0.3 Tauri commands, and added `updater_policy.rs`.
-- **Android**: bumped to `1.0.3` (`versionCode = 10003`) and split `directTestnet` / `playStore` product flavors (`MINING_ENABLED=false` in `playStore`).
+- **Android**: bumped to `1.0.3` (`versionCode = 10003`) and split `directTestnet` (`upow-android-1.0.3-arm64-v8a.apk`, `MINING_ENABLED=true`) and `playStore` (`upow-android-1.0.3-play-arm64-v8a.apk`, `MINING_ENABLED=false`) product flavors.
 - **Documentation & governance**: monochrome whitepaper PDF (`docs/whitepaper/upow-whitepaper-1.0.3.pdf`), `RELEASE-NOTES-1.0.3.md`, `LIVE-HEALTH.md`, `DEFENSIVE-CHECKS.md`, and `RELEASE-READINESS.md`. Mainnet verdict remains **No-go**.
 
 ## Key Changes in 1.0.2

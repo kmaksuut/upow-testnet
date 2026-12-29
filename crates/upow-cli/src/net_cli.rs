@@ -843,7 +843,7 @@ pub fn run_pool_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
         let mut scfg =
             upow_node::StratumServerConfig::pilot_default(stratum_listen, fallback_owner);
         scfg.target_share_time_secs = target_share_secs;
-        scfg.p2pool.target_share_spacing_secs = target_share_secs.min(10).max(1);
+        scfg.p2pool.target_share_spacing_secs = target_share_secs.clamp(1, 10);
         scfg.p2pool.min_payout_atomic = min_payout_atomic;
         let stratum = upow_node::start_stratum_server(node.handle.clone(), scfg).await?;
         let st = node.handle.status().await.map_err(|e| e.to_string())?;

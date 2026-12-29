@@ -80,10 +80,10 @@ fn post(base: &str, path: &str, token: &str, body: Value) -> Result<HttpReply, S
         return Err("HTTPS request failed or oversized response".into());
     }
     let text = String::from_utf8_lossy(&bytes);
-    let mut sections = text.split("\r\n\r\n");
+    let sections = text.split("\r\n\r\n");
     let mut hdr_block = "";
     let mut body_parts: Vec<&str> = Vec::new();
-    while let Some(part) = sections.next() {
+    for part in sections {
         if part.starts_with("HTTP/") {
             hdr_block = part;
             body_parts.clear();

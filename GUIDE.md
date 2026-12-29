@@ -3,8 +3,8 @@
 ## 1. Network Identity (`UPOW-TESTNET-2`)
 
 - **Network**: `UPOW-TESTNET-2` (Testnet only; no real-money value; Mainnet is not launched)
-- **Downloads**: [U-PoW 1.0.2 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.2) (always use the explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` downloads are incompatible with `UPOW-TESTNET-2`)
-- **Version**: `1.0.3` pre-release on local branch `release/1.0.3` (wire protocol version remains `1`; P2P magic `UPT2`; consensus compatible with `1.0.2`)
+- **Downloads**: [U-PoW 1.0.3 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.3) (always use the explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` downloads are incompatible with `UPOW-TESTNET-2`; `1.0.3` upgrades `1.0.2` in place with zero chain reset)
+- **Version**: `1.0.3` (wire protocol version remains `1`; P2P magic `UPT2`; consensus compatible with `1.0.2`)
 - **Chain ID**: `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf`
 - **Genesis ID**: `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6`
 - **Genesis timestamp**: `1798502400` (`2026-12-29T00:00:00Z`)
@@ -65,7 +65,7 @@ upow-cli repair-headers --data-dir /path/to/upow-testnet-2/chain
 
 ## 6. Windows Runtime Repair (`VCRUNTIME140.dll`)
 
-- Standalone `upow-cli-1.0.2-windows-x64.exe` and `upow-solo-1.0.2-windows-x64.exe` are statically linked (`+crt-static`) and have **zero `VCRUNTIME140.dll` imports**.
+- Standalone `upow-cli-1.0.3-windows-x64.exe` and `upow-solo-1.0.3-windows-x64.exe` are statically linked (`+crt-static`) and have **zero `VCRUNTIME140.dll` imports**.
 - If Windows still reports a missing runtime for a GUI component, install the official Microsoft Visual C++ v14 x64 Redistributable from:
   `https://aka.ms/vc14/vc_redist.x64.exe`
 - Never download loose DLLs from third-party websites or copy files into `System32`.
