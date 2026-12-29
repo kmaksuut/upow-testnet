@@ -36,6 +36,7 @@ export function WalletView({
   const [subTab, setSubTab] = useState<WalletSubTab>("history");
   const [range, setRange] = useState<BalanceRange>("1M");
   const [history, setHistory] = useState<BalanceHistoryDto | null>(null);
+  const [historyError, setHistoryError] = useState<string>("");
   const [cap, setCap] = useState<AccountSigningCapabilityDto | null>(null);
 
   const [sendTo, setSendTo] = useState("");
@@ -74,10 +75,12 @@ export function WalletView({
         range,
       });
       setHistory(h);
-    } catch {
+      setHistoryError("");
+    } catch (e) {
       setHistory(null);
+      setHistoryError(String(e));
     }
-  }, [activeAcct, range]);
+  }, [activeAcct, range, balance?.utxo_count, balance?.total_confirmed_atomic]);
 
   useEffect(() => {
     setPreviewJson("");
@@ -318,6 +321,15 @@ export function WalletView({
 
       {subTab === "history" && (
         <div style={{ display: "grid", gap: 16 }}>
+          {historyError && (
+            <div
+              role="alert"
+              className="upow-card"
+              style={{ borderColor: "var(--bad)", color: "var(--bad)", fontSize: 13 }}
+            >
+              Balance history unavailable: {historyError}
+            </div>
+          )}
           <BalanceLineChart
             points={(history?.points ?? []).map((p) => ({
               timestampUnix: p.timestamp_unix,

@@ -12,8 +12,15 @@ function controls(active) {
 }
 
 function stop(reason) {
-  worker?.terminate();
-  worker = null;
+  if (worker) {
+    try {
+      worker.postMessage({ type: "stop" });
+    } catch {
+      // ignore if already terminated
+    }
+    worker.terminate();
+    worker = null;
+  }
   controls(false);
   const agree = el("agree");
   if (agree) agree.checked = false;
@@ -47,17 +54,48 @@ el("start").onclick = () => {
   el("status").textContent = "Loading the Argon2d WebAssembly engine…";
   try {
     const active = (worker = new Worker("/mine/worker.js"));
-    active.onerror = () => {
-      if (worker === active) stop("Worker unavailable. Check browser support and available memory (128 MiB required).");
-    };
-    active.onmessage = ({ data }) => {
-      if (worker !== active) return;
-      if (data.error) return stop(data.error);
-      for (const id of ["height", "attempts", "rate", "wins", "receipt", "status"]) {
-        if (data[id] !== undefined && el(id)) el(id).textContent = data[id];
+    active.onerror = (ev) => {
+      if (worker === active) {
+        stop(ev?.message || "Worker unavailable. Check browser support and available memory (128 MiB required).");
       }
     };
-    active.postMessage({ address, duty: Number(el("duty").value) });
+    active.onmessage = ({ data }) => {
+      if (worker !== active || !data) return;
+      if (data.height !== undefined && el("height")) el("height").textContent = String(data.height);
+      if (data.attempts !== undefined && el("attempts")) el("attempts").textContent = String(data.attempts);
+      if (data.hps !== undefined && el("rate")) el("rate").textContent = Number(data.hps).toFixed(2);
+      if (data.wins !== undefined && el("wins")) el("wins").textContent = String(data.wins);
+
+      switch (data.type) {
+        case "job":
+          if (el("status")) el("status").textContent = `Mining · Job #${data.height} leased (${data.provider || "default"})`;
+          break;
+        case "progress":
+          if (el("status")) el("status").textContent = `Mining · ${Number(data.hps || 0).toFixed(2)} H/s`;
+          break;
+        case "status": {
+          const msg = data.lastError ? `${data.state}: ${data.lastError}` : `Status: ${data.state}`;
+          if (el("status")) el("status").textContent = msg;
+          break;
+        }
+        case "candidate":
+          if (el("receipt")) {
+            el("receipt").textContent = `Candidate at height ${data.height} (nonce ${data.nonceStr}): ${data.outcome}`;
+          }
+          break;
+        case "fatal":
+          stop(data.error || "Worker error.");
+          break;
+        case "stopped":
+          stop("Stopped · Worker released.");
+          break;
+        default:
+          if (data.error) stop(String(data.error));
+          else if (data.status && el("status")) el("status").textContent = String(data.status);
+          break;
+      }
+    };
+    active.postMessage({ type: "start", address, duty: Number(el("duty").value) });
   } catch {
     stop("Cannot start a Web Worker in this browser.");
   }

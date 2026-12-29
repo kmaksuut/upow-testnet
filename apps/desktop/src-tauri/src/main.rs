@@ -763,60 +763,130 @@ async fn fetch_wallet_balance_history(
             available = bal.mature_spendable_atomic;
             immature = bal.immature_coinbase_atomic;
         }
-        // Best-effort sync from node/explorer activity into isolated per-address SQLite history store
-        if let Ok(act) = adapter::fetch_wallet_activity(&cfg, &address, "all", 0).await {
-            if let Some(arr) = act["activity"].as_array() {
-                let mut evs = Vec::with_capacity(arr.len());
-                for item in arr {
-                    let txid = item["txid"].as_str().unwrap_or("").to_string();
-                    if txid.is_empty() {
-                        continue;
-                    }
-                    let h = item["height"].as_u64().unwrap_or(0);
-                    let kind = item["kind"].as_str().unwrap_or("incoming").to_string();
-                    let net_i = item["net_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
-                    let rec_u = item["received_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
-                    let fee_u = item["fee_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
-                    let burn_u = item["burn_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
-                    let (received_atomic, sent_atomic, mining_reward_atomic) = match kind.as_str() {
-                        "reward" => ("0".to_string(), "0".to_string(), rec_u.max(net_i).max(0).to_string()),
-                        "outgoing" => {
-                            let gross_out = (-net_i).max(0) - fee_u - burn_u;
-                            ("0".to_string(), gross_out.max(0).to_string(), "0".to_string())
-                        }
-                        _ => (rec_u.max(net_i).max(0).to_string(), "0".to_string(), "0".to_string()),
-                    };
-                    let ts = item["timestamp"].as_u64().unwrap_or_else(|| {
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs()
-                    });
-                    evs.push(history_store::BalanceHistoryEvent {
-                        txid,
-                        block_height: h,
-                        block_id: item["block_id"].as_str().map(str::to_string),
-                        timestamp_unix: ts,
-                        kind,
-                        received_atomic,
-                        sent_atomic,
-                        mining_reward_atomic,
-                        fee_atomic: fee_u.max(0).to_string(),
-                        burn_atomic: burn_u.max(0).to_string(),
-                        delta_atomic: net_i.to_string(),
-                        is_internal_transfer: false,
-                        is_change_only: false,
-                        confirmed: item["confirmations"].as_u64().unwrap_or(0) > 0,
-                    });
+        // Paginate through all owner activity pages (up to 100 pages = 5,000 events)
+        let mut all_evs: Vec<history_store::BalanceHistoryEvent> = Vec::new();
+        let mut header_ts_cache: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        let mut offset: u32 = 0;
+        let now_fallback = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        for _ in 0..100 {
+            let Ok(act) = adapter::fetch_wallet_activity(&cfg, &address, "all", offset).await else {
+                break;
+            };
+            let Some(arr) = act["activity"].as_array() else {
+                break;
+            };
+            if arr.is_empty() {
+                break;
+            }
+            for item in arr {
+                let txid = item["txid"].as_str().unwrap_or("").to_string();
+                if txid.is_empty() {
+                    continue;
                 }
-                let _ = history_store::record_balance_events(
-                    &data_dir,
-                    "default",
-                    "upow-testnet-2",
-                    &wallet_id,
-                    &address,
-                    &evs,
-                );
+                let h = item["height"].as_u64().unwrap_or(0);
+                let raw_kind = item["kind"].as_str().unwrap_or("incoming").to_string();
+                let net_i = item["net_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
+                let rec_u = item["received_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
+                let fee_u = item["fee_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0).max(0);
+                let burn_u = item["burn_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0).max(0);
+
+                let mut is_internal_transfer = false;
+                let mut kind = raw_kind.clone();
+                let (received_atomic, sent_atomic, mining_reward_atomic) = match raw_kind.as_str() {
+                    "reward" => ("0".to_string(), "0".to_string(), rec_u.max(net_i).max(0).to_string()),
+                    "outgoing" => {
+                        let out_abs = (-net_i).max(0);
+                        if burn_u > 0 && out_abs <= fee_u + burn_u {
+                            kind = "burn".to_string();
+                            ("0".to_string(), "0".to_string(), "0".to_string())
+                        } else if burn_u == 0 && out_abs == fee_u {
+                            kind = "internal".to_string();
+                            is_internal_transfer = true;
+                            ("0".to_string(), "0".to_string(), "0".to_string())
+                        } else {
+                            let gross_out = (out_abs - fee_u - burn_u).max(0);
+                            ("0".to_string(), gross_out.to_string(), "0".to_string())
+                        }
+                    }
+                    _ => (rec_u.max(net_i).max(0).to_string(), "0".to_string(), "0".to_string()),
+                };
+
+                let ts_from_item = item["timestamp"].as_u64().filter(|&t| t > 0);
+                let ts = if let Some(t) = ts_from_item {
+                    t
+                } else if let Some(&cached) = header_ts_cache.get(&h) {
+                    cached
+                } else if h > 0 {
+                    let fetched = adapter::fetch_header(&cfg, &h.to_string())
+                        .await
+                        .ok()
+                        .and_then(|hdr| hdr.timestamp.parse::<u64>().ok())
+                        .filter(|&t| t > 0)
+                        .unwrap_or(now_fallback);
+                    header_ts_cache.insert(h, fetched);
+                    fetched
+                } else {
+                    now_fallback
+                };
+
+                all_evs.push(history_store::BalanceHistoryEvent {
+                    txid,
+                    block_height: h,
+                    block_id: item["block_id"].as_str().map(str::to_string),
+                    timestamp_unix: ts,
+                    kind,
+                    received_atomic,
+                    sent_atomic,
+                    mining_reward_atomic,
+                    fee_atomic: fee_u.to_string(),
+                    burn_atomic: burn_u.to_string(),
+                    delta_atomic: net_i.to_string(),
+                    is_internal_transfer,
+                    is_change_only: false,
+                    confirmed: item["confirmations"].as_u64().unwrap_or(0) > 0,
+                });
+            }
+            match act["next_offset"].as_u64() {
+                Some(next) if next > u64::from(offset) && next <= u64::from(u32::MAX) => {
+                    offset = next as u32;
+                }
+                _ => break,
+            }
+        }
+        if !all_evs.is_empty() {
+            let _ = history_store::record_balance_events(
+                &data_dir,
+                "default",
+                "upow-testnet-2",
+                &wallet_id,
+                &address,
+                &all_evs,
+            );
+        }
+    }
+    let mut pending_total: u128 = 0;
+    let mut reserved_total: u128 = 0;
+    if let Ok(journal) = upow_wallet::TxJournal::load_or_empty(&data_dir.join("tx_journal.json")) {
+        for e in journal.entries {
+            if e.account_id != wallet_id {
+                continue;
+            }
+            let locking = matches!(
+                e.state,
+                upow_wallet::JournalTxState::Draft
+                    | upow_wallet::JournalTxState::Signed
+                    | upow_wallet::JournalTxState::UncertainBroadcast
+                    | upow_wallet::JournalTxState::Accepted
+            );
+            if locking {
+                let debit = e.amount_atomic.parse::<u128>().unwrap_or(0)
+                    + e.fee_atomic.parse::<u128>().unwrap_or(0)
+                    + e.burn_atomic.parse::<u128>().unwrap_or(0);
+                pending_total = pending_total.saturating_add(debit);
+                reserved_total = reserved_total.saturating_add(debit);
             }
         }
     }
@@ -833,9 +903,9 @@ async fn fetch_wallet_balance_history(
         &rng,
         &confirmed,
         &available,
-        "0",
+        &pending_total.to_string(),
         &immature,
-        "0",
+        &reserved_total.to_string(),
         now_unix,
     )
 }

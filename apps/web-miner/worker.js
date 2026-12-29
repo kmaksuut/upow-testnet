@@ -122,6 +122,9 @@ self.onmessage = async ({ data }) => {
     if (abortCtrl.signal.aborted) {
       abortCtrl = new AbortController();
     }
+    if (attempts === 0 && retryAttempt === 0) {
+      postMessage({ type: "status", state: "leasing", lastError: "" });
+    }
     const reqStart = performance.now();
     let res;
     try {
@@ -222,7 +225,7 @@ self.onmessage = async ({ data }) => {
     }
 
     const mem = new Uint8Array(wasm.memory.buffer);
-    mem.set(hdr, wasm.header_ptr());
+    mem.set(hdr, wasm.header_ptr() >>> 0);
     const expiresMs = (Number(job.expires_at_unix) || 0) * 1000;
     const nowUnixMs = Date.now();
     const leaseLeftMs = expiresMs > nowUnixMs ? expiresMs - nowUnixMs : 28000;

@@ -307,6 +307,9 @@ pub fn query_balance_history(
     let mut fees_paid: i128 = 0;
     let mut burned: i128 = 0;
     let mut running_balance: i128 = 0;
+    let mut pre_window_balance: i128 = 0;
+    let mut pre_window_last_height: u64 = 0;
+    let mut had_pre_window = false;
     let mut last_height: u64 = 0;
     let mut points = Vec::new();
     let mut filtered_events = Vec::new();
@@ -348,10 +351,28 @@ pub fn query_balance_history(
                     balance_atomic: running_balance.max(0).to_string(),
                     delta_atomic: eff_delta.to_string(),
                 });
+            } else {
+                pre_window_balance = running_balance;
+                pre_window_last_height = ev.block_height;
+                had_pre_window = true;
             }
         }
         if in_window {
             filtered_events.push(ev);
+        }
+    }
+
+    if let Some(c) = cutoff {
+        if had_pre_window && pre_window_balance > 0 {
+            points.insert(
+                0,
+                BalanceSeriesPoint {
+                    timestamp_unix: c,
+                    height: pre_window_last_height,
+                    balance_atomic: pre_window_balance.max(0).to_string(),
+                    delta_atomic: "0".to_string(),
+                },
+            );
         }
     }
 
@@ -525,5 +546,51 @@ mod tests {
         )
         .unwrap();
         assert_eq!(after.net_change_atomic, (125 * COIN).to_string());
+    }
+
+    #[test]
+    fn carries_forward_pre_window_balance_for_400k_wallet() {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = "upow-testnet-2";
+        let events: Vec<BalanceHistoryEvent> = (1u64..=400)
+            .map(|h| BalanceHistoryEvent {
+                txid: format!("tx_{h:04}"),
+                block_height: h,
+                block_id: None,
+                timestamp_unix: 1_000_000 + h * 120,
+                kind: "reward".into(),
+                received_atomic: "0".into(),
+                sent_atomic: "0".into(),
+                mining_reward_atomic: (1_000 * COIN).to_string(),
+                fee_atomic: "0".into(),
+                burn_atomic: "0".into(),
+                delta_atomic: (1_000 * COIN).to_string(),
+                is_internal_transfer: false,
+                is_change_only: false,
+                confirmed: true,
+            })
+            .collect();
+        record_balance_events(dir.path(), "default", chain, "w1", "ut21richaddr", &events).unwrap();
+
+        // Query a 1D window well after all 400 blocks were mined: must still carry forward 400,000 UPOW!
+        let anchor = 1_000_000 + 400 * 120 + 10 * 86_400;
+        let res = query_balance_history(
+            dir.path(),
+            "default",
+            chain,
+            "w1",
+            "ut21richaddr",
+            "1D",
+            &(400_000 * COIN).to_string(),
+            &(400_000 * COIN).to_string(),
+            "0",
+            "0",
+            "0",
+            anchor,
+        )
+        .unwrap();
+        assert_eq!(res.points.len(), 1);
+        assert_eq!(res.points[0].balance_atomic, (400_000 * COIN).to_string());
+        assert_eq!(res.last_synced_height, 400);
     }
 }

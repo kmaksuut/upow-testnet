@@ -388,24 +388,89 @@ export function App() {
     setMinerState("initializing");
     setMinerStats({ height: 0, attempts: 0, hps: 0, wins: 0, stale: 0, lastError: "" });
     try {
-      const worker = new Worker("/mine/miner.js");
+      const worker = new Worker("/mine/worker.js");
       workerRef.current = worker;
       worker.onmessage = (ev) => {
         const msg = ev.data as Record<string, unknown>;
-        if (!msg) return;
-        setMinerState(String(msg.state ?? "running"));
-        setMinerStats((prev) => ({
-          height: Number(msg.height ?? prev.height),
-          attempts: Number(msg.attempts ?? prev.attempts),
-          hps: Number(msg.hps ?? prev.hps),
-          wins: Number(msg.wins ?? prev.wins),
-          stale: Number(msg.stale ?? prev.stale),
-          lastError: msg.error ? String(msg.error) : prev.lastError,
-        }));
+        if (!msg || workerRef.current !== worker) return;
+        const msgType = String(msg.type ?? "");
+        switch (msgType) {
+          case "job":
+            setMinerState("mining");
+            setMinerStats((prev) => ({
+              ...prev,
+              height: Number(msg.height ?? prev.height),
+              lastError: "",
+            }));
+            break;
+          case "progress":
+            setMinerState(String(msg.state ?? "mining"));
+            setMinerStats((prev) => ({
+              height: Number(msg.height ?? prev.height),
+              attempts: Number(msg.attempts ?? prev.attempts),
+              hps: Number(msg.hps ?? prev.hps),
+              wins: Number(msg.wins ?? prev.wins),
+              stale: Number(msg.staleCount ?? prev.stale),
+              lastError: "",
+            }));
+            break;
+          case "status":
+            setMinerState(String(msg.state ?? "reconnecting"));
+            setMinerStats((prev) => ({
+              ...prev,
+              attempts: Number(msg.attempts ?? prev.attempts),
+              wins: Number(msg.wins ?? prev.wins),
+              stale: Number(msg.staleCount ?? prev.stale),
+              lastError: msg.lastError ? String(msg.lastError) : "",
+            }));
+            break;
+          case "candidate": {
+            const outcome = String(msg.outcome ?? "");
+            setMinerStats((prev) => ({
+              ...prev,
+              wins: Number(msg.wins ?? prev.wins),
+              stale: Number(msg.staleCount ?? prev.stale),
+            }));
+            if (outcome === "committed") {
+              pushToast("ok", `Block candidate accepted at height #${msg.height}!`);
+            }
+            break;
+          }
+          case "fatal":
+            setMinerActive(false);
+            setMinerState("error");
+            setMinerStats((prev) => ({
+              ...prev,
+              lastError: String(msg.error ?? "Worker error"),
+            }));
+            worker.terminate();
+            workerRef.current = null;
+            break;
+          case "stopped":
+            setMinerActive(false);
+            setMinerState("stopped");
+            setMinerStats((prev) => ({
+              ...prev,
+              attempts: Number(msg.attempts ?? prev.attempts),
+              wins: Number(msg.wins ?? prev.wins),
+              stale: Number(msg.staleCount ?? prev.stale),
+            }));
+            worker.terminate();
+            workerRef.current = null;
+            break;
+          default:
+            if (msg.error) {
+              setMinerStats((prev) => ({ ...prev, lastError: String(msg.error) }));
+            }
+            break;
+        }
       };
       worker.onerror = (err) => {
+        setMinerActive(false);
         setMinerState("error");
-        setMinerStats((prev) => ({ ...prev, lastError: err.message || "Worker error" }));
+        setMinerStats((prev) => ({ ...prev, lastError: err.message || "Worker failed to start" }));
+        worker.terminate();
+        if (workerRef.current === worker) workerRef.current = null;
       };
       worker.postMessage({ type: "start", address: minerAddr.trim(), duty: minerDuty });
       pushToast("info", "Web Miner started in foreground tab.");

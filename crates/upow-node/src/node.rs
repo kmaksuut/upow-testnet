@@ -390,6 +390,8 @@ pub struct OwnerActivityItem {
     pub confirmations: u64,
     pub fee_atomic: String,
     pub burn_atomic: String,
+    #[serde(default)]
+    pub timestamp: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2691,6 +2693,10 @@ fn store_actor_loop(
                             return Ok(());
                         }
                         let net_i128 = (rec_sum as i128) - (spent_sum as i128);
+                        let timestamp = store
+                            .get_header_info(&txi.block_id)?
+                            .map(|hi| hi.header.timestamp)
+                            .unwrap_or(0);
                         out.push(OwnerActivityItem {
                             txid: tid.to_hex(),
                             kind: kind.to_string(),
@@ -2701,6 +2707,7 @@ fn store_actor_loop(
                             confirmations: tip_h.saturating_sub(h).saturating_add(1),
                             fee_atomic: txi.fee.to_string(),
                             burn_atomic: txi.burn.to_string(),
+                            timestamp,
                         });
                         Ok(())
                     };
