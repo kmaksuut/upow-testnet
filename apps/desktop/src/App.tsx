@@ -48,7 +48,39 @@ interface WalletAccount {
   id: string;
   label: string;
   address: string;
-  active: boolean;
+  owner_hex?: string;
+}
+
+interface WalletAccountsViewDto {
+  active_account_id: string;
+  accounts: WalletAccount[];
+  secure_store_backend: string;
+  needs_passphrase_setup: boolean;
+}
+
+interface RecentBlockSummary {
+  height: number;
+  block_id: string;
+  raw_bytes?: number;
+  tx_count?: number;
+  target_hex?: string;
+}
+
+interface RecentBlocksPageDto {
+  tip_height: number;
+  tip_id: string;
+  pruned_below_height: number;
+  items: RecentBlockSummary[];
+}
+
+function safeBigInt(value: unknown): bigint {
+  if (typeof value === "bigint") return value >= 0n ? value : 0n;
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return BigInt(Math.floor(value));
+  }
+  const s = String(value ?? "").trim();
+  if (/^\d+$/.test(s)) return BigInt(s);
+  return 0n;
 }
 
 interface WalletBalanceDto {
@@ -78,7 +110,7 @@ export function App() {
   // Node & Explorer state
   const [status, setStatus] = useState<NodeStatus | null>(null);
   const [hashrateRaw, setHashrateRaw] = useState<unknown>(null);
-  const [blocks, setBlocks] = useState<Array<{ height: number; block_id: string; raw_bytes?: number; tx_count?: number }>>([]);
+  const [blocks, setBlocks] = useState<RecentBlockSummary[]>([]);
   const [blockDetail, setBlockDetail] = useState<Record<string, unknown> | null>(null);
   const [peerInput, setPeerInput] = useState(DEFAULT_BOOTSTRAP_PEER);
   const [searchRef, setSearchRef] = useState("");
@@ -134,8 +166,8 @@ export function App() {
       setErrorMsg("");
       invoke<unknown>("fetch_network_hashrate").then(setHashrateRaw).catch(() => {});
       invoke<Record<string, unknown>>("fetch_miner_status").then(setMinerStatus).catch(() => {});
-      invoke<Array<{ height: number; block_id: string; raw_bytes?: number; tx_count?: number }>>("fetch_chain_blocks", { before: null, limit: 24 })
-        .then(setBlocks)
+      invoke<RecentBlocksPageDto>("fetch_chain_blocks", { fromHeight: null, limit: 24 })
+        .then((page) => setBlocks(Array.isArray(page?.items) ? page.items : []))
         .catch(() => {});
     } catch (e) {
       setErrorMsg(String(e));
@@ -144,16 +176,17 @@ export function App() {
 
   const refreshWallet = useCallback(async () => {
     try {
-      const accts = await invoke<WalletAccount[]>("list_wallet_accounts");
+      const view = await invoke<WalletAccountsViewDto>("list_wallet_accounts");
+      const accts = Array.isArray(view?.accounts) ? view.accounts : [];
       setAccounts(accts);
-      const act = accts.find((a) => a.active) ?? accts[0] ?? null;
+      const act = accts.find((a) => a.id === view?.active_account_id) ?? accts[0] ?? null;
       setActiveAcct(act);
       if (act) {
-        const b = await invoke<WalletBalanceDto>("fetch_wallet_balance", { ownerAddress: act.address });
+        const b = await invoke<WalletBalanceDto>("fetch_wallet_balance", { address: act.address });
         setBalance(b);
       }
-      invoke<ContactEntry[]>("list_contacts").then(setContacts).catch(() => {});
-      invoke<Array<Record<string, unknown>>>("list_tx_journal").then(setJournal).catch(() => {});
+      invoke<ContactEntry[]>("list_contacts").then((c) => setContacts(Array.isArray(c) ? c : [])).catch(() => {});
+      invoke<Array<Record<string, unknown>>>("list_tx_journal").then((j) => setJournal(Array.isArray(j) ? j : [])).catch(() => {});
     } catch {
       // Wallet may not be created yet
     }
@@ -169,13 +202,13 @@ export function App() {
   }, [refreshCore, refreshWallet]);
 
   const hr = useMemo(() => normalizeHashrate(hashrateRaw), [hashrateRaw]);
-  const tipH = BigInt(status?.active_tip?.height ?? "0");
+  const tipH = safeBigInt(status?.active_tip?.height);
   const rInfo = useMemo(() => rewardInfo(tipH, hr.actualAvgBlockSecs), [tipH, hr.actualAvgBlockSecs]);
-  const relDiff = useMemo(() => (blocks[0] ? null : null), [blocks]);
-  const _ = relDiff;
+  const safeBlocks = useMemo(() => (Array.isArray(blocks) ? blocks : []), [blocks]);
+  const relDiff = useMemo(() => (safeBlocks[0]?.target_hex ? relativeDifficultyFromTargetHex(safeBlocks[0].target_hex) : null), [safeBlocks]);
   const chartPoints = useMemo(
-    () => [...blocks].reverse().map((b) => ({ height: b.height, bytes: b.raw_bytes ?? null })),
-    [blocks]
+    () => [...safeBlocks].reverse().map((b) => ({ height: b.height, bytes: b.raw_bytes ?? null })),
+    [safeBlocks]
   );
 
   const handleComputeMax = async (intent: "send" | "burn") => {
@@ -244,8 +277,9 @@ export function App() {
     }
     try {
       const res = await invoke<Record<string, unknown>>("sign_and_submit_bound_plan", {
-        planJson: previewJson,
+        expectedPlanJson: previewJson,
         passphrase: sendPass,
+        accountId: activeAcct?.id ?? null,
       });
       setSendPass("");
       setPreviewJson("");
@@ -319,6 +353,7 @@ export function App() {
                 <MetricCard label={t(locale, "blockHeight")} value={status?.active_tip.height ?? "—"} sub={`v${status?.node_version ?? APP_VERSION} · ${status?.archive_enabled ? "Archive" : "Pruned"}`} />
                 <MetricCard label="Active nodes" value={status?.peer_count ?? "—"} sub="Directly connected excluding self" />
                 <MetricCard label={t(locale, "networkRate")} value={hr.estimatedHps !== null ? `${hr.estimatedHps.toFixed(2)} H/s` : hr.displayState} sub={`${hr.sampleCount} samples · ${t(locale, "target120")}`} />
+                <MetricCard label="Relative difficulty" value={relDiff ?? "—"} sub={t(locale, "target120")} />
                 <MetricCard label={t(locale, "nextReduction")} value={rInfo.tailActive ? "Tail active" : `${rInfo.remainingBlocks?.toLocaleString("en-US")} blocks`} sub={formatCountdown(rInfo.remainingBlocks)} />
                 <MetricCard label="Mempool" value={status?.mempool_tx_count ?? "—"} sub="Pending transactions" />
                 <MetricCard label="Current subsidy" value={`${rInfo.currentSubsidyUpow.toLocaleString("en-US")} UPOW`} sub={t(locale, "uncapped")} />
@@ -581,7 +616,7 @@ export function App() {
                 <table className="upow-table">
                   <thead><tr><th>{t(locale, "blockHeight")}</th><th>Block ID</th><th>Size</th></tr></thead>
                   <tbody>
-                    {blocks.map((b) => (
+                    {safeBlocks.map((b) => (
                       <tr key={b.block_id}>
                         <td className="tabular">{b.height}</td>
                         <td className="mono" style={{ fontSize: 12 }}><button type="button" className="nav-btn" onClick={() => setSearchRef(b.block_id)}>{b.block_id.slice(0, 28)}…</button></td>
@@ -607,8 +642,8 @@ export function App() {
                 <label className="upow-label" style={{ marginTop: 12 }}>CPU duty (%)</label>
                 <input className="upow-input" type="number" min={10} max={85} value={minerDuty} onChange={(e) => setMinerDuty(Number(e.target.value))} style={{ maxWidth: 160 }} />
                 <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                  <button type="button" className="upow-btn primary" onClick={() => void invoke("control_miner", { action: "start", cpuDuty: minerDuty, payoutAddress: activeAcct?.address ?? null }).then(() => void refreshCore()).catch((e) => setErrorMsg(String(e)))}>{t(locale, "startMining")}</button>
-                  <button type="button" className="upow-btn danger" onClick={() => void invoke("control_miner", { action: "stop", cpuDuty: minerDuty, payoutAddress: null }).then(() => void refreshCore()).catch((e) => setErrorMsg(String(e)))}>{t(locale, "stopMining")}</button>
+                  <button type="button" className="upow-btn primary" onClick={() => void invoke("control_miner", { action: "start", payoutAddress: activeAcct?.address ?? null, mode: null, cpuDutyPct: minerDuty, threads: null }).then(() => void refreshCore()).catch((e) => setErrorMsg(String(e)))}>{t(locale, "startMining")}</button>
+                  <button type="button" className="upow-btn danger" onClick={() => void invoke("control_miner", { action: "stop", payoutAddress: null, mode: null, cpuDutyPct: minerDuty, threads: null }).then(() => void refreshCore()).catch((e) => setErrorMsg(String(e)))}>{t(locale, "stopMining")}</button>
                 </div>
               </div>
             </>
@@ -623,7 +658,7 @@ export function App() {
                   <input className="upow-input mono" value={peerInput} onChange={(e) => setPeerInput(e.target.value)} />
                   <button type="button" className="upow-btn primary" onClick={async () => {
                     try {
-                      await invoke("add_node_peer", { peer: peerInput.trim() });
+                      await invoke("add_node_peer", { address: peerInput.trim() });
                       setNotice(`Connected to ${peerInput.trim()}`);
                       void refreshCore();
                     } catch (e) { setErrorMsg(String(e)); }
