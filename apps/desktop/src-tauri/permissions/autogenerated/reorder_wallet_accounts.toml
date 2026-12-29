@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reorder-wallet-accounts"
+description = "Enables the reorder_wallet_accounts command without any pre-configured scope."
+commands.allow = ["reorder_wallet_accounts"]
+
+[[permission]]
+identifier = "deny-reorder-wallet-accounts"
+description = "Denies the reorder_wallet_accounts command without any pre-configured scope."
+commands.deny = ["reorder_wallet_accounts"]

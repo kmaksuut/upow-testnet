@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-account-signing-capability"
+description = "Enables the get_account_signing_capability command without any pre-configured scope."
+commands.allow = ["get_account_signing_capability"]
+
+[[permission]]
+identifier = "deny-get-account-signing-capability"
+description = "Denies the get_account_signing_capability command without any pre-configured scope."
+commands.deny = ["get_account_signing_capability"]
