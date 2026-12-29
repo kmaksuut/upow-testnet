@@ -1,4 +1,3 @@
-import { AlertCircle, CheckCircle, Trash2 } from 'lucide-react';
 import type { FC } from 'react';
 import { useUninstall } from '@tauri-custom-installer/client/react';
 
@@ -31,125 +30,218 @@ export const UninstallView: FC<UninstallViewProps> = ({
     installDir,
   });
 
+  const percent = Math.min(100, Math.max(0, Math.round(progress.percent || 0)));
+
   return (
-    <div className="flex-1 flex flex-col justify-between px-6 py-5 h-full">
+    <div className="flex-1 min-h-0 flex flex-col h-full">
       {step === 'confirm' && (
         <>
-          <div className="space-y-4 my-auto">
-            <div className="upow-card p-4 border-[#4a2623]">
-              <div className="w-10 h-10 rounded-lg bg-[#2a1918] border border-[#5c2e2a] flex items-center justify-center text-[#e37368] mb-3">
-                <Trash2 size={20} />
+          <div className="flex-1 min-h-0 p-6 flex flex-col justify-between">
+            <div>
+              <div className="mono text-[10px] uppercase tracking-[0.12em] a-danger font-semibold">
+                REMOVE APPLICATION
               </div>
-              <h2 className="text-lg font-bold text-[#f2f1ed]">Uninstall {appName}?</h2>
-              <p className="text-xs text-[#a8afba] mt-1.5 leading-relaxed">
-                Removes installed binaries, shortcuts, and Windows uninstall entries. Encrypted wallets and chain data under %LOCALAPPDATA%\upow-testnet-2 are preserved by default.
+              <h2 className="text-[20px] font-bold tracking-[-0.02em] m-0 mt-0.5 a-ink">
+                Uninstall {appName}
+              </h2>
+              <p className="text-[12px] a-ink-soft mt-1 mb-4">
+                This removes the installed program files and Windows shortcuts from the directory
+                below.
               </p>
+
+              <div className="border a-border a-inset px-4 py-3 space-y-2 text-[11.5px]">
+                <div className="flex items-center justify-between gap-4">
+                  <span className="a-ink-faint shrink-0">Install Folder</span>
+                  <span className="mono a-ink truncate" title={installDir}>
+                    {installDir}
+                  </span>
+                </div>
+                <div className="border-t a-border" />
+                <div className="flex items-start justify-between gap-4">
+                  <span className="a-ink-faint shrink-0">Removing</span>
+                  <span className="mono a-ink text-right">
+                    upow-desktop.exe, upow-cli.exe, Embedded Desktop UI, Uninstaller, shortcuts
+                  </span>
+                </div>
+              </div>
             </div>
 
-            <div className="upow-card px-3.5 py-2.5">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={purgeUserData}
-                onClick={() => setPurgeUserData(!purgeUserData)}
-                className="w-full flex items-center justify-between text-left"
-              >
-                <span className="text-xs text-[#f2f1ed]">Delete application settings and cache</span>
-                <span
-                  className={`w-9 h-5 rounded-full p-0.5 transition-colors flex items-center ${
-                    purgeUserData ? 'bg-[#e37368] justify-end' : 'bg-[#262b34] justify-start'
-                  }`}
-                >
-                  <span
-                    className={`w-4 h-4 rounded-full ${
-                      purgeUserData ? 'bg-[#2a1918]' : 'bg-[#a8afba]'
-                    }`}
-                  />
+            <div className="a-band border a-border p-4">
+              <label className="flex items-start gap-2.5 text-[12px] a-ink cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="a-check mt-0.5"
+                  checked={!purgeUserData}
+                  onChange={(e) => setPurgeUserData(!e.target.checked)}
+                />
+                <span>
+                  <strong className="block">
+                    Keep wallet and chain data in <span className="mono">%LOCALAPPDATA%</span>
+                  </strong>
+                  <span className="text-[11px] a-ink-soft">
+                    Recommended if you plan to reinstall or upgrade later.
+                  </span>
                 </span>
-              </button>
+              </label>
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-4 border-t border-[#1e222a]">
-            <button type="button" onClick={() => exit()} className="upow-btn-secondary px-4 py-2">
+          <footer className="h-[54px] shrink-0 px-5 border-t a-border a-band flex items-center justify-between">
+            <button type="button" onClick={() => void exit()} className="a-btn-ghost px-3 py-1.5">
               Cancel
             </button>
             <button
               type="button"
               onClick={() => void startUninstall()}
-              className="upow-btn-danger px-5 py-2"
+              className="a-btn-danger px-5 py-1.5"
             >
-              Uninstall Application
+              Uninstall
             </button>
-          </div>
+          </footer>
         </>
       )}
 
       {step === 'running_warning' && (
         <>
-          <div className="my-auto space-y-3">
-            <AlertCircle size={30} className="text-[#e9b95a]" />
-            <h2 className="text-lg font-bold text-[#f2f1ed]">{appName} is still running</h2>
-            <p className="text-xs text-[#a8afba]">
-              Close the running process to proceed cleanly with uninstallation.
-            </p>
+          <div className="flex-1 min-h-0 p-6 flex flex-col justify-center">
+            <div className="a-band border border-[#5c4320] p-5 space-y-2.5">
+              <div className="mono text-[10px] uppercase tracking-[0.12em] font-semibold a-peach">
+                APPLICATION RUNNING
+              </div>
+              <h2 className="text-[19px] font-bold tracking-[-0.02em] m-0 a-ink">
+                {appName} is still running
+              </h2>
+              <p className="text-[12px] a-ink-soft m-0 leading-[1.58]">
+                Close the running process to proceed cleanly with uninstallation.
+              </p>
+            </div>
           </div>
-          <div className="flex items-center justify-between pt-4 border-t border-[#1e222a]">
-            <button type="button" onClick={() => exit()} className="upow-btn-secondary px-4 py-2">
+
+          <footer className="h-[54px] shrink-0 px-5 border-t a-border a-band flex items-center justify-between">
+            <button type="button" onClick={() => void exit()} className="a-btn-ghost px-3 py-1.5">
               Cancel
             </button>
             <button
               type="button"
               onClick={() => void terminateRunningAndUninstall()}
-              className="upow-btn-danger px-5 py-2"
+              className="a-btn-danger px-5 py-1.5"
             >
               Close &amp; Uninstall
             </button>
-          </div>
+          </footer>
         </>
       )}
 
       {step === 'uninstalling' && (
-        <div className="my-auto space-y-3">
-          <h2 className="text-base font-bold text-[#f2f1ed]">Uninstalling {appName}...</h2>
-          <div className="w-full h-2.5 rounded-full bg-[#1b1f26] border border-[#262b34] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-[#e37368] transition-all duration-200"
-              style={{ width: `${Math.round(progress.percent || 0)}%` }}
-            />
+        <>
+          <div className="flex-1 min-h-0 p-6 flex flex-col justify-center">
+            <div className="mono text-[10px] uppercase tracking-[0.12em] a-danger font-semibold">
+              UNINSTALLING
+            </div>
+            <h2 className="text-[20px] font-bold tracking-[-0.02em] m-0 mt-1 a-ink">
+              Removing {appName}&hellip;
+            </h2>
+            <p className="text-[12px] a-ink-soft mt-1.5 mb-5">
+              Deleting program binaries, shortcuts, and Windows startup entries.
+            </p>
+            <div className="w-full h-3 border a-border a-band">
+              <div
+                style={{
+                  width: `${percent}%`,
+                  height: '100%',
+                  backgroundColor: '#d45547',
+                  transition: 'width 140ms linear',
+                }}
+              />
+            </div>
+            <div className="flex items-center justify-between mono text-[11px] mt-2 a-ink-soft">
+              <span>
+                {percent < 60
+                  ? 'Removing upow-desktop.exe and upow-cli.exe…'
+                  : 'Removing shortcuts and startup entries…'}
+              </span>
+              <span className="tabular-nums a-ink">{percent}%</span>
+            </div>
           </div>
-          <p className="text-xs text-[#a8afba] font-mono">{progress.message}</p>
-        </div>
+
+          <footer className="h-[54px] shrink-0 px-5 border-t a-border a-band flex items-center justify-between">
+            <button type="button" disabled className="a-btn-ghost px-3 py-1.5">
+              Cancel
+            </button>
+            <button type="button" disabled className="a-btn-danger px-5 py-1.5">
+              Uninstalling&hellip;
+            </button>
+          </footer>
+        </>
       )}
 
       {step === 'completed' && (
         <>
-          <div className="my-auto space-y-3">
-            <CheckCircle size={32} className="text-[#55c48c]" />
-            <h2 className="text-lg font-bold text-[#f2f1ed]">Uninstallation Complete</h2>
-            <p className="text-xs text-[#a8afba]">
-              {appName} was removed cleanly from your computer.
-            </p>
+          <div className="flex-1 min-h-0 p-6 flex flex-col justify-center">
+            <div className="flex items-start gap-4">
+              <div
+                className="w-11 h-11 flex items-center justify-center shrink-0 text-[20px] font-bold"
+                style={{ backgroundColor: '#ffb38b', color: '#27150d' }}
+                aria-hidden="true"
+              >
+                &#10003;
+              </div>
+              <div>
+                <div className="mono text-[10px] uppercase tracking-[0.12em] a-ink-faint font-semibold">
+                  REMOVED
+                </div>
+                <h2 className="text-[22px] font-bold tracking-[-0.02em] m-0 mt-0.5 a-ink">
+                  {appName} Has Been Uninstalled
+                </h2>
+                <p className="text-[12px] a-ink-soft mt-2 mb-0 max-w-[460px] leading-[1.58]">
+                  {!purgeUserData ? (
+                    <>
+                      Application files and shortcuts were removed. Your wallet and chain data in{' '}
+                      <span className="mono a-ink">%LOCALAPPDATA%</span> were preserved.
+                    </>
+                  ) : (
+                    'Application files, shortcuts, and local wallet/chain data were removed from this computer.'
+                  )}
+                </p>
+              </div>
+            </div>
           </div>
-          <div className="flex justify-end pt-4 border-t border-[#1e222a]">
-            <button type="button" onClick={() => exit()} className="upow-btn-secondary px-5 py-2">
+
+          <footer className="h-[54px] shrink-0 px-5 border-t a-border a-band flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => void exit()}
+              className="a-btn-primary px-5 py-1.5"
+            >
               Close
             </button>
-          </div>
+          </footer>
         </>
       )}
 
       {step === 'error' && (
         <>
-          <div className="my-auto space-y-2" role="alert">
-            <h2 className="text-lg font-bold text-[#e37368]">Uninstall Failed</h2>
-            <p className="text-xs font-mono text-[#e37368] break-words">{errorMessage}</p>
+          <div className="flex-1 min-h-0 p-6 flex flex-col justify-center" role="alert">
+            <div className="a-band border border-[#5c2d27] p-5 space-y-2">
+              <div className="mono text-[10px] uppercase tracking-[0.12em] a-danger font-semibold">
+                ERROR
+              </div>
+              <h2 className="text-[19px] font-bold tracking-[-0.02em] m-0 a-ink">
+                Uninstall Failed
+              </h2>
+              <p className="text-[11.5px] mono a-danger m-0 break-words">{errorMessage}</p>
+            </div>
           </div>
-          <div className="flex justify-end pt-4 border-t border-[#1e222a]">
-            <button type="button" onClick={() => exit()} className="upow-btn-secondary px-5 py-2">
+
+          <footer className="h-[54px] shrink-0 px-5 border-t a-border a-band flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => void exit()}
+              className="a-btn-secondary px-5 py-1.5"
+            >
               Close
             </button>
-          </div>
+          </footer>
         </>
       )}
     </div>

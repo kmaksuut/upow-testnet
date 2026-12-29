@@ -1,4 +1,3 @@
-import { ArrowLeft, ArrowRight, Folder, FolderOpen, HardDrive, Info } from 'lucide-react';
 import type { FC } from 'react';
 import type { PathValidation } from '@tauri-custom-installer/client';
 
@@ -11,6 +10,13 @@ interface DestinationStepProps {
   onScopeChange?: (scope: 'perUser' | 'perMachine') => void;
   validation: PathValidation | null;
   requiredBytes: number;
+  createDesktopShortcut: boolean;
+  setCreateDesktopShortcut: (val: boolean) => void;
+  createStartMenuShortcut: boolean;
+  setCreateStartMenuShortcut: (val: boolean) => void;
+  autoLaunchOnStartup: boolean;
+  setAutoLaunchOnStartup: (val: boolean) => void;
+  onCancel: () => void;
   onBack: () => void;
   onNext: () => void;
 }
@@ -24,128 +30,176 @@ export const DestinationStep: FC<DestinationStepProps> = ({
   onScopeChange,
   validation,
   requiredBytes,
+  createDesktopShortcut,
+  setCreateDesktopShortcut,
+  createStartMenuShortcut,
+  setCreateStartMenuShortcut,
+  autoLaunchOnStartup,
+  setAutoLaunchOnStartup,
+  onCancel,
   onBack,
   onNext,
 }) => {
   const isValid = validation ? validation.is_valid : true;
   const availBytes = validation?.available_bytes ?? 0;
   const availMb = Math.floor(availBytes / (1024 * 1024));
-  const requiredMb = Math.max(1, Math.ceil(requiredBytes / (1024 * 1024)));
-  const ratioPct =
-    availBytes > 0 ? Math.min(100, Math.max(4, (requiredBytes / availBytes) * 100)) : 100;
+  const availLabel =
+    availBytes <= 0
+      ? '--'
+      : availMb > 1024
+        ? `${(availMb / 1024).toFixed(1)} GB`
+        : `${availMb} MB`;
+  const requiredMb = (Math.max(1024 * 1024, requiredBytes) / (1024 * 1024)).toFixed(1);
 
   return (
-    <div className="flex-1 flex flex-col justify-between px-6 py-4 h-full">
-      <div className="space-y-3.5 my-auto">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-bold text-[#f2f1ed] flex items-center gap-2">
-              <Folder size={16} className="text-[#ffb38b] shrink-0" />
-              <span>Install Location</span>
-            </h2>
-            <p className="text-[11px] text-[#a8afba] mt-0.5">
-              Choose where U-PoW Desktop and its CLI sidecar will be installed.
-            </p>
+    <div className="flex-1 min-h-0 flex flex-col h-full">
+      <div className="flex-1 min-h-0 px-6 py-5 flex flex-col justify-between">
+        <div>
+          <div className="mono text-[10px] uppercase tracking-[0.12em] a-peach font-semibold">
+            DESTINATION &amp; OPTIONS
           </div>
-          <span className="text-[10px] font-mono text-[#a8afba]">Step 3 / 4</span>
-        </div>
+          <h2 className="text-[19px] font-bold tracking-[-0.02em] m-0 mt-0.5 a-ink">
+            Install Location and System Options
+          </h2>
+          <p className="text-[12px] a-ink-soft mt-1 mb-3">
+            Application files are extracted to this folder. Wallet data stays safely in your user profile.
+          </p>
 
-        {canChooseScope && onScopeChange && (
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#14171c] border border-[#262b34]">
-            {(['perUser', 'perMachine'] as const).map((scope) => (
-              <button
-                key={scope}
-                type="button"
-                onClick={() => onScopeChange(scope)}
-                className={`py-1.5 rounded-md text-[11px] font-medium transition-colors ${
-                  installScope === scope
-                    ? 'bg-[#1b1f26] text-[#ffb38b] border border-[#333946]'
-                    : 'text-[#a8afba] hover:text-[#f2f1ed] border border-transparent'
-                }`}
-              >
-                {scope === 'perUser' ? 'Current user (Recommended)' : 'All users (Admin)'}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="upow-card p-3.5 space-y-3">
-          <div className="flex items-center gap-2">
-            <div className="flex-1 flex items-center px-3 py-2 rounded-lg bg-[#0e1013] border border-[#262b34] focus-within:border-[#ffb38b] transition-colors">
-              <Folder size={14} className="text-[#ffb38b] mr-2 shrink-0" />
-              <input
-                type="text"
-                value={installPath}
-                onChange={(e) => setInstallPath(e.target.value)}
-                aria-label="Destination folder"
-                className="w-full bg-transparent outline-none font-mono text-[11px] text-[#f2f1ed]"
-              />
+          {canChooseScope && onScopeChange && (
+            <div className="grid grid-cols-2 gap-1.5 mb-2.5">
+              {(['perUser', 'perMachine'] as const).map((scope) => (
+                <button
+                  key={scope}
+                  type="button"
+                  onClick={() => onScopeChange(scope)}
+                  className={`py-1.5 text-[11px] font-medium border rounded-[2px] ${
+                    installScope === scope
+                      ? 'a-band border-[#ffb38b] a-peach'
+                      : 'a-inset a-border a-ink-soft hover:text-[#f2ede6]'
+                  }`}
+                >
+                  {scope === 'perUser' ? 'Current User' : 'All Users'}
+                </button>
+              ))}
             </div>
+          )}
+
+          <label
+            htmlFor="install-path-input"
+            className="block mono text-[10px] uppercase tracking-[0.1em] a-ink-faint mb-1.5"
+          >
+            Target Folder
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="install-path-input"
+              type="text"
+              value={installPath}
+              onChange={(e) => setInstallPath(e.target.value)}
+              className="flex-1 px-3 py-2 text-[11.5px] mono border a-border a-inset a-ink rounded-[2px] focus:border-[#ffb38b]"
+            />
             <button
               type="button"
               onClick={onBrowse}
-              className="upow-btn-secondary px-3 py-2 flex items-center gap-1.5 shrink-0"
+              className="a-btn-secondary px-3.5 py-2 shrink-0"
             >
-              <FolderOpen size={14} className="text-[#ffb38b]" />
-              <span>Browse</span>
+              Browse&hellip;
             </button>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] font-mono text-[#a8afba]">
-              <span className="flex items-center gap-1.5">
-                <HardDrive size={12} className="text-[#ffb38b]" />
-                <span>
-                  Available:{' '}
-                  {availMb > 1024 ? `${(availMb / 1024).toFixed(1)} GB` : `${availMb} MB`}
-                </span>
-              </span>
-              <span>Required: {requiredMb} MB</span>
-            </div>
-            <div className="w-full h-1.5 rounded-full bg-[#1b1f26] overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  isValid ? 'bg-[#ffb38b]' : 'bg-[#e37368]'
-                }`}
-                style={{ width: `${ratioPct}%` }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {!isValid && (
-          <div
-            role="alert"
-            className="text-[11px] text-[#e37368] flex items-center gap-1.5 bg-[#2a1918] border border-[#5c2e2a] px-3 py-2 rounded-lg"
-          >
-            <Info size={13} className="shrink-0" />
-            <span className="truncate">
-              {validation?.error_message || 'Selected path is invalid or unwritable.'}
+          <div className="flex flex-wrap items-center gap-5 mt-2 text-[11px] mono a-ink-soft">
+            <span>
+              Required: <strong className="a-ink">{requiredMb} MB</strong>
+            </span>
+            <span>
+              Available: <strong className="a-ok">{availLabel}</strong>
+            </span>
+            <span>
+              Scope:{' '}
+              <strong className="a-ink">
+                {installScope === 'perMachine' ? 'All Users' : 'Current User'}
+              </strong>
             </span>
           </div>
-        )}
+
+          {!isValid && (
+            <div
+              role="alert"
+              className="mt-2 px-3 py-1.5 text-[11px] a-danger bg-[#261614] border border-[#5c2d27] rounded-[2px] truncate"
+            >
+              {validation?.error_message || 'Selected path is invalid or unwritable.'}
+            </div>
+          )}
+        </div>
+
+        <div className="a-band border a-border p-3.5 space-y-2">
+          <div className="mono text-[9.5px] uppercase tracking-[0.1em] a-ink-faint pb-0.5">
+            System Options
+          </div>
+
+          <label className="flex items-center justify-between text-[12px] a-ink cursor-pointer">
+            <span className="flex items-center gap-2.5">
+              <input
+                type="checkbox"
+                className="a-check"
+                checked={createDesktopShortcut}
+                onChange={(e) => setCreateDesktopShortcut(e.target.checked)}
+              />
+              <span>Create Desktop shortcut</span>
+            </span>
+            <span className="mono text-[10px] a-ink-faint">U-PoW Desktop.lnk</span>
+          </label>
+
+          <div className="border-t a-border" />
+
+          <label className="flex items-center justify-between text-[12px] a-ink cursor-pointer">
+            <span className="flex items-center gap-2.5">
+              <input
+                type="checkbox"
+                className="a-check"
+                checked={createStartMenuShortcut}
+                onChange={(e) => setCreateStartMenuShortcut(e.target.checked)}
+              />
+              <span>Add to Start Menu</span>
+            </span>
+            <span className="mono text-[10px] a-ink-faint">Programs\U-PoW</span>
+          </label>
+
+          <div className="border-t a-border" />
+
+          <label className="flex items-center justify-between text-[12px] a-ink cursor-pointer">
+            <span className="flex items-center gap-2.5">
+              <input
+                type="checkbox"
+                className="a-check"
+                checked={autoLaunchOnStartup}
+                onChange={(e) => setAutoLaunchOnStartup(e.target.checked)}
+              />
+              <span>Launch automatically when Windows starts</span>
+            </span>
+            <span className="mono text-[10px] a-ink-faint">Startup</span>
+          </label>
+        </div>
       </div>
 
-      <div className="flex items-center justify-between pt-3.5 border-t border-[#1e222a]">
-        <button
-          type="button"
-          onClick={onBack}
-          className="upow-btn-secondary px-3.5 py-2 flex items-center gap-1.5"
-        >
-          <ArrowLeft size={13} />
-          <span>Back</span>
+      <footer className="h-[54px] shrink-0 px-5 border-t a-border a-band flex items-center justify-between">
+        <button type="button" onClick={onCancel} className="a-btn-ghost px-3 py-1.5">
+          Cancel
         </button>
-
-        <button
-          type="button"
-          onClick={onNext}
-          disabled={!isValid}
-          className="upow-btn-primary px-5 py-2 flex items-center gap-1.5"
-        >
-          <span>Next</span>
-          <ArrowRight size={14} />
-        </button>
-      </div>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={onBack} className="a-btn-secondary px-4 py-1.5">
+            &larr; Back
+          </button>
+          <button
+            type="button"
+            onClick={onNext}
+            disabled={!isValid}
+            className="a-btn-primary px-5 py-1.5"
+          >
+            Review Summary &rarr;
+          </button>
+        </div>
+      </footer>
     </div>
   );
 };

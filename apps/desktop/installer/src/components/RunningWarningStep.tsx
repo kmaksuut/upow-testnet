@@ -1,10 +1,10 @@
-import { AlertTriangle, RefreshCw, XCircle } from 'lucide-react';
 import type { FC } from 'react';
 
 interface RunningWarningStepProps {
   appName: string;
   processNames?: string[];
   onTerminateAndContinue: () => void;
+  onBack: () => void;
   onCancel: () => void;
 }
 
@@ -12,46 +12,48 @@ export const RunningWarningStep: FC<RunningWarningStepProps> = ({
   appName,
   processNames = [],
   onTerminateAndContinue,
+  onBack,
   onCancel,
 }) => {
   return (
-    <div className="flex-1 flex flex-col justify-between px-6 py-5 h-full">
-      <div className="my-auto space-y-4">
-        <div className="upow-card p-5 border-[#4a3b1f]">
-          <div className="w-10 h-10 rounded-lg bg-[#2c2414] border border-[#4a3b1f] flex items-center justify-center text-[#e9b95a] mb-3">
-            <AlertTriangle size={20} />
+    <div className="flex-1 min-h-0 flex flex-col h-full">
+      <div className="flex-1 min-h-0 p-6 flex flex-col justify-center">
+        <div className="a-band border border-[#5c4320] p-5 space-y-3">
+          <div className="mono text-[10px] uppercase tracking-[0.12em] font-semibold a-peach">
+            APPLICATION RUNNING
           </div>
-          <h2 className="text-lg font-bold text-[#f2f1ed]">{appName} is currently running</h2>
-          <p className="text-xs text-[#a8afba] mt-1.5 leading-relaxed">
-            Close the active instance so files in the install directory can be updated cleanly without lock conflicts.
+          <h2 className="text-[19px] font-bold tracking-[-0.02em] m-0 a-ink">
+            {appName} is currently running
+          </h2>
+          <p className="text-[12px] a-ink-soft m-0 leading-[1.58]">
+            Close the active instance so files in the install directory can be updated cleanly
+            without lock conflicts.
           </p>
           {processNames.length > 0 && (
-            <div className="mt-3 px-2.5 py-1.5 rounded bg-[#0b0d10] border border-[#4a3b1f] text-[11px] font-mono text-[#e9b95a] truncate">
+            <div className="px-3 py-2 a-inset border border-[#5c4320] text-[11px] mono a-peach truncate">
               Active: {processNames.join(', ')}
             </div>
           )}
         </div>
       </div>
 
-      <div className="flex items-center justify-between pt-4 border-t border-[#1e222a]">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="upow-btn-secondary px-4 py-2 flex items-center gap-1.5"
-        >
-          <XCircle size={13} />
-          <span>Back</span>
+      <footer className="h-[54px] shrink-0 px-5 border-t a-border a-band flex items-center justify-between">
+        <button type="button" onClick={onCancel} className="a-btn-ghost px-3 py-1.5">
+          Cancel
         </button>
-
-        <button
-          type="button"
-          onClick={onTerminateAndContinue}
-          className="px-5 py-2 rounded-lg bg-[#e9b95a] text-[#231908] font-bold text-xs flex items-center gap-2"
-        >
-          <RefreshCw size={13} />
-          <span>Close App &amp; Continue</span>
-        </button>
-      </div>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={onBack} className="a-btn-secondary px-4 py-1.5">
+            &larr; Back
+          </button>
+          <button
+            type="button"
+            onClick={onTerminateAndContinue}
+            className="a-btn-primary px-5 py-1.5"
+          >
+            Close App &amp; Continue
+          </button>
+        </div>
+      </footer>
     </div>
   );
 };

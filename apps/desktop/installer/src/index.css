@@ -1,24 +1,31 @@
 @import "tailwindcss";
 
 :root {
-  --upow-bg: #0e1013;
-  --upow-bar: #0b0d10;
-  --upow-surface: #14171c;
-  --upow-surface-2: #1b1f26;
-  --upow-ink: #f2f1ed;
-  --upow-muted: #a8afba;
-  --upow-line: #262b34;
-  --upow-line-subtle: #1e222a;
-  --upow-accent: #e59a72;
-  --upow-accent-strong: #ffb38b;
-  --upow-accent-ink: #27150d;
-  --upow-ok: #55c48c;
-  --upow-warn: #e9b95a;
-  --upow-bad: #e37368;
+  --font-sans: Inter, "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --upow-bg: #0f0e0d;
+  --upow-band: #171513;
+  --upow-inset: #0b0a09;
+  --upow-border: #2a2623;
+  --upow-border-strong: #3c3631;
+  --upow-ink: #f2ede6;
+  --upow-soft: #a99f93;
+  --upow-faint: #766d63;
+  --upow-peach: #ffb38b;
+  --upow-peach-hover: #ffc2a2;
+  --upow-peach-ink: #27150d;
+  --upow-copper: #c86d3b;
+  --upow-ok: #49b47e;
+  --upow-danger: #d45547;
+  --upow-danger-hover: #b94437;
   color-scheme: dark;
 }
 
 @layer base {
+  * {
+    box-sizing: border-box;
+  }
+
   html,
   body,
   #root {
@@ -29,11 +36,25 @@
     overflow: hidden;
     background-color: var(--upow-bg);
     color: var(--upow-ink);
-    font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     user-select: none;
     -webkit-user-select: none;
   }
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+/* Strict flat-surface rule inside the installer window */
+.upow-installer-shell,
+.upow-installer-shell * {
+  box-shadow: none !important;
+  text-shadow: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  background-image: none !important;
 }
 
 .upow-installer-shell {
@@ -43,72 +64,229 @@
   max-height: 450px;
   background-color: var(--upow-bg);
   color: var(--upow-ink);
-  border: 1px solid var(--upow-line);
+  border: 1px solid var(--upow-border);
   display: flex;
+  flex-direction: column;
   overflow: hidden;
+  position: relative;
 }
 
-.upow-card {
-  background-color: var(--upow-surface);
-  border: 1px solid var(--upow-line);
-  border-radius: 10px;
+.upow-installer-shell input[type="text"] {
+  user-select: text;
+  -webkit-user-select: text;
+  outline: none;
 }
 
-.upow-btn-primary {
-  background-color: var(--upow-accent-strong);
-  color: var(--upow-accent-ink);
-  border: 1px solid var(--upow-accent-strong);
-  border-radius: 8px;
-  font-weight: 700;
-  font-size: 12px;
-  transition: background-color 140ms ease, opacity 140ms ease;
+.upow-installer-shell button {
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.upow-btn-primary:hover:not(:disabled) {
-  background-color: var(--upow-accent);
-  border-color: var(--upow-accent);
-}
-.upow-btn-primary:disabled {
+
+.upow-installer-shell button:disabled {
+  cursor: not-allowed;
   opacity: 0.4;
-  pointer-events: none;
 }
 
-.upow-btn-secondary {
-  background-color: var(--upow-surface);
+/* Dark Archival surface helpers */
+.a-band {
+  background-color: var(--upow-band);
+}
+.a-inset {
+  background-color: var(--upow-inset);
+}
+.a-border {
+  border-color: var(--upow-border);
+}
+.a-ink {
   color: var(--upow-ink);
-  border: 1px solid var(--upow-line);
-  border-radius: 8px;
-  font-weight: 500;
-  font-size: 12px;
-  transition: background-color 140ms ease, border-color 140ms ease;
 }
-.upow-btn-secondary:hover {
-  background-color: var(--upow-surface-2);
-  border-color: #363d49;
+.a-ink-soft {
+  color: var(--upow-soft);
+}
+.a-ink-faint {
+  color: var(--upow-faint);
+}
+.a-peach {
+  color: var(--upow-peach);
+}
+.a-copper {
+  color: var(--upow-copper);
+}
+.a-ok {
+  color: var(--upow-ok);
+}
+.a-danger {
+  color: var(--upow-danger);
 }
 
-.upow-btn-danger {
-  background-color: #3a1f1d;
-  color: var(--upow-bad);
-  border: 1px solid #5c2e2a;
-  border-radius: 8px;
+/* Flat action buttons */
+.a-btn-primary {
+  background-color: var(--upow-peach);
+  color: var(--upow-peach-ink);
+  border: 1px solid var(--upow-peach);
+  border-radius: 2px;
+  font-size: 12px;
   font-weight: 600;
-  font-size: 12px;
-  transition: background-color 140ms ease;
 }
-.upow-btn-danger:hover {
-  background-color: #4a2623;
+.a-btn-primary:hover:not(:disabled) {
+  background-color: var(--upow-peach-hover);
+  border-color: var(--upow-peach-hover);
 }
 
-::-webkit-scrollbar {
+.a-btn-secondary {
+  background-color: var(--upow-band);
+  color: var(--upow-ink);
+  border: 1px solid var(--upow-border-strong);
+  border-radius: 2px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.a-btn-secondary:hover:not(:disabled) {
+  background-color: #23201c;
+}
+
+.a-btn-ghost {
+  background-color: transparent;
+  color: var(--upow-soft);
+  border: 1px solid transparent;
+  border-radius: 2px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.a-btn-ghost:hover:not(:disabled) {
+  color: var(--upow-ink);
+  background-color: #221f1c;
+}
+
+.a-btn-danger {
+  background-color: var(--upow-danger);
+  color: #f9f6f2;
+  border: 1px solid var(--upow-danger);
+  border-radius: 2px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.a-btn-danger:hover:not(:disabled) {
+  background-color: var(--upow-danger-hover);
+  border-color: var(--upow-danger-hover);
+}
+
+/* Flat custom checkbox */
+.a-check {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+  margin: 0;
+  background-color: var(--upow-inset);
+  border: 1px solid #4d453e;
+  border-radius: 2px;
+}
+.a-check:checked {
+  background-color: var(--upow-peach);
+  border-color: var(--upow-peach);
+}
+.a-check::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background-color: var(--upow-peach-ink);
+  transform: scale(0);
+  transition: transform 90ms ease;
+}
+.a-check:checked::before {
+  transform: scale(1);
+}
+
+/* Flat window controls */
+.a-win-btn {
+  border: none;
+  background-color: transparent;
+  color: #8f857a;
+}
+.a-win-btn:hover {
+  background-color: #26221e;
+  color: var(--upow-ink);
+}
+.a-win-close {
+  border: none;
+  background-color: transparent;
+  color: #8f857a;
+}
+.a-win-close:hover {
+  background-color: #a83a2e;
+  color: var(--upow-ink);
+}
+
+/* Zero-shift DecryptedText morph slot */
+.morph-slot {
+  display: block;
+  width: 100%;
+  height: 30px;
+  line-height: 30px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  cursor: pointer;
+  color: var(--upow-peach);
+  outline: none;
+}
+.morph-slot-inner {
+  display: inline-block;
+  border-bottom: 1px dashed var(--upow-border-strong);
+  line-height: 26px;
+  transition: border-color 140ms ease;
+}
+.morph-slot:hover .morph-slot-inner,
+.morph-slot:focus-visible .morph-slot-inner,
+.morph-slot.is-expanded .morph-slot-inner {
+  border-bottom-color: var(--upow-peach);
+}
+.morph-ch {
+  display: inline;
+}
+.morph-ch.is-scrambling {
+  color: var(--upow-copper);
+}
+.morph-ch.is-resolved {
+  color: var(--upow-peach);
+}
+.morph-ch.is-expanded-text {
+  color: var(--upow-ink);
+}
+
+/* Minimalist topbar stepper */
+.stepper-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.stepper-line {
+  width: 16px;
+  height: 1px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+/* Subtle hairline scrollbars */
+.a-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #3c3631 #0b0a09;
+}
+.a-scroll::-webkit-scrollbar {
   width: 6px;
 }
-::-webkit-scrollbar-track {
-  background: transparent;
+.a-scroll::-webkit-scrollbar-track {
+  background: #0b0a09;
 }
-::-webkit-scrollbar-thumb {
-  background: #2f3642;
-  border-radius: 999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #454f60;
+.a-scroll::-webkit-scrollbar-thumb {
+  background: #3c3631;
 }

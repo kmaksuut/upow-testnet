@@ -1,116 +1,119 @@
-import { ArrowLeft, ArrowRight, Check, FileText } from 'lucide-react';
 import type { FC } from 'react';
 
 interface LicenseStepProps {
   appName: string;
+  appVersion: string;
   publisher: string;
   licenseText?: string | null;
   licenseAccepted: boolean;
   setLicenseAccepted: (val: boolean) => void;
+  onCancel: () => void;
   onBack: () => void;
   onNext: () => void;
 }
 
-function buildDefaultLicense(appName: string, publisher: string): string {
+function buildDefaultLicense(appName: string, appVersion: string, publisher: string): string {
   return [
-    `${appName} — Open-Source Dual License (MIT OR Apache-2.0)`,
-    `Copyright (c) ${new Date().getFullYear()} ${publisher} & Contributors.`,
+    `MIT License — ${appName} (Version ${appVersion})`,
     '',
-    '1. License Grant',
-    'You may use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of this software under either the MIT License or the Apache License, Version 2.0, at your option.',
+    `Copyright (c) ${new Date().getFullYear()} ${publisher}`,
     '',
-    '2. Transparency & Local Data',
-    'This installer ships without UI obfuscation or telemetry. Your local encrypted wallets, keystores, address book, and blockchain database under %LOCALAPPDATA%\\upow-testnet-2 are preserved across upgrades and uninstalls.',
+    'Permission is hereby granted, free of charge, to any person obtaining a copy',
+    'of this software and associated documentation files (the "Software"), to deal',
+    'in the Software without restriction, including without limitation the rights',
+    'to use, copy, modify, merge, publish, distribute, sublicense, and/or sell',
+    'copies of the Software, and to permit persons to whom the Software is',
+    'furnished to do so, subject to the following conditions:',
     '',
-    '3. Warranty Disclaimer',
-    'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.',
+    'The above copyright notice and this permission notice shall be included in',
+    'all copies or substantial portions of the Software.',
+    '',
+    '1. Local Storage: Wallet files and local chain data remain on your computer',
+    '   inside your user profile directory and are preserved across upgrades.',
+    '2. Node Mode: Default configuration prepares a local Full Archival Node.',
+    '3. Components: Package includes upow-desktop.exe, upow-cli.exe, Embedded',
+    '   Desktop UI assets, and the standalone Uninstaller.',
+    '',
+    'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR',
+    'IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,',
+    'FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE',
+    'AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER',
+    'LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING',
+    'FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER',
+    'DEALINGS IN THE SOFTWARE.',
   ].join('\n');
 }
 
 export const LicenseStep: FC<LicenseStepProps> = ({
   appName,
+  appVersion,
   publisher,
   licenseText,
   licenseAccepted,
   setLicenseAccepted,
+  onCancel,
   onBack,
   onNext,
 }) => {
   const resolvedLicense =
     licenseText && licenseText.trim().length > 0
       ? licenseText
-      : buildDefaultLicense(appName, publisher);
+      : buildDefaultLicense(appName, appVersion, publisher);
 
   return (
-    <div className="flex-1 flex flex-col justify-between px-6 py-4 h-full">
-      <div className="space-y-3 my-auto">
-        <div className="flex items-center justify-between">
+    <div className="flex-1 min-h-0 flex flex-col h-full">
+      <div className="flex-1 min-h-0 p-6 flex flex-col">
+        <div className="flex items-baseline justify-between mb-3">
           <div>
-            <h2 className="text-base font-bold text-[#f2f1ed] flex items-center gap-2">
-              <FileText size={16} className="text-[#ffb38b] shrink-0" />
-              <span>License Agreement</span>
+            <div className="mono text-[10px] uppercase tracking-[0.12em] a-peach font-semibold">
+              LICENSE AGREEMENT
+            </div>
+            <h2 className="text-[19px] font-bold tracking-[-0.02em] m-0 mt-0.5 a-ink">
+              Open Source License Terms
             </h2>
-            <p className="text-[11px] text-[#a8afba] mt-0.5">
-              Review and accept the MIT / Apache-2.0 license terms for {appName}.
-            </p>
           </div>
-          <span className="text-[10px] font-mono text-[#a8afba]">Step 2 / 4</span>
+          <span className="mono text-[10px] px-2 py-0.5 border a-border a-band a-ink-soft">
+            MIT · {new Date().getFullYear()}
+          </span>
         </div>
 
-        <div className="upow-card p-3">
-          <div
-            className="h-[164px] overflow-y-auto pr-2 font-mono text-[11px] text-[#d5d9e0] leading-relaxed whitespace-pre-wrap select-text"
-            tabIndex={0}
-            aria-label="License agreement text"
-          >
-            {resolvedLicense}
-          </div>
-        </div>
+        <pre
+          className="a-scroll flex-1 min-h-0 m-0 p-3.5 text-[10.5px] leading-[1.55] mono border a-border a-inset text-[#d2c8bc] whitespace-pre-wrap select-text"
+          tabIndex={0}
+          aria-label="License agreement text"
+        >
+          {resolvedLicense}
+        </pre>
 
-        <div className="upow-card px-3.5 py-2.5">
+        <label className="flex items-center gap-2.5 mt-3 text-[12px] a-ink cursor-pointer">
+          <input
+            type="checkbox"
+            className="a-check"
+            checked={licenseAccepted}
+            onChange={(e) => setLicenseAccepted(e.target.checked)}
+          />
+          <span>I have read and accept the license terms.</span>
+        </label>
+      </div>
+
+      <footer className="h-[54px] shrink-0 px-5 border-t a-border a-band flex items-center justify-between">
+        <button type="button" onClick={onCancel} className="a-btn-ghost px-3 py-1.5">
+          Cancel
+        </button>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={onBack} className="a-btn-secondary px-4 py-1.5">
+            &larr; Back
+          </button>
           <button
             type="button"
-            role="checkbox"
-            aria-checked={licenseAccepted}
-            onClick={() => setLicenseAccepted(!licenseAccepted)}
-            className="w-full flex items-center gap-2.5 text-left"
+            onClick={onNext}
+            disabled={!licenseAccepted}
+            className="a-btn-primary px-5 py-1.5"
           >
-            <span
-              className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
-                licenseAccepted
-                  ? 'bg-[#ffb38b] border-[#ffb38b] text-[#27150d]'
-                  : 'bg-[#0e1013] border-[#363d49] text-transparent'
-              }`}
-            >
-              <Check size={11} strokeWidth={3} />
-            </span>
-            <span className="text-xs font-medium text-[#f2f1ed]">
-              I accept the MIT / Apache-2.0 license terms
-            </span>
+            Accept &amp; Continue
           </button>
         </div>
-      </div>
-
-      <div className="flex items-center justify-between pt-3.5 border-t border-[#1e222a]">
-        <button
-          type="button"
-          onClick={onBack}
-          className="upow-btn-secondary px-3.5 py-2 flex items-center gap-1.5"
-        >
-          <ArrowLeft size={13} />
-          <span>Back</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onNext}
-          disabled={!licenseAccepted}
-          className="upow-btn-primary px-5 py-2 flex items-center gap-1.5"
-        >
-          <span>Next</span>
-          <ArrowRight size={14} />
-        </button>
-      </div>
+      </footer>
     </div>
   );
 };

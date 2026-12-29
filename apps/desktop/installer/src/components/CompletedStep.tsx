@@ -1,8 +1,8 @@
-import { Check, FolderCheck, Play } from 'lucide-react';
 import type { FC } from 'react';
+import { DecryptedText } from './ui/DecryptedText';
 
 interface CompletedStepProps {
-  appName: string;
+  appVersion: string;
   installPath: string;
   launchAfterInstall: boolean;
   setLaunchAfterInstall: (val: boolean) => void;
@@ -10,64 +10,57 @@ interface CompletedStepProps {
 }
 
 export const CompletedStep: FC<CompletedStepProps> = ({
-  appName,
+  appVersion,
   installPath,
   launchAfterInstall,
   setLaunchAfterInstall,
   onFinish,
 }) => {
   return (
-    <div className="flex-1 flex flex-col justify-between px-6 py-5 h-full">
-      <div className="space-y-4 my-auto">
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-xl bg-[#14261d] border border-[#244435] flex items-center justify-center text-[#55c48c] shrink-0">
-            <Check size={24} strokeWidth={2.5} />
-          </div>
-          <div>
-            <div className="text-[10px] font-mono uppercase tracking-wider text-[#55c48c]">
-              Installation Complete
-            </div>
-            <h2 className="text-xl font-bold text-[#f2f1ed]">{appName} is ready</h2>
-          </div>
-        </div>
-
-        <div className="px-3.5 py-2.5 rounded-lg bg-[#0b0d10] border border-[#262b34] flex items-center gap-2 text-[11px] font-mono text-[#a8afba]">
-          <FolderCheck size={14} className="text-[#55c48c] shrink-0" />
-          <span className="truncate text-[#f2f1ed]">{installPath}</span>
-        </div>
-
-        <div className="upow-card px-3.5 py-2.5">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={launchAfterInstall}
-            onClick={() => setLaunchAfterInstall(!launchAfterInstall)}
-            className="w-full flex items-center justify-between text-left"
+    <div className="flex-1 min-h-0 flex flex-col h-full">
+      <div className="flex-1 min-h-0 p-6 flex flex-col justify-between">
+        <div className="flex items-start gap-4 pt-3">
+          <div
+            className="w-11 h-11 flex items-center justify-center shrink-0 text-[20px] font-bold"
+            style={{ backgroundColor: '#49b47e', color: '#0f0e0d' }}
+            aria-hidden="true"
           >
-            <span className="flex items-center gap-2 text-xs font-medium text-[#f2f1ed]">
-              <Play size={13} className="text-[#ffb38b]" />
-              <span>Launch {appName} now</span>
-            </span>
-            <span
-              className={`w-9 h-5 rounded-full p-0.5 transition-colors flex items-center ${
-                launchAfterInstall ? 'bg-[#ffb38b] justify-end' : 'bg-[#262b34] justify-start'
-              }`}
-            >
-              <span
-                className={`w-4 h-4 rounded-full ${
-                  launchAfterInstall ? 'bg-[#27150d]' : 'bg-[#a8afba]'
-                }`}
-              />
-            </span>
-          </button>
+            &#10003;
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="mono text-[10px] uppercase tracking-[0.12em] font-semibold a-ok mb-1.5">
+              COMPLETE · v{appVersion}
+            </div>
+            <DecryptedText />
+            <h2 className="text-[22px] font-bold tracking-[-0.03em] m-0 mt-0.5 a-ink">
+              Desktop is Ready
+            </h2>
+            <p className="text-[12px] a-ink-soft mt-2 mb-0 max-w-[470px] leading-[1.58]">
+              All components have been installed to{' '}
+              <span className="mono a-ink break-all">{installPath}</span>. Your Full Archival Node
+              connects automatically on first launch.
+            </p>
+          </div>
+        </div>
+
+        <div className="a-band border a-border p-4">
+          <label className="flex items-center gap-2.5 text-[12px] font-medium a-ink cursor-pointer">
+            <input
+              type="checkbox"
+              className="a-check"
+              checked={launchAfterInstall}
+              onChange={(e) => setLaunchAfterInstall(e.target.checked)}
+            />
+            <span>Launch U-PoW Desktop now</span>
+          </label>
         </div>
       </div>
 
-      <div className="flex items-center justify-end pt-4 border-t border-[#1e222a]">
-        <button type="button" onClick={onFinish} className="upow-btn-primary px-6 py-2">
-          {launchAfterInstall ? 'Launch & Finish' : 'Finish'}
+      <footer className="h-[54px] shrink-0 px-5 border-t a-border a-band flex items-center justify-end">
+        <button type="button" onClick={onFinish} className="a-btn-primary px-5 py-1.5">
+          Finish
         </button>
-      </div>
+      </footer>
     </div>
   );
 };
