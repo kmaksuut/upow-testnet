@@ -5,7 +5,7 @@
   "version": "1.0.4",
   "publisher": "U-PoW Network",
   "mainBinaryName": "upow-desktop.exe",
-  "obfuscate": true,
+  "obfuscate": false,
   "ui": {
     "root": "./installer",
     "outDir": "./installer/dist"

@@ -1,7 +1,6 @@
 import { Loader2, XCircle } from 'lucide-react';
 import type { FC } from 'react';
 import type { InstallProgress } from '@tauri-custom-installer/client';
-import { SpotlightCard } from './ui/SpotlightCard';
 
 interface InstallingStepProps {
   appName: string;
@@ -16,13 +15,13 @@ export const InstallingStep: FC<InstallingStepProps> = ({ appName, progress, onC
 
   const stageLabel =
     progress.stage === 'verifying'
-      ? 'Verifying cryptographic package integrity...'
+      ? 'Verifying Ed25519 + ML-DSA-65 package signature...'
       : progress.stage === 'extracting'
-        ? 'Streaming and extracting components...'
+        ? 'Extracting upow-desktop.exe and upow-cli.exe...'
         : progress.stage === 'creating_shortcuts'
-          ? 'Creating Windows Desktop & Start Menu shortcuts...'
+          ? 'Creating Windows shortcuts...'
           : progress.stage === 'registering'
-            ? 'Writing installation & uninstaller metadata...'
+            ? 'Registering installation and uninstaller...'
             : 'Finalizing installation...';
 
   return (
@@ -30,64 +29,62 @@ export const InstallingStep: FC<InstallingStepProps> = ({ appName, progress, onC
       <div className="my-auto space-y-4">
         <div className="flex items-end justify-between">
           <div>
-            <div className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-cyan-300">
+            <div className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#ffb38b]">
               <Loader2 size={11} className="animate-spin" />
-              <span>Deploying</span>
+              <span>Installing</span>
             </div>
-            <h2 className="text-lg font-bold text-white mt-0.5 truncate max-w-[280px]">
-              Installing {appName}
+            <h2 className="text-lg font-bold text-[#f2f1ed] mt-0.5 truncate max-w-[300px]">
+              {appName}
             </h2>
           </div>
-          <span className="text-3xl font-black font-mono tabular-nums text-cyan-300">
+          <span className="text-3xl font-bold font-mono tabular-nums text-[#ffb38b]">
             {percent}%
           </span>
         </div>
 
-        {/* Dual-Shimmer Glowing Progress Bar */}
         <div className="space-y-1.5">
-          <div className="w-full h-3 rounded-full bg-slate-900 border border-white/10 p-0.5 overflow-hidden relative">
+          <div className="w-full h-2.5 rounded-full bg-[#1b1f26] border border-[#262b34] overflow-hidden">
             <div
-              className="tci-progress-sheen relative h-full rounded-full bg-gradient-to-r from-cyan-400 via-teal-400 to-emerald-400 transition-all duration-200 shadow-[0_0_16px_rgba(34,211,238,0.5)] overflow-hidden"
+              className="h-full rounded-full bg-[#ffb38b] transition-all duration-200"
               style={{ width: `${percent}%` }}
             />
           </div>
-          <p className="text-[11px] text-slate-300">{stageLabel}</p>
+          <p className="text-[11px] text-[#a8afba]">{stageLabel}</p>
         </div>
 
-        {/* Live Telemetry Chips */}
         <div className="grid grid-cols-3 gap-2.5">
-          <SpotlightCard className="px-3 py-2">
-            <div className="text-[9px] font-mono uppercase text-slate-400">Speed</div>
-            <div className="text-xs font-mono font-bold text-cyan-200 tabular-nums mt-0.5">
+          <div className="upow-card px-3 py-2">
+            <div className="text-[9px] font-mono uppercase text-[#a8afba]">Speed</div>
+            <div className="text-xs font-mono font-semibold text-[#f2f1ed] tabular-nums mt-0.5">
               {speedMb} MB/s
             </div>
-          </SpotlightCard>
-          <SpotlightCard className="px-3 py-2">
-            <div className="text-[9px] font-mono uppercase text-slate-400">ETA</div>
-            <div className="text-xs font-mono font-bold text-slate-100 tabular-nums mt-0.5">
+          </div>
+          <div className="upow-card px-3 py-2">
+            <div className="text-[9px] font-mono uppercase text-[#a8afba]">ETA</div>
+            <div className="text-xs font-mono font-semibold text-[#f2f1ed] tabular-nums mt-0.5">
               {eta > 0 ? `${eta}s` : '--'}
             </div>
-          </SpotlightCard>
-          <SpotlightCard className="px-3 py-2">
-            <div className="text-[9px] font-mono uppercase text-slate-400">Files</div>
-            <div className="text-xs font-mono font-bold text-emerald-300 tabular-nums mt-0.5">
+          </div>
+          <div className="upow-card px-3 py-2">
+            <div className="text-[9px] font-mono uppercase text-[#a8afba]">Files</div>
+            <div className="text-xs font-mono font-semibold text-[#55c48c] tabular-nums mt-0.5">
               {progress.files_completed}
               {progress.total_files > 0 ? `/${progress.total_files}` : ''}
             </div>
-          </SpotlightCard>
+          </div>
         </div>
 
-        <div className="px-3 py-1.5 rounded-lg bg-slate-950/70 border border-white/[0.06] text-[11px] text-slate-400 font-mono truncate">
+        <div className="px-3 py-1.5 rounded-lg bg-[#0b0d10] border border-[#1e222a] text-[11px] text-[#a8afba] font-mono truncate">
           {progress.current_file || 'Preparing extraction pipeline...'}
         </div>
       </div>
 
-      <div className="flex items-center justify-end pt-4 border-t border-white/[0.08]">
+      <div className="flex items-center justify-end pt-4 border-t border-[#1e222a]">
         {onCancel && (
           <button
             type="button"
             onClick={onCancel}
-            className="px-3.5 py-2 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-rose-500/15 hover:border-rose-400/35 text-xs font-medium text-slate-300 hover:text-rose-200 transition-colors flex items-center gap-1.5"
+            className="upow-btn-secondary px-3.5 py-2 flex items-center gap-1.5"
           >
             <XCircle size={13} />
             <span>Cancel</span>

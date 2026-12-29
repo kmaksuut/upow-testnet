@@ -1,4 +1,4 @@
-import { Check, Lock, Sparkles } from 'lucide-react';
+import { Check, ShieldCheck } from 'lucide-react';
 import type { FC } from 'react';
 import type { InstallAction, InstallerStep } from '@tauri-custom-installer/client';
 import { AppLogo } from '../AppLogo';
@@ -13,12 +13,12 @@ interface StepIndicatorProps {
 }
 
 const STEPS = [
-  { id: 'welcome', num: '01', label: 'Welcome', sub: 'Wizard start' },
-  { id: 'license', num: '02', label: 'License', sub: 'Terms & notice' },
-  { id: 'destination', num: '03', label: 'Destination', sub: 'Folder & scope' },
-  { id: 'ready', num: '04', label: 'Ready', sub: 'Shortcuts & install' },
-  { id: 'installing', num: '05', label: 'Install', sub: 'Extract & register' },
-  { id: 'completed', num: '06', label: 'Finish', sub: 'Ready to launch' },
+  { id: 'welcome', num: '01', label: 'Welcome', sub: 'Overview' },
+  { id: 'license', num: '02', label: 'License', sub: 'MIT / Apache-2.0' },
+  { id: 'destination', num: '03', label: 'Location', sub: 'Install folder' },
+  { id: 'ready', num: '04', label: 'Shortcuts', sub: 'Ready to install' },
+  { id: 'installing', num: '05', label: 'Install', sub: 'Extract files' },
+  { id: 'completed', num: '06', label: 'Finish', sub: 'Launch app' },
 ] as const;
 
 function resolveRank(step: InstallerStep, optionsPage: 'destination' | 'ready' = 'destination'): number {
@@ -43,46 +43,41 @@ export const StepIndicator: FC<StepIndicatorProps> = ({
   const isError = step === 'error' || step === 'cancelled';
 
   return (
-    <aside className="w-[186px] h-full shrink-0 border-r border-white/[0.08] bg-[#070c17] flex flex-col justify-between p-3.5 select-none">
-      {/* Brand Header */}
+    <aside className="w-[186px] h-full shrink-0 border-r border-[#1e222a] bg-[#0b0d10] flex flex-col justify-between p-3.5 select-none">
       <div>
         <div
           data-tauri-drag-region
-          className="flex items-center gap-2.5 pb-3 border-b border-white/[0.07]"
+          className="flex items-center gap-2.5 pb-3 border-b border-[#1e222a]"
         >
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-500/20 via-emerald-500/15 to-slate-900 border border-cyan-400/35 flex items-center justify-center shrink-0 shadow-[0_0_18px_rgba(34,211,238,0.18)] overflow-hidden pointer-events-none">
-            <AppLogo
-              className="w-5 h-5 object-contain"
-              fallback={<Sparkles size={15} className="text-cyan-300" />}
-            />
-          </div>
+          <AppLogo className="w-7 h-7 shrink-0 pointer-events-none" />
           <div className="min-w-0 pointer-events-none">
-            <div className="text-xs font-bold text-white truncate">{appName}</div>
-            <div className="flex items-center gap-1 mt-0.5">
-              <span className="text-[10px] font-mono text-cyan-300">v{version}</span>
+            <div className="text-xs font-semibold text-[#f2f1ed] truncate">{appName}</div>
+            <div className="flex items-center gap-1.5 mt-0.5">
+              <span className="text-[10px] font-mono text-[#ffb38b]">v{version}</span>
               {isUninstallMode ? (
-                <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[9px] font-mono">
+                <span className="px-1.5 py-0.5 rounded bg-[#2a1918] text-[#e37368] border border-[#4a2623] text-[9px] font-mono">
                   REMOVE
                 </span>
               ) : action === 'upgrade' ? (
-                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-mono">
+                <span className="px-1.5 py-0.5 rounded bg-[#2c2414] text-[#e9b95a] border border-[#4a3b1f] text-[9px] font-mono">
                   UPGRADE
                 </span>
               ) : action === 'repair' ? (
-                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px] font-mono">
+                <span className="px-1.5 py-0.5 rounded bg-[#14261d] text-[#55c48c] border border-[#244435] text-[9px] font-mono">
                   REPAIR
                 </span>
-              ) : null}
+              ) : (
+                <span className="text-[9px] font-mono text-[#a8afba]">TESTNET-2</span>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Step Rail */}
         {isUninstallMode ? (
-          <div className="mt-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-200 space-y-1">
-            <div className="font-semibold">Uninstall Mode</div>
-            <p className="text-[11px] text-rose-300/80 leading-relaxed">
-              Verified ownership removal with zero orphaned entries.
+          <div className="mt-4 p-3 rounded-lg bg-[#14171c] border border-[#262b34] text-xs space-y-1">
+            <div className="font-semibold text-[#e37368]">Uninstall Mode</div>
+            <p className="text-[11px] text-[#a8afba] leading-relaxed">
+              Removes installed binaries and shortcuts. Wallet keystores and chain data are preserved.
             </p>
           </div>
         ) : (
@@ -93,32 +88,32 @@ export const StepIndicator: FC<StepIndicatorProps> = ({
               return (
                 <div
                   key={item.id}
-                  className={`flex items-center gap-2 px-2 py-1.5 rounded-xl border transition-all ${
+                  className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border transition-colors ${
                     active
                       ? isError
-                        ? 'bg-rose-500/15 border-rose-400/35 text-rose-200'
-                        : 'bg-cyan-500/15 border-cyan-400/35 text-white shadow-[0_0_14px_rgba(34,211,238,0.12)]'
+                        ? 'bg-[#2a1918] border-[#5c2e2a] text-[#e37368]'
+                        : 'bg-[#1b1f26] border-[#333946] text-[#f2f1ed]'
                       : done
-                        ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-200'
-                        : 'bg-transparent border-transparent text-slate-500'
+                        ? 'bg-transparent border-transparent text-[#a8afba]'
+                        : 'bg-transparent border-transparent text-[#6f7785]'
                   }`}
                 >
                   <div
-                    className={`w-5 h-5 rounded-md flex items-center justify-center text-[9px] font-mono font-bold shrink-0 ${
+                    className={`w-5 h-5 rounded flex items-center justify-center text-[9px] font-mono font-bold shrink-0 ${
                       done
-                        ? 'bg-emerald-500/20 text-emerald-300'
+                        ? 'bg-[#14261d] text-[#55c48c] border border-[#244435]'
                         : active
                           ? isError
-                            ? 'bg-rose-500/25 text-rose-200'
-                            : 'bg-cyan-400/25 text-cyan-200'
-                          : 'bg-white/[0.04] text-slate-500'
+                            ? 'bg-[#3a1f1d] text-[#e37368]'
+                            : 'bg-[#ffb38b] text-[#27150d]'
+                          : 'bg-[#14171c] text-[#6f7785] border border-[#1e222a]'
                     }`}
                   >
-                    {done ? <Check size={11} /> : item.num}
+                    {done ? <Check size={11} strokeWidth={2.5} /> : item.num}
                   </div>
                   <div className="min-w-0">
-                    <div className="text-[11px] font-semibold leading-tight">{item.label}</div>
-                    <div className="text-[9px] opacity-65 truncate">{item.sub}</div>
+                    <div className="text-[11px] font-medium leading-tight">{item.label}</div>
+                    <div className="text-[9px] text-[#a8afba] opacity-70 truncate">{item.sub}</div>
                   </div>
                 </div>
               );
@@ -127,10 +122,9 @@ export const StepIndicator: FC<StepIndicatorProps> = ({
         )}
       </div>
 
-      {/* Bottom Cryptographic Trust Pill */}
-      <div className="px-2.5 py-1.5 rounded-xl bg-white/[0.025] border border-white/[0.07] flex items-center gap-2 text-[10px] text-slate-400">
-        <Lock size={11} className="text-emerald-400 shrink-0" />
-        <span className="truncate font-mono">Signed • Rollback</span>
+      <div className="px-2.5 py-2 rounded-lg bg-[#14171c] border border-[#1e222a] flex items-center gap-2 text-[10px] text-[#a8afba]">
+        <ShieldCheck size={12} className="text-[#55c48c] shrink-0" />
+        <span className="truncate font-mono">Ed25519 + ML-DSA-65</span>
       </div>
     </aside>
   );

@@ -13,14 +13,14 @@
     "windows": [
       {
         "label": "main",
-        "title": "Application Setup",
+        "title": "U-PoW Desktop Setup",
         "width": 680,
         "height": 450,
         "resizable": false,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
         "center": true,
-        "shadow": false
+        "shadow": true
       }
     ],
     "security": {

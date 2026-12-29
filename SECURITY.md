@@ -1,0 +1,58 @@
+# Security Policy & Open-Source Release Verification
+
+U-PoW (`UPOW-TESTNET-2`) is an open-source, dual-licensed (**MIT OR Apache-2.0**) Layer-1 blockchain project. Desktop installers, CLI binaries, and explorer assets are built transparently with **zero UI obfuscation** and **zero telemetry**.
+
+## Reporting a Vulnerability
+
+Please report security vulnerabilities privately through GitHub Security Advisories at:
+https://github.com/kmaksuut/upow-testnet/security/advisories/new
+
+Do **not** disclose consensus bugs, key-handling issues, or exploitable vulnerabilities in public issues before a fix is released.
+
+## Verifying Official Downloads
+
+Every release published at https://github.com/kmaksuut/upow-testnet/releases includes:
+
+1. **`SHA256SUMS.txt`** — SHA-256 digests for every release asset:
+   ```powershell
+   Get-FileHash -Algorithm SHA256 .\upow-desktop-1.0.4-x64-setup.exe
+   # Compare against SHA256SUMS.txt from the same release
+   ```
+
+2. **Hybrid Post-Quantum Installer Signature (`SFX V4`: Ed25519 + FIPS 204 ML-DSA-65)** — The Windows installer is built with open-source [`tauri-custom-installer`](https://github.com/kmaksuut/tauri-custom-installer) and pins both classical Ed25519 and post-quantum ML-DSA-65 publisher keys inside the runtime stub:
+   - Pinned Ed25519 Public Key: `2ea39cf4480fe142a1102f2e97a70e278fdca72786e5cf9980ddd62377af4273`
+   - Pinned ML-DSA-65 Public Key SHA-256: `41c8ab32a403799c2f3a32337b13659569217c88aca9aa0bffb4a86d740a3161`
+   ```powershell
+   npx @tauri-custom-installer/cli@0.4.3 cert verify .\upow-desktop-1.0.4-x64-setup.exe
+   ```
+   Verify that `TCI SFX Footer: VALID`, `Ed25519 Signature: VALID`, `ML-DSA-65 Signature: VALID`, and `Runtime SHA-256: MATCH` all pass.
+
+3. **GitHub SLSA Build Provenance Attestations** — Releases built by `.github/workflows/desktop-release.yml` include signed SLSA provenance attestations verifiable via the GitHub CLI:
+   ```bash
+   gh attestation verify upow-desktop-1.0.4-x64-setup.exe --repo kmaksuut/upow-testnet
+   ```
+
+## Transparency & Source Code
+
+- Installer UI (`apps/desktop/installer/src/`) ships with `"obfuscate": false` so reviewers and antivirus scanners can inspect every asset directly.
+- Release builds of `upow-desktop.exe` statically link the MSVC CRT (`-C target-feature=+crt-static`) and embed `apps/desktop/dist/` via `tauri/custom-protocol`.
+- Local wallet keystores and chain data under `%LOCALAPPDATA%\upow-testnet-2` are strictly preserved across upgrades and uninstalls.
+- Signing private keys and seeds (`apps/desktop/certs/`, `*.key.pem`, `*.seed.hex`) are strictly excluded from Git history.
+
+## Reducing Browser & Windows SmartScreen Warnings (Maintainer Checklist)
+
+Even cryptographically signed SFX installers can show "Unknown publisher" or download reputation warnings until a public Windows Authenticode certificate and download reputation are established:
+
+1. **Free Open-Source Authenticode Signing — SignPath Foundation**
+   - Apply at https://signpath.org/ (free for qualifying open-source projects on GitHub).
+   - Once approved, configure `sign.command` or SignPath GitHub Action in `.github/workflows/desktop-release.yml` to apply an Authenticode signature after `tci build`.
+   - Alternative paid options: **Certum Open Source Code Signing** or **Azure Trusted Signing**.
+2. **Microsoft Defender Security Intelligence False-Positive Submission**
+   - Submit each newly built release `.exe` as a clean open-source file at:
+     https://www.microsoft.com/en-us/wdsi/filesubmission
+3. **Google Chrome Safe Browsing / Download Protection Appeal**
+   - Verify domain ownership in **Google Search Console** (https://search.google.com/search-console).
+   - If Chrome flags a release download, report the incorrect warning at:
+     https://safebrowsing.google.com/safebrowsing/report_error/
+4. **Build Reputation via GitHub Actions**
+   - Run `.github/workflows/desktop-release.yml` on release tags so every binary carries a verifiable `actions/attest-build-provenance` attestation tied directly to the public repository commit.

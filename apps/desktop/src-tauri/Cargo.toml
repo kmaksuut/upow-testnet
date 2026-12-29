@@ -9,6 +9,9 @@ license = "Apache-2.0 OR MIT"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 tauri = { version = "2", features = [] }
 serde = { version = "1.0", features = ["derive"] }

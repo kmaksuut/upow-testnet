@@ -10,14 +10,14 @@ interface TitleBarProps {
 
 export const TitleBar: FC<TitleBarProps> = ({ title, subtitle, onClose, onMinimize }) => {
   return (
-    <div
+    <header
       data-tauri-drag-region
-      className="h-10 w-full flex items-center justify-between px-5 border-b border-white/[0.06] bg-[#080d1a] select-none"
+      className="h-10 w-full shrink-0 flex items-center justify-between px-4 border-b border-[#1e222a] bg-[#0b0d10] select-none"
     >
-      <div className="flex items-center gap-2 text-xs text-slate-300 pointer-events-none">
-        <span className="font-medium text-slate-100">{title}</span>
+      <div className="flex items-center gap-2 text-xs pointer-events-none">
+        <span className="font-semibold text-[#f2f1ed]">{title}</span>
         {subtitle && (
-          <span className="text-[10px] font-mono text-slate-400 px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.06]">
+          <span className="text-[10px] font-mono text-[#a8afba] px-1.5 py-0.5 rounded bg-[#14171c] border border-[#262b34]">
             {subtitle}
           </span>
         )}
@@ -30,7 +30,7 @@ export const TitleBar: FC<TitleBarProps> = ({ title, subtitle, onClose, onMinimi
             onClick={onMinimize}
             aria-label="Minimize"
             title="Minimize"
-            className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition-colors"
+            className="w-7 h-7 flex items-center justify-center rounded text-[#a8afba] hover:text-[#f2f1ed] hover:bg-[#1b1f26] transition-colors"
           >
             <Minus size={14} />
           </button>
@@ -40,11 +40,11 @@ export const TitleBar: FC<TitleBarProps> = ({ title, subtitle, onClose, onMinimi
           onClick={onClose}
           aria-label="Close"
           title="Close"
-          className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/20 transition-colors"
+          className="w-7 h-7 flex items-center justify-center rounded text-[#a8afba] hover:text-[#e37368] hover:bg-[#2a1918] transition-colors"
         >
           <X size={14} />
         </button>
       </div>
-    </div>
+    </header>
   );
 };

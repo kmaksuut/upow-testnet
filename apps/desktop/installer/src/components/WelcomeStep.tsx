@@ -1,8 +1,6 @@
-import { ArrowRight, CheckCircle2, ShieldCheck } from 'lucide-react';
+import { ArrowRight, HardDrive, ShieldCheck } from 'lucide-react';
 import type { FC } from 'react';
 import type { InstallAction } from '@tauri-custom-installer/client';
-import { ShinyText } from './ui/ShinyText';
-import { SpotlightCard } from './ui/SpotlightCard';
 
 interface WelcomeStepProps {
   appName: string;
@@ -28,75 +26,70 @@ export const WelcomeStep: FC<WelcomeStepProps> = ({
       <div className="space-y-4 my-auto">
         <div>
           <div className="flex items-center justify-between mb-2">
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-cyan-500/10 border border-cyan-400/25 text-[10px] font-mono text-cyan-300">
-              <span>
-                {action === 'upgrade' && existingVersion
-                  ? `UPGRADING v${existingVersion} → v${appVersion}`
-                  : action === 'repair'
-                    ? `REPAIRING v${appVersion}`
-                    : `SETUP WIZARD • v${appVersion}`}
-              </span>
-            </div>
-            <span className="text-[10px] font-mono text-slate-500">Step 1 / 4</span>
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#1b1f26] border border-[#262b34] text-[10px] font-mono text-[#ffb38b]">
+              {action === 'upgrade' && existingVersion
+                ? `UPGRADE v${existingVersion} → v${appVersion}`
+                : action === 'repair'
+                  ? `REPAIR v${appVersion}`
+                  : `UPOW-TESTNET-2 · v${appVersion}`}
+            </span>
+            <span className="text-[10px] font-mono text-[#a8afba]">Step 1 / 4</span>
           </div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-white leading-tight">
-            <ShinyText>Welcome to {appName} Setup</ShinyText>
+          <h1 className="text-[22px] font-bold tracking-tight text-[#f2f1ed] leading-tight">
+            Install {appName}
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Published by <span className="text-slate-200 font-medium">{publisher}</span>
+          <p className="text-xs text-[#a8afba] mt-1">
+            Argon2d CPU Node &amp; Post-Quantum ML-DSA-44 Wallet · {publisher}
           </p>
-          <p className="text-xs text-slate-300 mt-3 leading-relaxed">
-            This wizard will guide you through reviewing the license agreement, choosing an install folder, and configuring Windows shortcuts for {appName}.
+          <p className="text-xs text-[#a8afba] mt-3 leading-relaxed">
+            Installs <strong className="text-[#f2f1ed] font-medium">upow-desktop.exe</strong> and the matching{' '}
+            <strong className="text-[#f2f1ed] font-medium">upow-cli.exe</strong> sidecar. Open-source dual licensed under MIT / Apache-2.0 with zero obfuscation.
           </p>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
-          <SpotlightCard className="p-3.5" spotlightColor="rgba(34, 211, 238, 0.2)">
+          <div className="upow-card p-3.5">
             <div className="flex items-start gap-2.5">
-              <div className="p-1.5 rounded-lg bg-cyan-500/15 text-cyan-300 shrink-0">
-                <ShieldCheck size={16} />
+              <div className="p-1.5 rounded-md bg-[#14261d] border border-[#244435] text-[#55c48c] shrink-0">
+                <ShieldCheck size={15} />
               </div>
               <div className="text-xs">
-                <div className="font-semibold text-slate-100">Verified Package</div>
-                <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-                  Signed SFX integrity &amp; path containment
+                <div className="font-semibold text-[#f2f1ed]">Ed25519 + ML-DSA-65</div>
+                <p className="text-[11px] text-[#a8afba] mt-0.5 leading-snug">
+                  Hybrid SFX V4 verified package &amp; atomic rollback
                 </p>
               </div>
             </div>
-          </SpotlightCard>
+          </div>
 
-          <SpotlightCard className="p-3.5" spotlightColor="rgba(16, 185, 129, 0.2)">
+          <div className="upow-card p-3.5">
             <div className="flex items-start gap-2.5">
-              <div className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-300 shrink-0">
-                <CheckCircle2 size={16} />
+              <div className="p-1.5 rounded-md bg-[#1b1f26] border border-[#262b34] text-[#ffb38b] shrink-0">
+                <HardDrive size={15} />
               </div>
               <div className="text-xs">
-                <div className="font-semibold text-slate-100">Zero-Trace Uninstall</div>
-                <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-                  Transactional rollback &amp; clean removal
+                <div className="font-semibold text-[#f2f1ed]">Data Preserved</div>
+                <p className="text-[11px] text-[#a8afba] mt-0.5 leading-snug">
+                  Wallets &amp; chain DB in %LOCALAPPDATA% stay safe
                 </p>
               </div>
             </div>
-          </SpotlightCard>
+          </div>
         </div>
       </div>
 
-      <div className="flex items-center justify-between pt-4 border-t border-white/[0.08]">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="px-4 py-2 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] text-xs font-medium text-slate-300 hover:text-white transition-colors"
-        >
+      <div className="flex items-center justify-between pt-4 border-t border-[#1e222a]">
+        <button type="button" onClick={onCancel} className="upow-btn-secondary px-4 py-2">
           Cancel
         </button>
 
         <button
           type="button"
           onClick={onNext}
-          className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 via-teal-400 to-emerald-400 hover:brightness-110 text-slate-950 font-bold text-xs tracking-wide transition-all shadow-[0_0_24px_rgba(34,211,238,0.3)] flex items-center gap-2 group"
+          className="upow-btn-primary px-5 py-2 flex items-center gap-1.5"
         >
           <span>Next</span>
-          <ArrowRight size={15} className="group-hover:translate-x-0.5 transition-transform" />
+          <ArrowRight size={14} />
         </button>
       </div>
     </div>
