@@ -31,6 +31,8 @@ async fn bootstrap_local_stack(
     state: tauri::State<'_, AppState>,
 ) -> Result<launcher::BootstrapResultDto, String> {
     let data_dir = resolve_state_data_dir(&state).await?;
+    // Gracefully stop the previous managed node before launching the replacement.
+    let _ = launcher::stop_managed_node(&data_dir);
     let (conn, dto) = launcher::bootstrap_local_stack(&data_dir).await?;
     *state.conn.write().await = conn;
     Ok(dto)
@@ -151,6 +153,8 @@ async fn restart_managed_node(
         );
     }
     let data_dir = resolve_state_data_dir(&state).await?;
+    // Gracefully stop the previous managed node before launching the replacement.
+    let _ = launcher::stop_managed_node(&data_dir);
     let (conn, dto) = launcher::bootstrap_local_stack(&data_dir).await?;
     *state.conn.write().await = conn;
     Ok(dto)
@@ -524,18 +528,53 @@ async fn verify_and_submit_signed_tx(
 }
 
 #[tauri::command]
-fn inspect_policy(spec: String) -> Result<String, String> {
-    upow_consensus::payment_lab::inspect(&spec)
+async fn fetch_network_hashrate(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let cfg = state
+        .conn
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| "not connected to a node".to_string())?;
+    let (code, body) = adapter::http_loopback_raw(
+        cfg.api_addr,
+        "GET",
+        "/v1/network/hashrate",
+        None,
+        None,
+        b"",
+        std::time::Duration::from_secs(5),
+    )
+    .await?;
+    if code != 200 {
+        return Err(format!("hashrate HTTP {code}"));
+    }
+    serde_json::from_str(&body).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn payment_lab(amount: u64) -> Result<String, String> {
-    if !(1..=600_000).contains(&amount) {
-        return Err("Enter 1 to 600000 uni.".into());
+fn create_multisig_descriptor(threshold: u8, members: Vec<String>) -> Result<upow_wallet::MultisigDescriptor, String> {
+    let chain_id = upow_primitives::Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES);
+    upow_wallet::MultisigDescriptor::create(upow_wallet::AddressNetwork::active(), chain_id, threshold, &members)
+}
+
+#[tauri::command]
+fn create_timelock_descriptor(mode: String, lock_blocks: u64, recipient: String) -> Result<upow_wallet::TimelockDescriptor, String> {
+    let chain_id = upow_primitives::Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES);
+    if mode == "relative_blocks" {
+        upow_wallet::TimelockDescriptor::create_relative(upow_wallet::AddressNetwork::active(), chain_id, lock_blocks, &recipient)
+    } else {
+        upow_wallet::TimelockDescriptor::create_absolute(upow_wallet::AddressNetwork::active(), chain_id, lock_blocks, &recipient)
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        upow_consensus::payment_lab::run(amount).map_err(|e| e.to_string())
-    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn check_timelock_eligibility(
+    descriptor: upow_wallet::TimelockDescriptor,
+    created_height: u64,
+    current_tip_height: u64,
+    current_tip_unix: u64,
+) -> Result<upow_wallet::TimelockEligibility, String> {
+    descriptor.eligibility(created_height, current_tip_height, current_tip_unix)
 }
 
 fn main() {
@@ -548,8 +587,10 @@ fn main() {
             restart_guard: Arc::new(Mutex::new(launcher::RestartGuard::default())),
         })
         .invoke_handler(tauri::generate_handler![
-            payment_lab,
-            inspect_policy,
+            fetch_network_hashrate,
+            create_multisig_descriptor,
+            create_timelock_descriptor,
+            check_timelock_eligibility,
             bootstrap_local_stack,
             restart_managed_node,
             set_desktop_role,

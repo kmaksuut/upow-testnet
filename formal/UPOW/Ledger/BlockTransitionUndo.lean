@@ -20,6 +20,8 @@ structure PureTip where
   blockId : List UInt8
   height : Nat
   timestamp : Nat
+  daaElapsed : Nat
+  daaMtp : Nat
   deriving DecidableEq, Repr
 
 structure PureChainState where

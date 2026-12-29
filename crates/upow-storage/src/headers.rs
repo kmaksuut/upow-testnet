@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 
 use rusqlite::{params, OptionalExtension};
-use upow_consensus::TipInfo;
+use upow_consensus::{DaaClockState, TipInfo};
 use upow_pow::VerifiedHeaderToken;
 use upow_primitives::{BlockHeader, Hash384, MTP_WINDOW, U512};
 
@@ -22,6 +22,7 @@ pub struct StoredHeaderInfo {
     pub header: BlockHeader,
     pub per_block_work: U512,
     pub cum_work: U512,
+    pub daa_clock: DaaClockState,
     pub status: i64,
 }
 
@@ -31,6 +32,7 @@ impl SqliteChainStore {
         &self,
         token: &VerifiedHeaderToken,
         cum_work: U512,
+        daa_clock: DaaClockState,
     ) -> Result<(), StorageError> {
         self.ensure_writable()?;
         let hdr = token.header();
@@ -41,8 +43,8 @@ impl SqliteChainStore {
             .ok_or(StorageError::HeaderVerificationFailed("zero target".into()))?;
         self.conn.execute(
             "INSERT OR IGNORE INTO headers
-             (block_id, parent_id, height, timestamp, raw_hdr, target, work, cum_work, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (block_id, parent_id, height, timestamp, raw_hdr, target, work, cum_work, daa_elapsed, daa_mtp, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 bid.0.as_slice(),
                 hdr.parent_id.0.as_slice(),
@@ -52,6 +54,8 @@ impl SqliteChainStore {
                 hdr.target.0.as_slice(),
                 bw.to_be_bytes_64().as_slice(),
                 cum_work.to_be_bytes_64().as_slice(),
+                u64_to_i64(daa_clock.elapsed_secs, "header.daa_elapsed")?,
+                u64_to_i64(daa_clock.mtp_secs, "header.daa_mtp")?,
                 HEADER_STATUS_VERIFIED,
             ],
         )?;
@@ -73,11 +77,11 @@ impl SqliteChainStore {
 
     /// Reads and cryptographically checks a header row against its key & stored metadata (A-07).
     pub fn get_header_info(&self, bid: &Hash384) -> Result<Option<StoredHeaderInfo>, StorageError> {
-        type Row = (Vec<u8>, i64, i64, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, i64);
+        type Row = (Vec<u8>, i64, i64, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, i64, i64, i64);
         let row: Option<Row> = self
             .conn
             .query_row(
-                "SELECT parent_id, height, timestamp, raw_hdr, target, work, cum_work, status
+                "SELECT parent_id, height, timestamp, raw_hdr, target, work, cum_work, daa_elapsed, daa_mtp, status
                  FROM headers WHERE block_id = ?1",
                 params![bid.0.as_slice()],
                 |r| {
@@ -90,11 +94,13 @@ impl SqliteChainStore {
                         r.get(5)?,
                         r.get(6)?,
                         r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((pid_b, h_i, ts_i, raw, tgt_b, work_b, cum_b, status)) = row else {
+        let Some((pid_b, h_i, ts_i, raw, tgt_b, work_b, cum_b, daa_e_i, daa_m_i, status)) = row else {
             return Ok(None);
         };
         let hdr = BlockHeader::decode(&raw)
@@ -118,6 +124,10 @@ impl SqliteChainStore {
             header: hdr,
             per_block_work: U512::from_be_bytes_64(&blob_to_64(&work_b, "headers.work")?),
             cum_work: U512::from_be_bytes_64(&blob_to_64(&cum_b, "headers.cum_work")?),
+            daa_clock: DaaClockState {
+                elapsed_secs: i64_to_u64(daa_e_i, "headers.daa_elapsed")?,
+                mtp_secs: i64_to_u64(daa_m_i, "headers.daa_mtp")?,
+            },
             status,
         }))
     }
@@ -143,29 +153,142 @@ impl SqliteChainStore {
         Ok(ts)
     }
 
+    /// Walks up `parent_id` links collecting up to 11 **mined** timestamps (excluding genesis height 0).
+    pub fn header_branch_mined_timestamps(
+        &self,
+        parent_id: &Hash384,
+    ) -> Result<Vec<u64>, StorageError> {
+        let mut ts = Vec::with_capacity(MTP_WINDOW);
+        let mut cur = *parent_id;
+        for _ in 0..MTP_WINDOW {
+            let info = self
+                .get_header_info(&cur)?
+                .ok_or(StorageError::NotFound("branch_parent_header"))?;
+            if info.header.height == 0 {
+                break;
+            }
+            ts.push(info.header.timestamp);
+            cur = info.header.parent_id;
+        }
+        ts.reverse();
+        Ok(ts)
+    }
+
+    /// Clears `INVALID_CONSENSUS` flags on headers whose retained body (if present) passes
+    /// commitment checks and whose header linkage/PoW/target are valid (K01 offline recovery).
+    pub fn repair_invalid_headers(
+        &mut self,
+        scratch: &mut upow_pow::ConsensusPowScratch,
+    ) -> Result<(u64, u64), StorageError> {
+        self.ensure_writable()?;
+        let ids: Vec<Vec<u8>> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT block_id FROM headers WHERE status = ?1 ORDER BY height ASC",
+            )?;
+            let rows = stmt.query_map(params![HEADER_STATUS_INVALID_CONSENSUS], |r| r.get(0))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+        let mut repaired = 0u64;
+        let mut kept_invalid = 0u64;
+        for id_b in ids {
+            let bid = blob_to_hash384(&id_b, "headers.block_id")?;
+            let Some(info) = self.get_header_info(&bid)? else {
+                kept_invalid += 1;
+                continue;
+            };
+            let parent_ok = if info.header.height == 0 {
+                bid == self.manifest.genesis_id
+            } else if let Some(parent) = self.get_header_info(&info.header.parent_id)? {
+                let ptip = TipInfo {
+                    block_id: parent.block_id,
+                    height: parent.header.height,
+                    timestamp: parent.header.timestamp,
+                    work: parent.cum_work,
+                    daa_clock: parent.daa_clock,
+                };
+                let exp_target = self
+                    .manifest
+                    .expected_next_target(info.header.height, &ptip);
+                info.header.target == exp_target
+                    && upow_pow::verify_consensus_header_pow(
+                        &info.header,
+                        &exp_target,
+                        &self.manifest.pow_limit,
+                        &self.manifest.chain_id,
+                        scratch,
+                    )
+                    .is_ok()
+            } else {
+                false
+            };
+            if parent_ok {
+                if let Some(raw_blk) = self.get_block_bytes(&bid)? {
+                    if let Ok(blk) = upow_primitives::Block::decode(&raw_blk) {
+                        if crate::spool::check_body(&blk, &bid).is_err() {
+                            self.conn.execute(
+                                "DELETE FROM blocks WHERE block_id = ?1",
+                                params![bid.0.as_slice()],
+                            )?;
+                        }
+                    } else {
+                        self.conn.execute(
+                            "DELETE FROM blocks WHERE block_id = ?1",
+                            params![bid.0.as_slice()],
+                        )?;
+                    }
+                }
+                self.conn.execute(
+                    "UPDATE headers SET status = ?1 WHERE block_id = ?2",
+                    params![HEADER_STATUS_VERIFIED, bid.0.as_slice()],
+                )?;
+                repaired += 1;
+            } else {
+                kept_invalid += 1;
+            }
+        }
+        Ok((repaired, kept_invalid))
+    }
+
     /// Returns best eligible verified header tip (excluding `InvalidConsensus`), ordered by
     /// `cum_work DESC, block_id ASC`.
     pub fn best_verified_header_tip(&self) -> Result<Option<TipInfo>, StorageError> {
-        type Row = (Vec<u8>, i64, i64, Vec<u8>);
+        type Row = (Vec<u8>, i64, i64, Vec<u8>, i64, i64);
         let row: Option<Row> = self
             .conn
             .query_row(
-                "SELECT block_id, height, timestamp, cum_work
+                "SELECT block_id, height, timestamp, cum_work, daa_elapsed, daa_mtp
                  FROM headers
                  WHERE status IN (1, 2)
                  ORDER BY cum_work DESC, block_id ASC
                  LIMIT 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()?;
         match row {
             None => Ok(None),
-            Some((bid_b, h_i, ts_i, cw_b)) => Ok(Some(TipInfo {
+            Some((bid_b, h_i, ts_i, cw_b, de_i, dm_i)) => Ok(Some(TipInfo {
                 block_id: blob_to_hash384(&bid_b, "headers.block_id")?,
                 height: i64_to_u64(h_i, "headers.height")?,
                 timestamp: i64_to_u64(ts_i, "headers.timestamp")?,
                 work: U512::from_be_bytes_64(&blob_to_64(&cw_b, "headers.cum_work")?),
+                daa_clock: DaaClockState {
+                    elapsed_secs: i64_to_u64(de_i, "headers.daa_elapsed")?,
+                    mtp_secs: i64_to_u64(dm_i, "headers.daa_mtp")?,
+                },
             })),
         }
     }

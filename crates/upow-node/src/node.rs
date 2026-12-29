@@ -265,6 +265,44 @@ pub struct NodeStatusView {
     pub boot_id: String,
     #[serde(default)]
     pub sync_stage: String,
+    #[serde(default)]
+    pub active_nodes_count: usize,
+    #[serde(default)]
+    pub active_nodes_scope: String,
+    #[serde(default)]
+    pub best_peer_work_hex: String,
+    #[serde(default)]
+    pub last_fresh_contact_unix: Option<u64>,
+    #[serde(default)]
+    pub storage_health: String,
+    #[serde(default)]
+    pub stalled: bool,
+    #[serde(default)]
+    pub target_block_spacing_secs: u64,
+    #[serde(default)]
+    pub daa_elapsed_secs: u64,
+    #[serde(default)]
+    pub daa_mtp_secs: u64,
+}
+
+/// Authoritative backend rolling wall-clock network hashrate view (Section 8).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NetworkHashrateView {
+    pub display_state: String, // "live" | "estimating" | "no_recent_blocks" | "stale"
+    pub estimated_hps: Option<f64>,
+    pub observed_window_work_per_sec: Option<f64>,
+    pub last_active_sample_hps: Option<f64>,
+    pub last_active_sample_window: Option<String>,
+    pub sample_count: usize,
+    pub window_secs: u64,
+    pub tip_height: u64,
+    pub tip_age_secs: u64,
+    pub last_observed_unix: Option<u64>,
+    pub target_block_spacing_secs: u64,
+    pub actual_avg_block_secs: Option<f64>,
+    pub confidence: String, // "high" | "medium" | "low" | "none"
+    pub source_health: String,
+    pub scope_note: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -381,6 +419,10 @@ pub struct RecentBlockSummary {
     pub pruned: bool,
     pub miner_owner_hex: Option<String>,
     pub reward_atomic: Option<String>,
+    #[serde(default)]
+    pub total_fees_atomic: String,
+    #[serde(default)]
+    pub total_burn_atomic: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -454,6 +496,14 @@ pub struct StorageStatusView {
     pub freelist_count: u64,
     pub allocated_bytes: u64,
     pub reusable_bytes: u64,
+    #[serde(default)]
+    pub canonical_chain_bytes: u64,
+    #[serde(default)]
+    pub archive_storage_bytes: Option<u64>,
+    #[serde(default)]
+    pub pruned_storage_bytes: Option<u64>,
+    #[serde(default)]
+    pub measured_at_unix: u64,
     #[serde(default)]
     pub last_prune_error: Option<String>,
     #[serde(default)]
@@ -621,6 +671,10 @@ enum ActorCmd {
     ComputeFingerprint {
         reply: oneshot::Sender<Result<Hash384, NodeError>>,
     },
+    NetworkHashrate {
+        reply: oneshot::Sender<Result<NetworkHashrateView, NodeError>>,
+    },
+    DrainDeferredAndOrphans,
     Shutdown,
 }
 
@@ -634,6 +688,7 @@ struct NetShared {
     identity: NodeIdentity,
     registry: Mutex<PeerRegistry>,
     peers: Mutex<HashMap<PeerId, PeerConnHandle>>,
+    in_flight_blocks: Mutex<HashMap<Hash384, (PeerId, Instant)>>,
     req_seq: AtomicU64,
     shutdown: AtomicBool,
     shutdown_notify: Notify,
@@ -749,6 +804,14 @@ impl RunningNode {
         let spool_dir = cfg.data_dir.join("spool");
         let manifest = ChainManifest::active_network();
 
+        // K03 crash recovery: restore previous DB if interrupted during atomic deep-reorg swap.
+        let pre_reorg_path = db_path.with_extension("db.pre-reorg");
+        if !db_path.exists() && pre_reorg_path.exists() {
+            let _ = std::fs::rename(&pre_reorg_path, &db_path);
+        } else if db_path.exists() && pre_reorg_path.exists() {
+            let _ = std::fs::remove_file(&pre_reorg_path);
+        }
+
         let store = SqliteChainStore::open_pilot(&db_path, cfg.profile, cfg.owner_index_enabled)?;
         let (hello_tx, hello_rx) = watch::channel(HelloMsg {
             protocol_version: P2P_PROTOCOL_VERSION,
@@ -790,6 +853,7 @@ impl RunningNode {
             identity,
             registry: Mutex::new(registry),
             peers: Mutex::new(HashMap::new()),
+            in_flight_blocks: Mutex::new(HashMap::new()),
             req_seq: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
             shutdown_notify: Notify::new(),
@@ -818,6 +882,7 @@ impl RunningNode {
         );
         let actor_boot_id = boot_id.clone();
         let actor_event_log = Arc::clone(&event_log);
+        let actor_net = Arc::clone(&net);
 
         let actor_thread = thread::Builder::new()
             .name("upow-store-actor".into())
@@ -836,6 +901,7 @@ impl RunningNode {
                     configured_peer_count,
                     actor_boot_id,
                     actor_event_log,
+                    actor_net,
                     lock_file,
                 );
             })
@@ -856,9 +922,10 @@ impl RunningNode {
             event_log,
         };
 
-        // Inbound TCP listener task
+        // Inbound TCP listener task with bounded pre-handshake permit cap (K05)
         let accept_handle = handle.clone();
         let accept_net = Arc::clone(&net);
+        let inbound_permits = Arc::new(tokio::sync::Semaphore::new(cfg.peer_limits.max_inbound));
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -866,8 +933,13 @@ impl RunningNode {
                     res = listener.accept() => {
                         match res {
                             Ok((stream, addr)) => {
+                                let Ok(permit) = inbound_permits.clone().try_acquire_owned() else {
+                                    drop(stream);
+                                    continue;
+                                };
                                 let h = accept_handle.clone();
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     let _ = attach_peer(h, stream, addr, true).await;
                                 });
                             }
@@ -890,6 +962,7 @@ impl RunningNode {
                 tokio::select! {
                     _ = sync_net.shutdown_notify.notified() => break,
                     _ = tokio::time::sleep(sync_interval) => {
+                        let _ = sync_handle.actor_tx.try_send(ActorCmd::DrainDeferredAndOrphans);
                         let pids = sync_net.peer_ids();
                         if pids.is_empty() {
                             continue;
@@ -905,15 +978,93 @@ impl RunningNode {
                                 },
                             );
                         }
-                        if let Ok(BodySyncPlan::NeedBodies {
-                            missing_block_ids, ..
-                        }) = sync_handle.plan_body_sync().await
-                        {
-                            let _ = sync_handle.apply_ready_bodies().await;
-                            for (i, bid) in missing_block_ids.into_iter().take(8).enumerate() {
-                                let target_pid = pids[(rr + i) % pids.len()];
-                                sync_net.send_to(&target_pid, NetMessage::GetBlock(bid));
+                        match sync_handle.plan_body_sync().await {
+                            Ok(BodySyncPlan::NeedBodies {
+                                missing_block_ids, ..
+                            }) => {
+                                let _ = sync_handle.apply_ready_bodies().await;
+                                // Deduplicate in-flight GetBlock requests with 6s expiry (O02)
+                                let now_i = Instant::now();
+                                let to_req: Vec<(PeerId, Hash384)> = {
+                                    let mut inflight = sync_net
+                                        .in_flight_blocks
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    inflight.retain(|_, (_, sent)| now_i.duration_since(*sent) < Duration::from_secs(6));
+                                    let mut chosen = Vec::new();
+                                    for (i, bid) in missing_block_ids.into_iter().take(16).enumerate() {
+                                        if inflight.contains_key(&bid) {
+                                            continue;
+                                        }
+                                        let target_pid = pids[(rr + i) % pids.len()];
+                                        inflight.insert(bid, (target_pid, now_i));
+                                        chosen.push((target_pid, bid));
+                                        if chosen.len() >= 8 {
+                                            break;
+                                        }
+                                    }
+                                    chosen
+                                };
+                                for (target_pid, bid) in to_req {
+                                    sync_net.send_to(&target_pid, NetMessage::GetBlock(bid));
+                                }
                             }
+                            Ok(BodySyncPlan::DeepReorgNeedsReplay {
+                                missing_block_ids, ..
+                            }) => {
+                                if missing_block_ids.is_empty() {
+                                    let _ = sync_handle.apply_ready_bodies().await;
+                                } else {
+                                    let archive_pids: Vec<PeerId> = sync_net
+                                        .registry
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .observations()
+                                        .into_iter()
+                                        .filter(|o| (o.services & SERVICE_ARCHIVE) != 0)
+                                        .map(|o| o.peer_id)
+                                        .collect();
+                                    if archive_pids.is_empty() {
+                                        sync_handle
+                                            .event_log
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push(
+                                                &sync_handle.boot_id,
+                                                "deep_reorg_no_archive_peer",
+                                                serde_json::json!({
+                                                    "missing_blocks": missing_block_ids.len()
+                                                }),
+                                            );
+                                    } else {
+                                        let now_i = Instant::now();
+                                        let to_req: Vec<(PeerId, Hash384)> = {
+                                            let mut inflight = sync_net
+                                                .in_flight_blocks
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner());
+                                            inflight.retain(|_, (_, sent)| now_i.duration_since(*sent) < Duration::from_secs(6));
+                                            let mut chosen = Vec::new();
+                                            for (i, bid) in missing_block_ids.into_iter().take(16).enumerate() {
+                                                if inflight.contains_key(&bid) {
+                                                    continue;
+                                                }
+                                                let target_pid = archive_pids[(rr + i) % archive_pids.len()];
+                                                inflight.insert(bid, (target_pid, now_i));
+                                                chosen.push((target_pid, bid));
+                                                if chosen.len() >= 8 {
+                                                    break;
+                                                }
+                                            }
+                                            chosen
+                                        };
+                                        for (target_pid, bid) in to_req {
+                                            sync_net.send_to(&target_pid, NetMessage::GetBlock(bid));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -1057,8 +1208,22 @@ impl NodeHandle {
 
     pub async fn status(&self) -> Result<NodeStatusView, NodeError> {
         let peer_count = self.net.peer_count();
-        self.send_cmd(|reply| ActorCmd::Status { peer_count, reply })
-            .await
+        let (active_nodes_count, best_peer_work_hex, last_fresh_contact_unix) = {
+            let reg = self.net.registry.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                reg.peer_count(),
+                hex::encode(reg.best_peer_work().to_be_bytes_64()),
+                reg.last_fresh_contact_unix(),
+            )
+        };
+        let mut view = self
+            .send_cmd(|reply| ActorCmd::Status { peer_count, reply })
+            .await?;
+        view.active_nodes_count = active_nodes_count;
+        view.active_nodes_scope = "directly_connected_excluding_self".into();
+        view.best_peer_work_hex = best_peer_work_hex;
+        view.last_fresh_contact_unix = last_fresh_contact_unix;
+        Ok(view)
     }
 
     pub async fn chain_tip(&self) -> Result<ChainTipView, NodeError> {
@@ -1382,6 +1547,11 @@ impl NodeHandle {
             .await
     }
 
+    pub async fn network_hashrate(&self) -> Result<NetworkHashrateView, NodeError> {
+        self.send_cmd(|reply| ActorCmd::NetworkHashrate { reply })
+            .await
+    }
+
     /// Returns after the Noise handshake and Hello admission, before sync completes.
     pub fn connected_to(&self, addr: SocketAddr) -> bool {
         self.net.connected_peer_addrs().contains(&addr)
@@ -1456,7 +1626,8 @@ async fn attach_peer(
         if node.net.shutdown.load(Ordering::SeqCst) {
             return Err(NodeError::Stopped);
         }
-        reg.admit_peer(peer_id, addr.ip(), inbound, &remote_hello, Instant::now())
+        // Fix K05 critical bug: `PeerRegistry::admit_peer` takes `is_outbound` (`!inbound`), NOT `inbound`!
+        reg.admit_peer(peer_id, addr.ip(), !inbound, &remote_hello, Instant::now())
             .map_err(|e| NodeError::Network(format!("peer rejected: {e:?}")))?;
         peers.insert(
             peer_id,
@@ -1567,15 +1738,21 @@ async fn run_peer(
                                 }
                             }
                             if !new_ids.is_empty() {
-                                if let Ok(BodySyncPlan::NeedBodies { missing_block_ids, .. }) =
-                                    node.plan_body_sync().await
-                                {
-                                    for bid in missing_block_ids.into_iter().take(4) {
-                                        let _ = out_tx.try_send(Envelope {
-                                            req_id: node.net.next_req_id(),
-                                            msg: NetMessage::GetBlock(bid),
-                                        });
+                                match node.plan_body_sync().await {
+                                    Ok(BodySyncPlan::NeedBodies { missing_block_ids, .. })
+                                    | Ok(BodySyncPlan::DeepReorgNeedsReplay { missing_block_ids, .. }) => {
+                                        if missing_block_ids.is_empty() {
+                                            let _ = node.apply_ready_bodies().await;
+                                        } else {
+                                            for bid in missing_block_ids.into_iter().take(4) {
+                                                let _ = out_tx.try_send(Envelope {
+                                                    req_id: node.net.next_req_id(),
+                                                    msg: NetMessage::GetBlock(bid),
+                                                });
+                                            }
+                                        }
                                     }
+                                    _ => {}
                                 }
                             }
                         }
@@ -1589,8 +1766,36 @@ async fn run_peer(
                         }
                     }
                     NetMessage::Block { block_id, raw_block } => {
-                        if let Ok(Some(hdr)) = node.ingest_block(block_id, raw_block).await {
-                            node.net.broadcast_except(Some(peer_id), NetMessage::Headers(vec![hdr]));
+                        node.net
+                            .in_flight_blocks
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&block_id);
+                        node.net
+                            .registry
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .record_peer_contact(peer_id, None, unix_now_secs());
+                        match node.ingest_block(block_id, raw_block).await {
+                            Ok(Some(hdr)) => {
+                                node.net.broadcast_except(Some(peer_id), NetMessage::Headers(vec![hdr]));
+                            }
+                            Ok(None) => {}
+                            Err(NodeError::Sync(SyncError::Storage(ref se)))
+                                if matches!(se, StorageError::BodyMismatch | StorageError::Codec(_)) =>
+                            {
+                                // Bad wire body: penalize sender modestly; NEVER poison valid header (K01/K05)
+                                let banned = node
+                                    .net
+                                    .registry
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_abuse(peer_id, upow_net::AbuseKind::InvalidWire, Instant::now());
+                                if banned {
+                                    break;
+                                }
+                            }
+                            Err(_) => {}
                         }
                     }
                     NetMessage::InvTx(items) => {
@@ -1615,8 +1820,12 @@ async fn run_peer(
                     NetMessage::Tx { raw_tx_framed, .. } => {
                         let _ = node.submit_raw_tx(raw_tx_framed, Some(peer_id)).await;
                     }
-                    NetMessage::NotFound { reason, .. } => {
-                        let _ = reason;
+                    NetMessage::NotFound { id, .. } => {
+                        node.net
+                            .in_flight_blocks
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&id);
                     }
                     NetMessage::Reject { code, .. } => {
                         let _ = (code, RejectCode::Malformed, NotFoundReason::Unknown);
@@ -1769,12 +1978,39 @@ fn store_actor_loop(
     configured_peer_count: usize,
     boot_id: String,
     event_log: Arc<Mutex<NodeEventLog>>,
+    net: Arc<NetShared>,
     _data_dir_lock: std::fs::File,
 ) {
     let manifest = ChainManifest::active_network();
     let sync = SyncEngine::new(manifest.clone(), archive_enabled);
     let mut mempool = Mempool::new(mempool_cfg, store.tip().block_id, store.tip().height);
+    let data_dir = store
+        .db_path()
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::Path::new(".").to_path_buf());
+    // Clean up any interrupted deep-reorg staging dirs left from a prior crash (K03)
+    if let Ok(entries) = std::fs::read_dir(&data_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("upow-deep-replay-") && entry.path().is_dir() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let mempool_snapshot_path = data_dir.join("mempool.bin");
+    let (mp_loaded, mp_dropped) =
+        mempool.load_and_revalidate(&mempool_snapshot_path, &store, Instant::now());
+    if mp_loaded > 0 || mp_dropped > 0 {
+        event_log.lock().unwrap_or_else(|e| e.into_inner()).push(
+            &boot_id,
+            "mempool_restored",
+            serde_json::json!({ "admitted": mp_loaded, "rejected": mp_dropped }),
+        );
+    }
     let mut last_mp_event_seq: u64 = 0;
+    let mut last_wal_checkpoint = Instant::now();
+    let mut last_mempool_save = Instant::now();
 
     let now_unix = || -> u64 {
         clock_override
@@ -1803,7 +2039,126 @@ fn store_actor_loop(
         let spool = spool_slot.as_ref().expect("spool_slot always populated");
         let sync = sync_slot.as_mut().expect("sync_slot always populated");
         match cmd {
-            ActorCmd::Shutdown => break,
+            ActorCmd::Shutdown => {
+                let _ = mempool.save_snapshot(&mempool_snapshot_path);
+                let _ = store.checkpoint_wal();
+                break;
+            }
+            ActorCmd::DrainDeferredAndOrphans => {
+                let ts_now = now_unix();
+                let mut to_admit = sync.deferred_future.drain_ready(ts_now);
+                while let Some(item) = sync.released_orphan_headers.pop_front() {
+                    to_admit.push(item);
+                    if to_admit.len() >= 64 {
+                        break;
+                    }
+                }
+                for (hdr, peer) in to_admit {
+                    let _ = sync.admit_header(
+                        store,
+                        &scheduler,
+                        hdr,
+                        peer,
+                        ts_now,
+                        PowPriority::SyncActive,
+                    );
+                }
+                if last_wal_checkpoint.elapsed() >= Duration::from_secs(120) {
+                    let _ = store.checkpoint_wal();
+                    last_wal_checkpoint = Instant::now();
+                }
+                if last_mempool_save.elapsed() >= Duration::from_secs(60) {
+                    let _ = mempool.save_snapshot(&mempool_snapshot_path);
+                    last_mempool_save = Instant::now();
+                }
+            }
+            ActorCmd::NetworkHashrate { reply } => {
+                let now_u = now_unix();
+                let tip = store.tip().clone();
+                let target_s = upow_primitives::TARGET_BLOCK_SPACING_SECS.max(1) as u64;
+                let window_secs = 7200u64; // 2-hour rolling wall-clock window
+                let since_u = now_u.saturating_sub(window_secs);
+                let tip_age = now_u.saturating_sub(tip.timestamp);
+                let live_rows = store
+                    .list_live_observed_blocks_since(since_u, 1024)
+                    .unwrap_or_default();
+                let header_rows = store.list_recent_header_work(120).unwrap_or_default();
+                let last_obs = live_rows.last().map(|r| r.1);
+
+                // Historical header-based sample (always clearly labeled with its height window)
+                let (last_active_sample_hps, last_active_sample_window, actual_avg_block_secs) =
+                    if header_rows.len() >= 2 {
+                        let first = &header_rows[0];
+                        let last = &header_rows[header_rows.len() - 1];
+                        let dt = last.1.saturating_sub(first.1);
+                        let sum_w: f64 = header_rows
+                            .iter()
+                            .skip(1)
+                            .map(|r| {
+                                let b = r.2.to_be_bytes_64();
+                                u128::from_be_bytes(b[48..64].try_into().unwrap_or([0u8; 16])) as f64
+                            })
+                            .sum();
+                        let blocks = (header_rows.len() - 1) as f64;
+                        let hps = if dt >= 10 { Some(sum_w / (dt as f64)) } else { None };
+                        let avg = if dt > 0 { Some((dt as f64) / blocks) } else { None };
+                        (hps, Some(format!("{}–{}", first.0, last.0)), avg)
+                    } else {
+                        (None, None, None)
+                    };
+
+                let stale_threshold = target_s.saturating_mul(6); // 12 minutes at 120s target
+                let (display_state, estimated_hps, observed_window_work_per_sec, confidence) =
+                    if tip.height == 0 {
+                        ("no_recent_blocks".into(), None, None, "none".into())
+                    } else if live_rows.len() >= 3 {
+                        let first_obs = live_rows[0].1;
+                        let last_obs_t = live_rows[live_rows.len() - 1].1;
+                        // Decay naturally using max(observed_span, now - first_obs) so silent gaps decay!
+                        let span_s = now_u.saturating_sub(first_obs).max(last_obs_t.saturating_sub(first_obs)).max(target_s);
+                        let sum_w: f64 = live_rows
+                            .iter()
+                            .map(|r| {
+                                let b = r.3.to_be_bytes_64();
+                                u128::from_be_bytes(b[48..64].try_into().unwrap_or([0u8; 16])) as f64
+                            })
+                            .sum();
+                        let obs_wps = sum_w / (span_s as f64);
+                        if now_u.saturating_sub(last_obs_t) > stale_threshold {
+                            ("no_recent_blocks".into(), None, Some(obs_wps), "low".into())
+                        } else {
+                            let conf = if live_rows.len() >= 12 { "high" } else { "medium" };
+                            ("live".into(), Some(obs_wps), Some(obs_wps), conf.into())
+                        }
+                    } else if tip_age > stale_threshold {
+                        ("no_recent_blocks".into(), None, None, "none".into())
+                    } else {
+                        ("estimating".into(), last_active_sample_hps, None, "low".into())
+                    };
+
+                let storage_health = if store.is_poisoned() {
+                    "poisoned"
+                } else {
+                    "healthy"
+                };
+                let _ = reply.send(Ok(NetworkHashrateView {
+                    display_state,
+                    estimated_hps,
+                    observed_window_work_per_sec,
+                    last_active_sample_hps,
+                    last_active_sample_window,
+                    sample_count: live_rows.len(),
+                    window_secs,
+                    tip_height: tip.height,
+                    tip_age_secs: tip_age,
+                    last_observed_unix: last_obs,
+                    target_block_spacing_secs: target_s,
+                    actual_avg_block_secs,
+                    confidence,
+                    source_health: storage_health.into(),
+                    scope_note: "Estimated from locally observed block arrivals in a rolling 2-hour wall-clock window; silence does not prove zero hashing.".into(),
+                }));
+            }
             ActorCmd::Status { peer_count, reply } => {
                 let s = sync.status(store, spool);
                 let ready = !store.is_poisoned()
@@ -1814,6 +2169,18 @@ fn store_actor_loop(
                     &s.active_tip.id,
                     s.candidate_header_tip.as_ref(),
                 );
+                let storage_health = if store.is_poisoned() {
+                    "poisoned".to_string()
+                } else if last_prune_error.is_some() {
+                    "degraded".to_string()
+                } else {
+                    "healthy".to_string()
+                };
+                let stalled = s
+                    .candidate_header_tip
+                    .as_ref()
+                    .is_some_and(|c| c.id != s.active_tip.id)
+                    && peer_count == 0;
                 let _ = reply.send(Ok(NodeStatusView {
                     network: manifest.network_name.into(),
                     chain_id: manifest.chain_id.to_hex(),
@@ -1842,6 +2209,15 @@ fn store_actor_loop(
                     prune_error_count,
                     boot_id: boot_id.clone(),
                     sync_stage,
+                    active_nodes_count: peer_count,
+                    active_nodes_scope: "directly_connected_excluding_self".into(),
+                    best_peer_work_hex: String::new(),
+                    last_fresh_contact_unix: None,
+                    storage_health,
+                    stalled,
+                    target_block_spacing_secs: upow_primitives::TARGET_BLOCK_SPACING_SECS.max(1) as u64,
+                    daa_elapsed_secs: store.tip().daa_clock.elapsed_secs,
+                    daa_mtp_secs: store.tip().daa_clock.mtp_secs,
                 }));
             }
             ActorCmd::ChainTip { reply } => {
@@ -1956,6 +2332,41 @@ fn store_actor_loop(
                         None => (None, None),
                     };
                     let mut hint_on_active: Option<bool> = None;
+
+                    // O(1) disk-backed `tx_index` lookup removes the old 512-block ambiguity (O04/O05)
+                    if let Some(entry) = store.lookup_tx_index(&txid)? {
+                        let on_active = store.get_active_block_id_at(entry.height)? == Some(entry.block_id);
+                        hint_on_active = hint_block_id.map(|hb| hb == entry.block_id && on_active);
+                        if on_active {
+                            let h_ts = store
+                                .get_header_info(&entry.block_id)?
+                                .map(|i| i.header.timestamp);
+                            let conf = tip_h.saturating_sub(entry.height).saturating_add(1);
+                            let bid_hex = entry.block_id.to_hex();
+                            return Ok(TxStatusView {
+                                txid: txid.to_hex(),
+                                status: "confirmed".into(),
+                                block_id: Some(bid_hex.clone()),
+                                block_height: Some(entry.height),
+                                confirmations: conf,
+                                in_mempool: false,
+                                hint_block_on_active_chain: hint_on_active,
+                                tip_id: tip_id.to_hex(),
+                                tip_height: tip_h,
+                                state_version,
+                                pruned_below_height: pruned_below,
+                                scanned_from_height: entry.height,
+                                scanned_to_height: entry.height,
+                                confirmation_depth: conf,
+                                first_confirmed_block_height: Some(entry.height),
+                                first_confirmed_block_id: Some(bid_hex),
+                                first_confirmed_block_time: h_ts,
+                                mempool_admitted_unix_ms: mp_admitted_ms,
+                                mempool_last_event: mp_last_event,
+                                mempool_last_reason: mp_last_reason,
+                            });
+                        }
+                    }
 
                     // An existing output supplies an inclusion hint even beyond the rolling scan.
                     // A missing output never implies that a transaction was not confirmed.
@@ -2200,7 +2611,6 @@ fn store_actor_loop(
                 limit,
                 reply,
             } => {
-                const MAX_ACTIVITY_SCAN_BLOCKS: u64 = 20_000;
                 let res = (|| -> Result<OwnerActivityPageView, NodeError> {
                     if !matches!(
                         direction.as_str(),
@@ -2214,110 +2624,96 @@ fn store_actor_loop(
                     let sv = store.state_version();
                     let pruned_below = store.pruned_below_height();
                     let capped_limit = limit.clamp(1, 100);
-                    let floor_h = pruned_below
-                        .saturating_add(1)
-                        .max(tip_h.saturating_sub(MAX_ACTIVITY_SCAN_BLOCKS.saturating_sub(1)));
-                    let mut history_complete = pruned_below == 0 && floor_h <= 1;
-                    let mut history_from_height = tip_h;
-                    let mut matched: Vec<OwnerActivityItem> = Vec::new();
                     let need_count = offset.saturating_add(capped_limit).saturating_add(1);
+                    let history_complete = pruned_below == 0;
+                    let history_from_height = if tip_h == 0 {
+                        0
+                    } else {
+                        pruned_below.saturating_add(1).min(tip_h)
+                    };
 
-                    for h in (floor_h..=tip_h).rev() {
-                        if h == 0 {
-                            continue;
+                    // Indexed Schema v3 owner_history lookup covering v1 and v2 inputs/outputs (O04/O05).
+                    // Rows are ordered by `(height DESC, tx_ord DESC, direction ASC)`, so a single tx
+                    // with both outgoing (1) and change/incoming (0) rows stays contiguous.
+                    let mut matched: Vec<OwnerActivityItem> = Vec::new();
+                    let mut cur_key: Option<(u64, u64, Hash384)> = None;
+                    let mut cur_in: u128 = 0;
+                    let mut cur_out: u128 = 0;
+
+                    let flush_entry = |key: (u64, u64, Hash384),
+                                       rec_sum: u128,
+                                       spent_sum: u128,
+                                       out: &mut Vec<OwnerActivityItem>|
+                     -> Result<(), NodeError> {
+                        let (h, _ord, tid) = key;
+                        let Some(txi) = store.lookup_tx_index(&tid)? else {
+                            return Ok(());
+                        };
+                        let on_active = store.get_active_block_id_at(h)? == Some(txi.block_id);
+                        if !on_active {
+                            return Ok(());
                         }
-                        history_from_height = h;
-                        let Some(bid) = store.get_active_block_id_at(h)? else {
-                            history_complete = false;
-                            continue;
+                        let kind = if txi.tx_kind == 1 {
+                            "reward"
+                        } else if spent_sum > 0 {
+                            "outgoing"
+                        } else {
+                            "incoming"
                         };
-                        let Some(raw) = store.get_block_bytes(&bid)? else {
-                            history_complete = false;
-                            continue;
-                        };
-                        let Ok(blk) = Block::decode(&raw) else {
-                            history_complete = false;
-                            continue;
-                        };
-                        let spent_by_ord = store.get_block_spent_by_tx_ord(&bid).ok();
-                        let bid_hex = bid.to_hex();
-                        for (ord, tx) in blk.transactions.iter().enumerate() {
-                            let (kind, net_i128, received_u64, fee_u64, burn_u64) = match &tx.body {
-                                TxBody::Coinbase(cb) => {
-                                    let rec = cb
-                                        .outputs
-                                        .iter()
-                                        .filter(|o| o.owner == owner)
-                                        .map(|o| o.amount)
-                                        .sum::<u64>();
-                                    if rec == 0 {
-                                        continue;
-                                    }
-                                    ("reward", i128::from(rec), rec, 0u64, 0u64)
-                                }
-                                TxBody::Normal(nb) => {
-                                    let rec = nb
-                                        .outputs
-                                        .iter()
-                                        .filter(|o| o.owner == owner)
-                                        .map(|o| o.amount)
-                                        .sum::<u64>();
-                                    let (spent, authorized_from_undo) = match spent_by_ord
-                                        .as_ref()
-                                        .and_then(|m| m.get(&ord))
-                                    {
-                                        Some(inputs) => {
-                                            let s = inputs
-                                                .iter()
-                                                .filter(|(own, _)| *own == owner)
-                                                .map(|(_, amt)| *amt)
-                                                .sum::<u64>();
-                                            (s, s > 0)
-                                        }
-                                        None => {
-                                            let auth = tx
-                                                .witness
-                                                .groups
-                                                .iter()
-                                                .any(|g| owner_commitment(&g.public_key) == owner);
-                                            (0u64, auth)
-                                        }
-                                    };
-                                    if rec == 0 && spent == 0 && !authorized_from_undo {
-                                        continue;
-                                    }
-                                    let net = i128::from(rec) - i128::from(spent);
-                                    let k = if authorized_from_undo || spent > 0 || net < 0 {
-                                        "outgoing"
-                                    } else {
-                                        "incoming"
-                                    };
-                                    (k, net, rec, nb.fee, nb.burn)
-                                }
-                            };
-                            if direction != "all" && direction != kind {
-                                continue;
-                            }
-                            let Ok(body_bytes) = tx.body.encode() else {
-                                continue;
-                            };
-                            matched.push(OwnerActivityItem {
-                                txid: tx_id(&body_bytes).to_hex(),
-                                kind: kind.to_string(),
-                                net_atomic: net_i128.to_string(),
-                                received_atomic: received_u64.to_string(),
-                                height: h,
-                                block_id: bid_hex.clone(),
-                                confirmations: tip_h.saturating_sub(h).saturating_add(1),
-                                fee_atomic: fee_u64.to_string(),
-                                burn_atomic: burn_u64.to_string(),
-                            });
-                            if matched.len() >= need_count {
-                                break;
-                            }
+                        if direction != "all" && direction != kind {
+                            return Ok(());
                         }
-                        if matched.len() >= need_count {
+                        let net_i128 = (rec_sum as i128) - (spent_sum as i128);
+                        out.push(OwnerActivityItem {
+                            txid: tid.to_hex(),
+                            kind: kind.to_string(),
+                            net_atomic: net_i128.to_string(),
+                            received_atomic: rec_sum.min(u128::from(u64::MAX)).to_string(),
+                            height: h,
+                            block_id: txi.block_id.to_hex(),
+                            confirmations: tip_h.saturating_sub(h).saturating_add(1),
+                            fee_atomic: txi.fee.to_string(),
+                            burn_atomic: txi.burn.to_string(),
+                        });
+                        Ok(())
+                    };
+
+                    let mut db_offset = 0usize;
+                    let mut exhausted = false;
+                    while !exhausted && matched.len() < need_count {
+                        let (rows, total_rows, _, _, _) =
+                            store.list_owner_history_page(&owner, None, db_offset, 200)?;
+                        if rows.is_empty() {
                             break;
+                        }
+                        db_offset = db_offset.saturating_add(rows.len());
+                        if (db_offset as u64) >= total_rows {
+                            exhausted = true;
+                        }
+                        for row in rows {
+                            let key = (row.height, row.tx_ord, row.txid);
+                            if let Some(prev) = cur_key {
+                                if prev != key {
+                                    flush_entry(prev, cur_in, cur_out, &mut matched)?;
+                                    cur_in = 0;
+                                    cur_out = 0;
+                                    if matched.len() >= need_count {
+                                        cur_key = None;
+                                        break;
+                                    }
+                                }
+                            }
+                            cur_key = Some(key);
+                            if row.direction == 1 {
+                                cur_out = cur_out.saturating_add(u128::from(row.amount_atomic));
+                            } else {
+                                cur_in = cur_in.saturating_add(u128::from(row.amount_atomic));
+                            }
+                        }
+                    }
+                    if let Some(last) = cur_key {
+                        if matched.len() < need_count {
+                            flush_entry(last, cur_in, cur_out, &mut matched)?;
                         }
                     }
 
@@ -2332,9 +2728,6 @@ fn store_actor_loop(
                     } else {
                         None
                     };
-                    if tip_h == 0 {
-                        history_from_height = 0;
-                    }
                     Ok(OwnerActivityPageView {
                         owner: owner.to_hex(),
                         tip_height: tip_h,
@@ -2361,63 +2754,33 @@ fn store_actor_loop(
                     let tip_id = tip.block_id;
                     let pruned_below = store.pruned_below_height();
                     let cap = limit.clamp(1, 50);
-                    let start_h = before_height
-                        .map(|b| b.saturating_sub(1).min(tip_h))
-                        .unwrap_or(tip_h);
-                    let mut blocks = Vec::with_capacity(cap);
-                    let mut h_opt = Some(start_h);
-                    while blocks.len() < cap {
-                        let Some(h) = h_opt else { break };
-                        if let Some(bid) = store.get_active_block_id_at(h)? {
-                            let hdr = store.get_header_info(&bid)?;
-                            let raw_opt = store.get_block_bytes(&bid)?;
-                            let pruned = store.is_block_pruned(&bid)? || (raw_opt.is_none() && h > 0 && h <= pruned_below);
-                            let (tx_count, raw_bytes, miner_owner_hex, reward_atomic) =
-                                match raw_opt {
-                                    Some(raw) => {
-                                        let len = raw.len();
-                                        if let Ok(blk) = Block::decode(&raw) {
-                                            let (m, r) = blk
-                                                .transactions
-                                                .first()
-                                                .and_then(|tx| match &tx.body {
-                                                    TxBody::Coinbase(cb) => {
-                                                        let total: u64 = cb
-                                                            .outputs
-                                                            .iter()
-                                                            .fold(0u64, |acc, o| acc.saturating_add(o.amount));
-                                                        cb.outputs
-                                                            .first()
-                                                            .map(|o| (o.owner.to_hex(), total.to_string()))
-                                                    }
-                                                    _ => None,
-                                                })
-                                                .map(|(m, r)| (Some(m), Some(r)))
-                                                .unwrap_or((None, None));
-                                            (Some(blk.transactions.len()), Some(len), m, r)
-                                        } else {
-                                            (None, Some(len), None, None)
-                                        }
-                                    }
-                                    None => (None, None, None, None),
-                                };
-                            if let Some(hi) = hdr {
-                                blocks.push(RecentBlockSummary {
-                                    height: h,
-                                    block_id: bid.to_hex(),
-                                    parent_id: hi.header.parent_id.to_hex(),
-                                    timestamp: hi.header.timestamp,
-                                    cum_work_hex: hex::encode(hi.cum_work.to_be_bytes_64()),
-                                    target_hex: hex::encode(hi.header.target.0),
-                                    tx_count,
-                                    raw_bytes,
-                                    pruned,
-                                    miner_owner_hex,
-                                    reward_atomic,
-                                });
-                            }
-                        }
-                        h_opt = h.checked_sub(1);
+                    let before_inclusive = before_height.map(|b| b.saturating_sub(1).min(tip_h));
+                    let indexed = store.list_block_meta_recent(before_inclusive, cap)?;
+                    let mut blocks = Vec::with_capacity(indexed.len());
+                    for bm in indexed {
+                        let hi_opt = store.get_header_info(&bm.block_id)?;
+                        let pruned = bm.height > 0 && bm.height <= pruned_below;
+                        blocks.push(RecentBlockSummary {
+                            height: bm.height,
+                            block_id: bm.block_id.to_hex(),
+                            parent_id: hi_opt
+                                .as_ref()
+                                .map(|i| i.header.parent_id.to_hex())
+                                .unwrap_or_default(),
+                            timestamp: bm.header_timestamp,
+                            cum_work_hex: hex::encode(bm.cum_work.to_be_bytes_64()),
+                            target_hex: hi_opt
+                                .as_ref()
+                                .map(|i| hex::encode(i.header.target.0))
+                                .unwrap_or_default(),
+                            tx_count: Some(bm.tx_count as usize),
+                            raw_bytes: Some(bm.raw_bytes as usize),
+                            pruned,
+                            miner_owner_hex: bm.miner_owner.map(|o| o.to_hex()),
+                            reward_atomic: Some(bm.reward_atomic.to_string()),
+                            total_fees_atomic: bm.total_fees.to_string(),
+                            total_burn_atomic: bm.total_burn.to_string(),
+                        });
                     }
                     Ok(RecentBlocksPageView {
                         tip_height: tip_h,
@@ -2666,6 +3029,28 @@ fn store_actor_loop(
                             freelist_count: st.freelist_count,
                             allocated_bytes: st.allocated_bytes,
                             reusable_bytes: st.reusable_bytes,
+                            canonical_chain_bytes: st.canonical_chain_bytes,
+                            archive_storage_bytes: if archive_enabled {
+                                Some(
+                                    st.db_file_bytes
+                                        .saturating_add(st.wal_file_bytes)
+                                        .saturating_add(st.shm_file_bytes)
+                                        .saturating_add(spool.used_bytes()),
+                                )
+                            } else {
+                                None
+                            },
+                            pruned_storage_bytes: if !archive_enabled {
+                                Some(
+                                    st.db_file_bytes
+                                        .saturating_add(st.wal_file_bytes)
+                                        .saturating_add(st.shm_file_bytes)
+                                        .saturating_add(spool.used_bytes()),
+                                )
+                            } else {
+                                None
+                            },
+                            measured_at_unix: now_unix(),
                             last_prune_error: last_prune_error.clone(),
                             prune_error_count,
                         });
@@ -2717,6 +3102,28 @@ fn store_actor_loop(
                     ) {
                         Ok(HeaderAdmitOutcome::Verified { block_id, .. }) => {
                             verified_ids.push(block_id);
+                            // Iteratively admit any orphan children unlocked by this verified parent (O02)
+                            let mut released_limit = 64usize;
+                            while released_limit > 0 {
+                                let Some((child_hdr, child_peer)) =
+                                    sync.released_orphan_headers.pop_front()
+                                else {
+                                    break;
+                                };
+                                released_limit -= 1;
+                                if let Ok(HeaderAdmitOutcome::Verified {
+                                    block_id: child_id, ..
+                                }) = sync.admit_header(
+                                    store,
+                                    &scheduler,
+                                    child_hdr,
+                                    child_peer,
+                                    ts_now,
+                                    PowPriority::SyncActive,
+                                ) {
+                                    verified_ids.push(child_id);
+                                }
+                            }
                         }
                         Ok(_) => {}
                         Err(e) => {
@@ -2729,7 +3136,7 @@ fn store_actor_loop(
             }
             ActorCmd::IngestBlock { block, reply } => {
                 let ready_plan =
-                    (|| -> Result<Option<(BlockHeader, u64, Vec<Hash384>)>, NodeError> {
+                    (|| -> Result<Option<(BlockHeader, u64, Vec<Hash384>, bool)>, NodeError> {
                         if let Some((bid, raw_block)) = block {
                             if raw_block.len() > MAX_BLOCK_BYTES {
                                 return Err(StorageError::Codec(
@@ -2778,7 +3185,41 @@ fn store_actor_loop(
                                 let header = store
                                     .get_header(last)?
                                     .ok_or(StorageError::NotFound("header"))?;
-                                Ok(Some((header, common_ancestor_height, branch_block_ids)))
+                                Ok(Some((
+                                    header,
+                                    common_ancestor_height,
+                                    branch_block_ids,
+                                    false,
+                                )))
+                            }
+                            BodySyncPlan::DeepReorgNeedsReplay {
+                                required_height,
+                                pruned_below,
+                                candidate_tip,
+                                full_chain_ids,
+                                missing_block_ids,
+                            } => {
+                                if !missing_block_ids.is_empty() {
+                                    event_log.lock().unwrap_or_else(|e| e.into_inner()).push(
+                                        &boot_id,
+                                        "deep_reorg_waiting_bodies",
+                                        serde_json::json!({
+                                            "required_height": required_height,
+                                            "pruned_below": pruned_below,
+                                            "target_tip_id": candidate_tip.block_id.to_hex(),
+                                            "target_height": candidate_tip.height,
+                                            "missing_blocks": missing_block_ids.len(),
+                                        }),
+                                    );
+                                    return Ok(None);
+                                }
+                                let Some(last) = full_chain_ids.last() else {
+                                    return Ok(None);
+                                };
+                                let header = store
+                                    .get_header(last)?
+                                    .ok_or(StorageError::NotFound("header"))?;
+                                Ok(Some((header, 0, full_chain_ids, true)))
                             }
                             _ => Ok(None),
                         }
@@ -2786,13 +3227,164 @@ fn store_actor_loop(
                 let res = match ready_plan {
                     Ok(None) => Ok(None),
                     Err(e) => Err(e),
-                    Ok(Some((hdr, common_ancestor_height, branch))) => {
+                    Ok(Some((hdr, _common_ancestor_height, branch, true))) => {
+                        // K03: Atomic deep-reorg replay in isolated staging DB, then safe swap.
+                        let st_mv = store_slot.take().unwrap();
+                        let sp_mv = spool_slot.take().unwrap();
+                        let sy_mv = sync_slot.take().unwrap();
+                        let db_path = st_mv.db_path().to_path_buf();
+                        let owner_idx = st_mv.owner_index_enabled();
+                        let old_tip = st_mv.tip().clone();
+                        let target_h = branch.len() as u64;
+                        let staging_parent = db_path
+                            .parent()
+                            .map(std::path::Path::to_path_buf)
+                            .unwrap_or_else(|| std::path::Path::new(".").to_path_buf());
+                        let sched_clone = scheduler.clone();
+                        let wres = scheduler.with_scratch_blocking(move |scratch| {
+                            let replay_res = crate::sync::replay_deep_reorg_from_archive(
+                                &staging_parent,
+                                profile,
+                                owner_idx,
+                                &old_tip,
+                                target_h,
+                                |h| {
+                                    let idx = (h as usize).saturating_sub(1);
+                                    let bid = *branch
+                                        .get(idx)
+                                        .ok_or_else(|| SyncError::ArchiveReplay("height out of bounds".into()))?;
+                                    if let Ok(Some(raw)) = st_mv.get_block_bytes(&bid) {
+                                        let blk = Block::decode(&raw)
+                                            .map_err(|e| SyncError::Storage(StorageError::Codec(e)))?;
+                                        if block_id(&blk.header.encode()) != bid {
+                                            return Err(SyncError::ArchiveReplay("store block id mismatch".into()));
+                                        }
+                                        return Ok(blk);
+                                    }
+                                    let blk = sp_mv.read_block(&bid)?;
+                                    if block_id(&blk.header.encode()) != bid {
+                                        return Err(SyncError::ArchiveReplay("spool block id mismatch".into()));
+                                    }
+                                    Ok(blk)
+                                },
+                                scratch,
+                            );
+                            let _ = sched_clone;
+                            (st_mv, sp_mv, sy_mv, replay_res)
+                        });
+                        match wres {
+                            Err(e) => {
+                                let _ = reply.send(Err(NodeError::Sync(SyncError::Pow(e))));
+                                break;
+                            }
+                            Ok((st_ret, sp_ret, sy_ret, Ok((stage_dir, new_tip, fp)))) => {
+                                spool_slot = Some(sp_ret);
+                                sync_slot = Some(sy_ret);
+                                let old_tip_id = st_ret.tip().block_id;
+                                let old_tip_h = st_ret.tip().height;
+                                // Close active store cleanly before atomic file swap
+                                drop(st_ret);
+                                let pre_reorg = db_path.with_extension("db.pre-reorg");
+                                let wal = std::path::PathBuf::from(format!("{}-wal", db_path.display()));
+                                let shm = std::path::PathBuf::from(format!("{}-shm", db_path.display()));
+                                let _ = std::fs::remove_file(&pre_reorg);
+                                let staged_db = stage_dir.path().join("chain.db");
+                                let swap_res: Result<SqliteChainStore, NodeError> = (|| {
+                                    std::fs::rename(&db_path, &pre_reorg)
+                                        .map_err(|e| NodeError::Network(format!("deep reorg backup rename: {e}")))?;
+                                    let _ = std::fs::remove_file(&wal);
+                                    let _ = std::fs::remove_file(&shm);
+                                    if let Err(e) = std::fs::rename(&staged_db, &db_path) {
+                                        let _ = std::fs::rename(&pre_reorg, &db_path);
+                                        return Err(NodeError::Network(format!("deep reorg promote rename: {e}")));
+                                    }
+                                    match SqliteChainStore::open_pilot(&db_path, profile, owner_idx) {
+                                        Ok(s) => {
+                                            let _ = std::fs::remove_file(&pre_reorg);
+                                            Ok(s)
+                                        }
+                                        Err(e) => {
+                                            let _ = std::fs::remove_file(&db_path);
+                                            let _ = std::fs::rename(&pre_reorg, &db_path);
+                                            Err(NodeError::from(e))
+                                        }
+                                    }
+                                })();
+                                drop(stage_dir);
+                                match swap_res {
+                                    Ok(reopened) => {
+                                        store_slot = Some(reopened);
+                                        let st_now = store_slot.as_mut().unwrap();
+                                        let _ = mempool.on_new_tip_committed(st_now, &[], Instant::now());
+                                        flush_mempool_events(&mempool, &mut last_mp_event_seq, &boot_id, &event_log);
+                                        if let Some(keep) = prune_horizon {
+                                            let _ = run_prune_checked(
+                                                st_now,
+                                                keep,
+                                                &mut last_prune_error,
+                                                &mut prune_error_count,
+                                                &boot_id,
+                                                &event_log,
+                                            );
+                                        }
+                                        event_log.lock().unwrap_or_else(|e| e.into_inner()).push(
+                                            &boot_id,
+                                            "deep_reorg_committed",
+                                            serde_json::json!({
+                                                "old_tip_height": old_tip_h,
+                                                "old_tip_id": old_tip_id.to_hex(),
+                                                "new_tip_height": new_tip.height,
+                                                "new_tip_id": new_tip.block_id.to_hex(),
+                                                "state_fingerprint": fp.to_hex(),
+                                            }),
+                                        );
+                                        publish_hello(st_now);
+                                        scheduler.bump_mining_epoch();
+                                        Ok(Some(hdr))
+                                    }
+                                    Err(e) => {
+                                        // Attempt to reopen original DB so actor remains usable
+                                        if let Ok(orig) = SqliteChainStore::open_pilot(&db_path, profile, owner_idx) {
+                                            store_slot = Some(orig);
+                                            Err(e)
+                                        } else {
+                                            let _ = reply.send(Err(e));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            Ok((st_ret, sp_ret, sy_ret, Err(e))) => {
+                                store_slot = Some(st_ret);
+                                spool_slot = Some(sp_ret);
+                                sync_slot = Some(sy_ret);
+                                event_log.lock().unwrap_or_else(|e| e.into_inner()).push(
+                                    &boot_id,
+                                    "deep_reorg_failed",
+                                    serde_json::json!({ "error": e.to_string() }),
+                                );
+                                Err(NodeError::Sync(e))
+                            }
+                        }
+                    }
+                    Ok(Some((hdr, common_ancestor_height, branch, false))) => {
                         let mut st_mv = store_slot.take().unwrap();
                         let sp_mv = spool_slot.take().unwrap();
                         let mut sy_mv = sync_slot.take().unwrap();
                         let old_tip_id = st_mv.tip().block_id;
                         let old_tip_h = st_mv.tip().height;
                         let is_reorg_op = common_ancestor_height < old_tip_h;
+                        // Capture outgoing active block IDs BEFORE shallow reorg commit (K04)
+                        let mut detached_ids = Vec::new();
+                        let mut missing_detached = 0usize;
+                        if is_reorg_op {
+                            for h in (common_ancestor_height + 1)..=old_tip_h {
+                                match st_mv.get_active_block_id_at(h) {
+                                    Ok(Some(id)) => detached_ids.push(id),
+                                    _ => missing_detached += 1,
+                                }
+                            }
+                        }
                         let sched_clone = scheduler.clone();
                         let wres = scheduler.with_scratch_blocking(move |scratch| {
                             let r = sy_mv.apply_spooled_branch(
@@ -2806,7 +3398,10 @@ fn store_actor_loop(
                             (st_mv, sp_mv, sy_mv, r)
                         });
                         match wres {
-                            Err(e) => Err(NodeError::Sync(SyncError::Pow(e))),
+                            Err(e) => {
+                                let _ = reply.send(Err(NodeError::Sync(SyncError::Pow(e))));
+                                break;
+                            }
                             Ok((st_ret, sp_ret, sy_ret, apply_res)) => {
                                 store_slot = Some(st_ret);
                                 spool_slot = Some(sp_ret);
@@ -2814,11 +3409,50 @@ fn store_actor_loop(
                                 let st_now = store_slot.as_mut().unwrap();
                                 let result = match apply_res {
                                     Ok(new_tip) => {
-                                        let mp_stats = mempool.on_new_tip_committed(
+                                        let mut mp_stats = mempool.on_new_tip_committed(
                                             st_now,
                                             &[],
                                             Instant::now(),
                                         );
+                                        let mut requeued_txids = Vec::new();
+                                        for id in detached_ids {
+                                            let block = st_now
+                                                .get_block_bytes(&id)
+                                                .ok()
+                                                .flatten()
+                                                .and_then(|raw| Block::decode(&raw).ok())
+                                                .filter(|blk| {
+                                                    upow_crypto::block_id(&blk.header.encode())
+                                                        == id
+                                                });
+                                            if let Some(blk) = block {
+                                                let ids = mempool.requeue_detached(
+                                                    st_now,
+                                                    &blk.transactions,
+                                                    Instant::now(),
+                                                    &mut mp_stats,
+                                                );
+                                                requeued_txids.extend(ids);
+                                            } else {
+                                                missing_detached += 1;
+                                            }
+                                        }
+                                        if !requeued_txids.is_empty() {
+                                            let inv_items: Vec<(Hash384, Hash384)> = requeued_txids
+                                                .into_iter()
+                                                .take(upow_net::MAX_INV_IDS)
+                                                .collect();
+                                            let inv_count = inv_items.len();
+                                            net.broadcast_except(None, NetMessage::InvTx(inv_items));
+                                            event_log
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .push(
+                                                    &boot_id,
+                                                    "reorg_requeued_inv",
+                                                    serde_json::json!({ "count": inv_count }),
+                                                );
+                                        }
                                         flush_mempool_events(
                                             &mempool,
                                             &mut last_mp_event_seq,
@@ -2843,6 +3477,7 @@ fn store_actor_loop(
                                                         "mempool_removed": mp_stats.removed_confirmed_or_invalid,
                                                         "mempool_requeued": mp_stats.requeued_detached,
                                                         "mempool_dropped": mp_stats.dropped_detached,
+                                                        "unavailable_detached_blocks": missing_detached,
                                                     }),
                                                 );
                                         }
@@ -2905,18 +3540,26 @@ fn store_actor_loop(
                 for i in 0..count {
                     let (tpl, exp_target, pow_limit) = {
                         let st_ref = store_slot.as_ref().unwrap();
-                        let ts = if let Some(base) = base_timestamp {
-                            base.saturating_add(i.saturating_mul(120))
-                                .max(st_ref.tip().timestamp.saturating_add(1))
-                        } else {
-                            st_ref.tip().timestamp.saturating_add(120)
-                        };
                         let recent = match st_ref.load_recent_timestamps() {
                             Ok(r) => r,
                             Err(e) => {
                                 err_opt = Some(e.into());
                                 break;
                             }
+                        };
+                        let mtp = upow_consensus::median_time_past(&recent)
+                            .unwrap_or(st_ref.tip().timestamp);
+                        #[cfg(test)]
+                        let ts = if let Some(base) = base_timestamp {
+                            base.saturating_add(i.saturating_mul(120))
+                                .max(mtp.saturating_add(1))
+                        } else {
+                            now_unix().max(mtp.saturating_add(1))
+                        };
+                        #[cfg(not(test))]
+                        let ts = {
+                            let _ = base_timestamp;
+                            now_unix().max(mtp.saturating_add(1))
                         };
                         let tpl =
                             mempool.build_mining_template(st_ref, &recent, miner_owner, i + 1, ts);
@@ -2985,8 +3628,9 @@ fn store_actor_loop(
                             break;
                         }
                         Err(e) => {
-                            err_opt = Some(NodeError::Sync(SyncError::Pow(e)));
-                            break;
+                            let _ = reply.send(Err(NodeError::Sync(SyncError::Pow(e))));
+                            // Store was moved into closure and dropped on WorkerStopped; exit cleanly.
+                            return;
                         }
                     }
                 }
@@ -3004,8 +3648,10 @@ fn store_actor_loop(
                         {
                             return Err(NodeError::NotReady);
                         }
-                        let ts = now_unix().max(store.tip().timestamp.saturating_add(1));
                         let recent = store.load_recent_timestamps()?;
+                        let mtp = upow_consensus::median_time_past(&recent)
+                            .unwrap_or(store.tip().timestamp);
+                        let ts = now_unix().max(mtp.saturating_add(1));
                         let extra_nonce = rand::rngs::OsRng.next_u64();
                         let tpl = mempool.build_mining_template_with_payouts(
                             store,
@@ -3040,8 +3686,10 @@ fn store_actor_loop(
                         {
                             return Err(NodeError::NotReady);
                         }
-                        let ts = now_unix().max(store.tip().timestamp.saturating_add(1));
                         let recent = store.load_recent_timestamps()?;
+                        let mtp = upow_consensus::median_time_past(&recent)
+                            .unwrap_or(store.tip().timestamp);
+                        let ts = now_unix().max(mtp.saturating_add(1));
                         let extra_nonce = rand::rngs::OsRng.next_u64();
                         let tpl = mempool.build_mining_template(
                             store,
@@ -3086,6 +3734,8 @@ fn store_actor_loop(
                 match wres {
                     Err(e) => {
                         let _ = reply.send(Err(NodeError::Sync(SyncError::Pow(e))));
+                        // Store was moved into closure and dropped on WorkerStopped; exit cleanly.
+                        break;
                     }
                     Ok((st_ret, apply_res)) => {
                         store_slot = Some(st_ret);

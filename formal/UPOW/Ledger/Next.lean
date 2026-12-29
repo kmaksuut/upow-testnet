@@ -2,55 +2,65 @@ import Mathlib.Tactic
 
 namespace UPOW.Next
 
+/-- Blocks per annual emission era (365.25 days at 120s target spacing). -/
+def ERA : Nat := 262980
+
+/-- Authoritative `UPOW-TESTNET-2` 6-year smooth annual step-down emission schedule (in uni).
+    Era 1: 1000, Era 2: 700, Era 3: 500, Era 4: 350, Era 5: 240, Era 6: 160, Tail: 100 UPOW.
+    Genesis (h = 0) pays 0. No premine, no founder allocation, uncapped duration. -/
 def reward (h : Nat) : Nat :=
-  if h = 0 then 0 else if h ≤ 525960 then 100000000000 else
-  if h ≤ 1051920 then 50000000000 else if h ≤ 1577880 then 25000000000 else
-  if h ≤ 2103840 then 12500000000 else 10000000000
+  if h = 0 then 0 else
+  if h ≤ 262980 then 100000000000 else
+  if h ≤ 525960 then 70000000000 else
+  if h ≤ 788940 then 50000000000 else
+  if h ≤ 1051920 then 35000000000 else
+  if h ≤ 1314900 then 24000000000 else
+  if h ≤ 1577880 then 16000000000 else
+  10000000000
 
+/-- Exact cumulative gross subsidy issued across heights `1..=h` in atomic units (`uni`). -/
 def issued (h : Nat) : Nat :=
-  if h ≤ 525960 then h * 100000000000 else
-  if h ≤ 1051920 then 52596000000000000 + (h - 525960) * 50000000000 else
-  if h ≤ 1577880 then 78894000000000000 + (h - 1051920) * 25000000000 else
-  if h ≤ 2103840 then 92043000000000000 + (h - 1577880) * 12500000000 else
-  98617500000000000 + (h - 2103840) * 10000000000
+  if h ≤ 262980 then h * 100000000000 else
+  if h ≤ 525960 then 26298000000000000 + (h - 262980) * 70000000000 else
+  if h ≤ 788940 then 44706600000000000 + (h - 525960) * 50000000000 else
+  if h ≤ 1051920 then 57855600000000000 + (h - 788940) * 35000000000 else
+  if h ≤ 1314900 then 67059900000000000 + (h - 1051920) * 24000000000 else
+  if h ≤ 1577880 then 73371420000000000 + (h - 1314900) * 16000000000 else
+  77579100000000000 + (h - 1577880) * 10000000000
 
-theorem step (h : Nat) : issued (h+1) = issued h + reward (h+1) := by
+theorem genesis_zero : reward 0 = 0 := by unfold reward; norm_num
+
+theorem step (h : Nat) : issued (h + 1) = issued h + reward (h + 1) := by
   unfold issued reward
   split_ifs <;> first | contradiction | omega
 
-theorem tail (h : Nat) (hh : 2103840 < h) : reward h = 10000000000 := by
+theorem tail (h : Nat) (hh : 1577880 < h) : reward h = 10000000000 := by
   unfold reward
   split_ifs <;> omega
 
+theorem era_boundary_1 : reward 262980 = 100000000000 ∧ reward 262981 = 70000000000 := by unfold reward; norm_num
+theorem era_boundary_2 : reward 525960 = 70000000000 ∧ reward 525961 = 50000000000 := by unfold reward; norm_num
+theorem era_boundary_3 : reward 788940 = 50000000000 ∧ reward 788941 = 35000000000 := by unfold reward; norm_num
+theorem era_boundary_4 : reward 1051920 = 35000000000 ∧ reward 1051921 = 24000000000 := by unfold reward; norm_num
+theorem era_boundary_5 : reward 1314900 = 24000000000 ∧ reward 1314901 = 16000000000 := by unfold reward; norm_num
+theorem era_boundary_6 : reward 1577880 = 16000000000 ∧ reward 1577881 = 10000000000 := by unfold reward; norm_num
+
+theorem at_transition : issued 1577880 = 77579100000000000 := by unfold issued; norm_num
+
 theorem no_cap (bound : Nat) : ∃ h, bound < issued h := by
-  refine ⟨2103841 + bound, ?_⟩
+  refine ⟨1577881 + bound, ?_⟩
   unfold issued
   split_ifs <;> omega
 
-theorem fits (h : Nat) (hh : h < 2^64) : issued h < 2^128 := by
+/-- Aggregate supply fits cleanly inside Rust `u128` for every 64-bit block height. -/
+theorem fits_u128 (h : Nat) (hh : h < 2^64) : issued h < 2^128 := by
   unfold issued
   split_ifs <;> omega
 
-theorem at_transition : issued 2103840 = 98617500000000000 := by decide
+/-- Even at 50 years (13,149,000 blocks), cumulative gross issuance stays below 3% of `i64::MAX`. -/
+theorem fifty_years_within_i64 : issued 13149000 < 2^63 - 1 := by unfold issued; norm_num
 
-theorem relay_conservation (a b c pay fee : Nat)
-    (ha : pay + fee ≤ a) (hb : pay ≤ b) :
-    (a - (pay + fee)) + (b - pay + (pay + fee)) + (c + pay) = a + b + c := by
-  omega
-
-theorem split_feasible (n ab bd ac cd : Nat) (positive : 0 < n) :
-    (0 < n ∧ n - min (min n ab) bd ≤ min ac cd) ↔
-    n ≤ min ab bd + min ac cd := by
-  omega
-
-theorem split_conservation (n ab bd : Nat) :
-    min (min n ab) bd + (n - min (min n ab) bd) = n := by
-  omega
-
-theorem response_window (confirmed next delay : Nat)
-    (within : next < confirmed + delay) :
-    ¬ confirmed + delay ≤ next := by omega
-
+/-- Minimum fee per framed transaction size: `ceil(bytes / 4096)` uni. -/
 def minimumFee (bytes : Nat) : Nat := (bytes + 4095) / 4096
 
 theorem fee_positive (bytes : Nat) (h : 0 < bytes) : 0 < minimumFee bytes := by

@@ -14,22 +14,26 @@ use thiserror::Error;
 use upow_crypto::{
     auth_message, block_id, hashlock_digest, htlc_owner_commitment, multisig_owner_commitment,
     owner_commitment, revocable_delay_owner_commitment, sha3_384, timelock_owner_commitment,
-    tx_id, tx_merkle_root, witness_id, witness_merkle_root, InputRecord, MlDsa44PublicKey,
-    MlDsa44Signature,
+    tx_id, tx_merkle_root, verify_mldsa44_cached, witness_id, witness_merkle_root, InputRecord,
+    MlDsa44PublicKey, MlDsa44Signature,
 };
 use upow_pow::VerifiedHeaderToken;
 use upow_primitives::{
     validate_block_structure, Block, BlockHeader, ByteWriter, ExtendedAuthGroup, Hash256, Hash384,
-    Target256, TxBody, COINBASE_MATURITY, ACTIVE_CHAIN_ID_BYTES, LOCK_MODE_ABSOLUTE_HEIGHT,
-    LOCK_MODE_RELATIVE_HEIGHT, MAX_BLOCK_BYTES, MTP_WINDOW, NETWORK_NAME, MAX_AMOUNT,
-    OutPoint, PROTOCOL_VERSION, TX_VERSION_V2, U512,
+    Target256, TxBody, ACTIVE_CHAIN_ID_BYTES, COINBASE_MATURITY, DAA_HALF_LIFE_SECS,
+    DAA_MAX_MTP_STEP_SECS, LOCK_MODE_ABSOLUTE_HEIGHT, LOCK_MODE_RELATIVE_HEIGHT, MAX_AMOUNT,
+    MAX_BLOCK_BYTES, MTP_WINDOW, NETWORK_NAME, OutPoint, PROTOCOL_VERSION, PUBLIC_TESTNET,
+    TX_VERSION_V2, U512,
 };
 
-use crate::difficulty::{expected_next_target, median_time_past};
+use crate::difficulty::{
+    advance_daa_clock, expected_legacy_asert_target, expected_next_target_daa03, median_time_past,
+    DaaClockState,
+};
 use crate::genesis::pilot_genesis_block;
 use crate::monetary::block_subsidy;
 
-const UNDO_CHECKSUM_DOMAIN: &[u8] = b"UPOW-UNDO-v1";
+const UNDO_CHECKSUM_DOMAIN: &[u8] = b"UPOW-UNDO-v2";
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ConsensusError {
@@ -147,6 +151,10 @@ pub struct ChainManifest {
     pub genesis_id: Hash384,
     pub genesis_timestamp: u64,
     pub pow_limit: Target256,
+    pub base_target: Target256,
+    pub uses_daa03: bool,
+    pub daa_half_life_secs: i128,
+    pub daa_max_mtp_step_secs: u64,
 }
 
 impl ChainManifest {
@@ -159,6 +167,34 @@ impl ChainManifest {
             genesis_id: gid,
             genesis_timestamp: g.header.timestamp,
             pow_limit: Target256::POW_LIMIT,
+            base_target: if PUBLIC_TESTNET {
+                Target256::DAA_BASE_TARGET
+            } else {
+                Target256::POW_LIMIT
+            },
+            uses_daa03: PUBLIC_TESTNET,
+            daa_half_life_secs: DAA_HALF_LIFE_SECS,
+            daa_max_mtp_step_secs: DAA_MAX_MTP_STEP_SECS,
+        }
+    }
+
+    pub fn expected_next_target(&self, next_height: u64, parent_tip: &TipInfo) -> Target256 {
+        if self.uses_daa03 {
+            expected_next_target_daa03(
+                next_height,
+                parent_tip.daa_clock,
+                self.base_target,
+                self.pow_limit,
+                self.daa_half_life_secs,
+            )
+        } else {
+            expected_legacy_asert_target(
+                next_height,
+                parent_tip.height,
+                parent_tip.timestamp,
+                self.genesis_timestamp,
+                self.pow_limit,
+            )
         }
     }
 }
@@ -177,6 +213,7 @@ pub struct TipInfo {
     pub height: u64,
     pub timestamp: u64,
     pub work: U512,
+    pub daa_clock: DaaClockState,
 }
 
 /// Exact deterministic fork choice: higher cumulative work wins; tie-break = smaller `BlockID`.
@@ -190,7 +227,7 @@ pub struct TxUndo {
     pub created: Vec<OutPoint>,
 }
 
-/// Validated, checksum-bound undo record for a single applied block (P0-04).
+/// Validated, checksum-bound undo record for a single applied block (P0-04 / DAA-03 / u128).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockUndo {
     applied_block_id: Hash384,
@@ -198,8 +235,8 @@ pub struct BlockUndo {
     applied_parent_id: Hash384,
     applied_timestamp: u64,
     prev_tip: TipInfo,
-    prev_minted: u64,
-    prev_burned: u64,
+    prev_minted: u128,
+    prev_burned: u128,
     evicted_mtp_timestamp: Option<u64>,
     tx_undos: Vec<TxUndo>,
     checksum: Hash384,
@@ -213,8 +250,8 @@ impl BlockUndo {
         applied_parent_id: Hash384,
         applied_timestamp: u64,
         prev_tip: TipInfo,
-        prev_minted: u64,
-        prev_burned: u64,
+        prev_minted: u128,
+        prev_burned: u128,
         evicted_mtp_timestamp: Option<u64>,
         tx_undos: Vec<TxUndo>,
         expected_checksum: Option<Hash384>,
@@ -282,10 +319,10 @@ impl BlockUndo {
     pub fn prev_tip(&self) -> &TipInfo {
         &self.prev_tip
     }
-    pub fn prev_minted(&self) -> u64 {
+    pub fn prev_minted(&self) -> u128 {
         self.prev_minted
     }
-    pub fn prev_burned(&self) -> u64 {
+    pub fn prev_burned(&self) -> u128 {
         self.prev_burned
     }
     pub fn evicted_mtp_timestamp(&self) -> Option<u64> {
@@ -306,8 +343,8 @@ fn compute_undo_checksum(
     applied_parent_id: &Hash384,
     applied_timestamp: u64,
     prev_tip: &TipInfo,
-    prev_minted: u64,
-    prev_burned: u64,
+    prev_minted: u128,
+    prev_burned: u128,
     evicted_mtp_timestamp: Option<u64>,
     tx_undos: &[TxUndo],
 ) -> Hash384 {
@@ -321,8 +358,10 @@ fn compute_undo_checksum(
     w.write_u64_le(prev_tip.height);
     w.write_u64_le(prev_tip.timestamp);
     w.write_bytes(&prev_tip.work.to_be_bytes_64());
-    w.write_u64_le(prev_minted);
-    w.write_u64_le(prev_burned);
+    w.write_u64_le(prev_tip.daa_clock.elapsed_secs);
+    w.write_u64_le(prev_tip.daa_clock.mtp_secs);
+    w.write_bytes(&prev_minted.to_le_bytes());
+    w.write_bytes(&prev_burned.to_le_bytes());
     match evicted_mtp_timestamp {
         None => w.write_u8(0),
         Some(ts) => {
@@ -354,9 +393,23 @@ pub trait ChainReadView {
     fn manifest(&self) -> &ChainManifest;
     fn tip(&self) -> &TipInfo;
     fn recent_timestamps(&self) -> Result<Vec<u64>, ConsensusError>;
-    fn total_minted(&self) -> u64;
-    fn total_burned(&self) -> u64;
+    fn total_minted(&self) -> u128;
+    fn total_burned(&self) -> u128;
     fn get_utxo(&self, op: &OutPoint) -> Result<Option<UtxoRecord>, ConsensusError>;
+
+    /// Recent mined block timestamps (up to `MTP_WINDOW`), strictly excluding genesis (height 0).
+    fn recent_mined_timestamps(&self) -> Result<Vec<u64>, ConsensusError> {
+        let all = self.recent_timestamps()?;
+        let tip_h = self.tip().height;
+        if tip_h == 0 {
+            return Ok(Vec::new());
+        }
+        if tip_h < MTP_WINDOW as u64 && all.len() > tip_h as usize {
+            Ok(all[all.len() - tip_h as usize..].to_vec())
+        } else {
+            Ok(all)
+        }
+    }
 }
 
 /// Result of validating a single normal transaction against a read-only UTXO view/overlay.
@@ -399,11 +452,10 @@ pub(crate) fn validate_normal_tx_with_overlay(
     }
     if upow_primitives::PUBLIC_TESTNET && expected_chain_id.0 == ACTIVE_CHAIN_ID_BYTES {
         let minimum = upow_primitives::minimum_fee(framed_len);
-        if nb.fee < minimum { return Err(ConsensusError::FeeTooLow(minimum)); }
-        if tx.witness.extended.iter().any(|g| matches!(g,
-            ExtendedAuthGroup::RevocableRevoke { .. } | ExtendedAuthGroup::RevocableDelayed { .. })) {
-            return Err(ConsensusError::ExperimentalWitness);
+        if nb.fee < minimum {
+            return Err(ConsensusError::FeeTooLow(minimum));
         }
+        // RevocableDelay witnesses are enabled on UPOW-TESTNET-2 for genuine bilateral L2 channels.
     }
     let body_bytes = tx
         .body
@@ -706,18 +758,21 @@ pub(crate) fn validate_normal_tx_with_overlay(
         return Err(ConsensusError::UnusedAuthGroup(unused_idx));
     }
 
+    let mut sig_ctx = [0u8; 34];
+    sig_ctx[..2].copy_from_slice(&nb.version.to_le_bytes());
+    sig_ctx[2..34].copy_from_slice(&expected_chain_id.0);
     for (gi, keys) in group_keys.iter().enumerate() {
         let gi_u16 = u16::try_from(gi).map_err(|_| ConsensusError::InvalidAuthGroups)?;
         let msg_g = auth_message(&body_bytes, &input_records, gi_u16);
         match keys {
             VerifiedGroupKeys::Single(pk, sig) => {
-                if !pk.verify_pure(&msg_g.0, sig) {
+                if !verify_mldsa44_cached(&sig_ctx, pk, &msg_g.0, sig) {
                     return Err(ConsensusError::InvalidSignature);
                 }
             }
             VerifiedGroupKeys::Multi(pairs) => {
                 for (pk, sig) in pairs {
-                    if !pk.verify_pure(&msg_g.0, sig) {
+                    if !verify_mldsa44_cached(&sig_ctx, pk, &msg_g.0, sig) {
                         return Err(ConsensusError::MultisigVerificationFailed);
                     }
                 }
@@ -812,8 +867,8 @@ pub struct ValidatedBlockDelta {
     pub raw_block_bytes: Vec<u8>,
     pub prev_tip: TipInfo,
     pub new_tip: TipInfo,
-    pub new_minted: u64,
-    pub new_burned: u64,
+    pub new_minted: u128,
+    pub new_burned: u128,
     pub evicted_mtp_timestamp: Option<u64>,
     /// Net delta to apply directly to base UTXO set/table (handles same-block create->spend!).
     pub net_deleted_from_base: Vec<OutPoint>,
@@ -860,13 +915,7 @@ pub fn precheck_block_before_pow(
             mtp,
         });
     }
-    let exp_target = expected_next_target(
-        expected_h,
-        tip.height,
-        tip.timestamp,
-        manifest.genesis_timestamp,
-        manifest.pow_limit,
-    );
+    let exp_target = manifest.expected_next_target(expected_h, tip);
     if hdr.target != exp_target || !exp_target.is_valid_within(&manifest.pow_limit) {
         return Err(ConsensusError::TargetMismatch);
     }
@@ -1097,16 +1146,11 @@ pub(crate) fn plan_block_body_with_checked_header(
     });
 
     let new_minted = prev_minted
-        .checked_add(exp_sub)
+        .checked_add(u128::from(exp_sub))
         .ok_or(ConsensusError::AmountOverflow)?;
-    let burn_u64 = u64::try_from(sum_burns).map_err(|_| ConsensusError::AmountOverflow)?;
     let new_burned = prev_burned
-        .checked_add(burn_u64)
+        .checked_add(sum_burns)
         .ok_or(ConsensusError::AmountOverflow)?;
-    // Keep SQLite and the in-memory validator consistent at the signed counter boundary.
-    if upow_primitives::PUBLIC_TESTNET && new_minted > i64::MAX as u64 {
-        return Err(ConsensusError::AmountOverflow);
-    }
     let blk_work = hdr
         .target
         .block_work()
@@ -1115,11 +1159,28 @@ pub(crate) fn plan_block_body_with_checked_header(
         .work
         .checked_add(blk_work)
         .ok_or(ConsensusError::AmountOverflow)?;
+    let mut mined_window = view.recent_mined_timestamps()?;
+    mined_window.push(hdr.timestamp);
+    if mined_window.len() > MTP_WINDOW {
+        let drop_n = mined_window.len() - MTP_WINDOW;
+        mined_window.drain(0..drop_n);
+    }
+    let new_daa_clock = if view.manifest().uses_daa03 {
+        advance_daa_clock(
+            hdr.height,
+            prev_tip.daa_clock,
+            &mined_window,
+            view.manifest().daa_max_mtp_step_secs,
+        )?
+    } else {
+        DaaClockState::GENESIS
+    };
     let new_tip = TipInfo {
         block_id: bid,
         height: hdr.height,
         timestamp: hdr.timestamp,
         work: new_work,
+        daa_clock: new_daa_clock,
     };
 
     // Compute exact net base delta (correctly handles same-block create -> spend)

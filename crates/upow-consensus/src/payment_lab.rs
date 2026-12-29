@@ -18,10 +18,10 @@ impl ChainReadView for View {
     fn recent_timestamps(&self) -> Result<Vec<u64>, ConsensusError> {
         Ok(vec![self.tip().timestamp])
     }
-    fn total_minted(&self) -> u64 {
+    fn total_minted(&self) -> u128 {
         0
     }
-    fn total_burned(&self) -> u64 {
+    fn total_burned(&self) -> u128 {
         0
     }
     fn get_utxo(&self, op: &OutPoint) -> Result<Option<UtxoRecord>, ConsensusError> {

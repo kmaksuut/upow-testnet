@@ -1,16 +1,16 @@
 [Unit]
-Description=U-PoW testnet archive validator
+Description=U-PoW 1.0.2 UPOW-TESTNET-2 archive validator
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 User=upow
 Group=upow
-StateDirectory=upow
+StateDirectory=upow-testnet-2
 StateDirectoryMode=0700
-WorkingDirectory=/var/lib/upow
-EnvironmentFile=-/etc/upow/archive.env
-ExecStart=/opt/upow/bin/upow-cli node run --archive --data-dir /var/lib/upow/chain --listen 0.0.0.0:14101 --api 127.0.0.1:14201
+WorkingDirectory=/var/lib/upow-testnet-2
+EnvironmentFile=-/etc/upow/archive-v2.env
+ExecStart=/opt/upow/bin/upow-cli node run --archive --data-dir /var/lib/upow-testnet-2/chain --listen 0.0.0.0:14102 --api 127.0.0.1:14202
 Restart=on-failure
 RestartSec=10
 KillSignal=SIGINT

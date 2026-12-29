@@ -6,7 +6,12 @@ namespace UPOW.Ledger
 
 def COIN : Nat := 100_000_000
 
-def NOMINAL_MAX_SUPPLY : Nat := 21_000_000 * COIN
+/-- Per-output / per-transaction amount representation ceiling matching SQLite signed INTEGER (`2^63 - 1` uni).
+    Under permanent tail emission, aggregate supply counters are `u128` — this is NOT a total supply cap. -/
+def MAX_AMOUNT : Nat := 2^63 - 1
+
+/-- Backwards-compatible alias retained only for existing theorem names; equals `MAX_AMOUNT`. -/
+abbrev NOMINAL_MAX_SUPPLY : Nat := MAX_AMOUNT
 
 def COINBASE_MATURITY : Nat := 100
 

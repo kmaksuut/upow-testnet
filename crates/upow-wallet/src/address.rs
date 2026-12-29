@@ -16,6 +16,9 @@ pub const MAX_BECH32M_ADDR_LEN: usize = 90;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddressNetwork {
     Pilot,
+    /// Retired UPOW-TESTNET-1 (v1.0.0/v1.0.1) address namespace — never accepted on UPOW-TESTNET-2.
+    Testnet1,
+    /// Active UPOW-TESTNET-2 (v1.0.2) address namespace (`ut21...`).
     Testnet,
     Mainnet,
 }
@@ -27,7 +30,8 @@ impl AddressNetwork {
     pub fn hrp_str(self) -> &'static str {
         match self {
             AddressNetwork::Pilot => "udv",
-            AddressNetwork::Testnet => "utn",
+            AddressNetwork::Testnet1 => "utn",
+            AddressNetwork::Testnet => "ut2",
             AddressNetwork::Mainnet => "upw",
         }
     }
@@ -35,7 +39,8 @@ impl AddressNetwork {
     pub fn parse_name(s: &str) -> Result<Self, AddressError> {
         match s {
             "pilot" | "udv" | "UPOW-PILOT-0.8-A" => Ok(AddressNetwork::Pilot),
-            "testnet" | "utn" | "UPOW-TESTNET-1" => Ok(AddressNetwork::Testnet),
+            "testnet1" | "utn" | "UPOW-TESTNET-1" => Ok(AddressNetwork::Testnet1),
+            "testnet" | "testnet2" | "ut2" | "UPOW-TESTNET-2" => Ok(AddressNetwork::Testnet),
             "mainnet" | "upw" => Ok(AddressNetwork::Mainnet),
             _ => Err(AddressError::WrongNetwork),
         }
@@ -52,6 +57,8 @@ pub enum AddressError {
     MixedCase,
     #[error("unsupported address version: {0}")]
     UnsupportedVersion(u8),
+    #[error("retired UPOW-TESTNET-1 (utn1) address is incompatible with UPOW-TESTNET-2 (ut21)")]
+    RetiredTestnet1Address,
     #[error("wrong network prefix")]
     WrongNetwork,
     #[error("owner payload must be exactly 48 bytes")]
@@ -92,6 +99,9 @@ pub fn decode_owner_address(
         CheckedHrpstring::new::<Bech32m>(addr).map_err(|_| AddressError::InvalidEncoding)?;
     let hrp = parsed.hrp();
     if hrp.as_str() != expected_network.hrp_str() {
+        if expected_network == AddressNetwork::Testnet && hrp.as_str() == "utn" {
+            return Err(AddressError::RetiredTestnet1Address);
+        }
         return Err(AddressError::WrongNetwork);
     }
     let bytes: Vec<u8> = parsed.byte_iter().collect();
@@ -109,4 +119,24 @@ pub fn decode_owner_address(
     let mut out = [0u8; 48];
     out.copy_from_slice(&bytes[1..49]);
     Ok(Hash384(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ut21_roundtrip_and_retired_utn1_rejected() {
+        let owner = Hash384([0x42; 48]);
+        let ut2 = encode_owner_address(AddressNetwork::Testnet, &owner).unwrap();
+        assert!(ut2.starts_with("ut21"));
+        assert_eq!(ut2.len(), 89);
+        assert_eq!(decode_owner_address(AddressNetwork::Testnet, &ut2).unwrap(), owner);
+        let utn = encode_owner_address(AddressNetwork::Testnet1, &owner).unwrap();
+        assert!(utn.starts_with("utn1"));
+        assert_eq!(
+            decode_owner_address(AddressNetwork::Testnet, &utn),
+            Err(AddressError::RetiredTestnet1Address)
+        );
+    }
 }

@@ -222,6 +222,7 @@ pub fn build_router(node: NodeHandle, cfg: &ApiConfig) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/v1/status", get(status_v1))
+        .route("/v1/network/hashrate", get(network_hashrate_v1))
         .route("/v1/chain/tip", get(chain_tip_v1))
         .route("/v1/headers/{height_or_id}", get(get_header_v1))
         .route("/v1/blocks/recent", get(list_recent_blocks_v1))
@@ -813,11 +814,39 @@ async fn storage_status_v1(State(st): State<ApiState>) -> Response {
     }
 }
 
+async fn network_hashrate_v1(State(st): State<ApiState>) -> Response {
+    let Ok(_permit) = st.light_sem.try_acquire() else {
+        return json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "busy",
+            "concurrency cap reached",
+        );
+    };
+    match tokio::time::timeout(st.request_timeout, st.node.network_hashrate()).await {
+        Ok(Ok(hr)) => (StatusCode::OK, Json(hr)).into_response(),
+        Ok(Err(e)) => map_node_err(e),
+        Err(_) => json_err(StatusCode::GATEWAY_TIMEOUT, "timeout", "request timed out"),
+    }
+}
+
+fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn check_write_auth(st: &ApiState, req_auth: Option<&str>) -> Result<(), Response> {
     if let Some(ref expected) = st.bearer_token {
         let provided = req_auth.and_then(|v| v.strip_prefix("Bearer "));
-        if provided == Some(expected.as_str()) {
-            return Ok(());
+        if let Some(tok) = provided {
+            if constant_time_eq_bytes(tok.as_bytes(), expected.as_bytes()) {
+                return Ok(());
+            }
         }
         return Err(json_err(
             StatusCode::UNAUTHORIZED,

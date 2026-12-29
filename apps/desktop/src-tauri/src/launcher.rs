@@ -1,4 +1,4 @@
-//! Detached local `upow-cli` node & miner launcher for `UPOW-TESTNET-1`.
+//! Detached local `upow-cli` node & miner launcher for `UPOW-TESTNET-2`.
 //!
 //! Guarantees:
 //! - App-owned data dir (`UPOW_DESKTOP_DATA_DIR` or OS local app data directory).
@@ -22,8 +22,8 @@ use upow_ipc::{generate_ipc_token, write_token_file_noclobber};
 
 use crate::adapter;
 
-pub const DEFAULT_PROFILE_NAME: &str = "UPOW-TESTNET-1";
-pub const PREFERRED_API_PORT: u16 = 14201;
+pub const DEFAULT_PROFILE_NAME: &str = "UPOW-TESTNET-2";
+pub const PREFERRED_API_PORT: u16 = 14202;
 pub const MAX_CRASH_RESTARTS: usize = 3;
 pub const RESTART_WINDOW_SECS: u64 = 300;
 
@@ -310,18 +310,18 @@ pub fn resolve_data_dir() -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            return Ok(PathBuf::from(local).join("upow-testnet-1"));
+            return Ok(PathBuf::from(local).join("upow-testnet-2"));
         }
     }
     #[cfg(not(windows))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
             if !xdg.trim().is_empty() {
-                return Ok(PathBuf::from(xdg).join("upow-testnet-1"));
+                return Ok(PathBuf::from(xdg).join("upow-testnet-2"));
             }
         }
         if let Ok(home) = std::env::var("HOME") {
-            return Ok(PathBuf::from(home).join(".local/share/upow-testnet-1"));
+            return Ok(PathBuf::from(home).join(".local/share/upow-testnet-2"));
         }
     }
     Err("could not determine app-owned local data directory".into())
@@ -536,6 +536,17 @@ pub fn stop_managed_node(data_dir: &Path) -> Result<String, String> {
         for pid in [rt.miner_pid, Some(rt.node_pid)].into_iter().flatten() {
             if pid > 0 {
                 let _ = Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        for pid in [rt.miner_pid, Some(rt.node_pid)].into_iter().flatten() {
+            if pid > 0 {
+                let _ = Command::new("taskkill")
                     .args(["/PID", &pid.to_string(), "/T", "/F"])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -690,7 +701,7 @@ async fn check_node_compatible(api_addr: &str) -> Result<(), String> {
 
 async fn check_miner_alive(ctrl_ep: &str, ctrl_tok_file: &str) -> bool {
     let Ok(cfg) = adapter::load_connection_config(
-        "127.0.0.1:14201",
+        "127.0.0.1:14202",
         None,
         Some(ctrl_ep.to_string()),
         Some(ctrl_tok_file.to_string()),

@@ -18,7 +18,7 @@ use upow_primitives::{
     MAX_COINBASE_OUTPUTS, MTP_WINDOW, PROTOCOL_VERSION, TX_VERSION_V2, U512,
 };
 
-use crate::difficulty::expected_next_target;
+use crate::difficulty::DaaClockState;
 use crate::fingerprint::StateFingerprintHasher;
 use crate::monetary::block_subsidy;
 use crate::transition::{
@@ -34,8 +34,8 @@ pub struct RefChainState {
     tip: TipInfo,
     recent_timestamps: VecDeque<u64>,
     utxos: BTreeMap<OutPoint, UtxoRecord>,
-    total_minted: u64,
-    total_burned: u64,
+    total_minted: u128,
+    total_burned: u128,
 }
 
 impl RefChainState {
@@ -51,6 +51,7 @@ impl RefChainState {
             height: 0,
             timestamp: manifest.genesis_timestamp,
             work: U512::ZERO,
+            daa_clock: DaaClockState::GENESIS,
         };
         Self {
             manifest,
@@ -78,15 +79,15 @@ impl RefChainState {
         &self.tip
     }
 
-    pub fn total_minted(&self) -> u64 {
+    pub fn total_minted(&self) -> u128 {
         self.total_minted
     }
 
-    pub fn total_burned(&self) -> u64 {
+    pub fn total_burned(&self) -> u128 {
         self.total_burned
     }
 
-    pub fn circulating(&self) -> u64 {
+    pub fn circulating(&self) -> u128 {
         self.total_minted - self.total_burned
     }
 
@@ -107,16 +108,13 @@ impl RefChainState {
     }
 
     pub fn expected_next_target(&self) -> Target256 {
-        expected_next_target(
+        self.manifest.expected_next_target(
             self.tip.height.checked_add(1).expect("height overflow"),
-            self.tip.height,
-            self.tip.timestamp,
-            self.manifest.genesis_timestamp,
-            self.manifest.pow_limit,
+            &self.tip,
         )
     }
 
-    /// Streaming `UPOW-STATE-FP-v1` fingerprint (identical to `SqliteChainStore`).
+    /// Streaming `UPOW-STATE-FP-v2` fingerprint (identical to `SqliteChainStore`).
     pub fn fingerprint(&self) -> Hash384 {
         let ts = self.recent_timestamps_slice();
         let mut h = StateFingerprintHasher::new(
@@ -124,6 +122,7 @@ impl RefChainState {
             &self.tip,
             self.total_minted,
             self.total_burned,
+            self.tip.daa_clock,
             &ts,
             self.utxos.len() as u64,
         )
@@ -257,10 +256,10 @@ impl ChainReadView for RefChainState {
     fn recent_timestamps(&self) -> Result<Vec<u64>, ConsensusError> {
         Ok(self.recent_timestamps_slice())
     }
-    fn total_minted(&self) -> u64 {
+    fn total_minted(&self) -> u128 {
         self.total_minted
     }
-    fn total_burned(&self) -> u64 {
+    fn total_burned(&self) -> u128 {
         self.total_burned
     }
     fn get_utxo(&self, op: &OutPoint) -> Result<Option<UtxoRecord>, ConsensusError> {
@@ -492,13 +491,7 @@ pub fn build_multi_output_block_template_from_view(
             parent_id: tip.block_id,
             tx_root: tx_merkle_root(&tids),
             witness_root: witness_merkle_root(&wids),
-            target: expected_next_target(
-                height,
-                tip.height,
-                tip.timestamp,
-                manifest.genesis_timestamp,
-                manifest.pow_limit,
-            ),
+            target: manifest.expected_next_target(height, tip),
             nonce: 0,
         },
         transactions,

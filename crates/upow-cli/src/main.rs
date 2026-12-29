@@ -11,6 +11,7 @@
 
 
 mod net_cli;
+#[path = "../../upow-solo/src/remote.rs"]
 mod remote;
 mod discovery;
 
@@ -64,7 +65,10 @@ fn require_flag(args: &[String], name: &str) -> Result<String, String> {
 fn print_usage() {
     println!("upow-cli ({})", upow_primitives::NETWORK_NAME);
     if upow_primitives::PUBLIC_TESTNET {
-        println!("Testnet only. Use separate data and utn1 addresses. Pool and benchmark commands are disabled.");
+        println!(
+            "Testnet only. Use separate data and {}1 addresses. Pool and benchmark commands are disabled.",
+            upow_wallet::AddressNetwork::active().hrp_str()
+        );
     }
     println!(
         "Subcommands:\n\
@@ -72,6 +76,7 @@ fn print_usage() {
          \x20 payments demo <1..600000 uni> | issuance <height> | inspect <policy> (offline only)\n\
          \x20 init                --data-dir <dir> [--profile low1g|bal2g|desktop] [--owner-index]\n\
          \x20 status              --data-dir <dir>\n\
+         \x20 repair-headers      --data-dir <dir>  (offline K01 recovery for misclassified headers)\n\
          \x20 validate-block      --data-dir <dir> --block-file <path>\n\
          \x20 replay              --data-dir <dir> --blocks-dir <dir>\n\
          \x20 utxo-get            --data-dir <dir> --txid <hex96> --vout <u32>\n\
@@ -87,7 +92,7 @@ fn print_usage() {
          \x20 pool run            --data-dir <dir> --stratum-listen <addr> --payout-address <address> [--listen <addr>] [--api <loopback>] [--peer <addr>] [--profile low1g|bal2g|desktop] [--target-share-secs <n>] [--min-payout-atomic <u64>]\n\
          \x20 miner workers       (estimate local automatic worker budget)\n\
          \x20 miner pool          --server <host:port> --payout-address <address> [--worker <name>] [--threads <n>] [--cpu-duty 10..100]\n\
-         \x20 miner remote        --gateway https://host:port --payout-address <address> [--work-token-file <file>] [--cpu-duty 10..85] [--once]\n\
+         \x20 miner remote        [--gateway https://host:port] --payout-address <address> [--work-token-file <file>] [--cpu-duty 10..85] [--once]\n\
          \x20 node status         --api <loopback>\n\
          \x20 wallet new|address|balance|prepare-transfer|sign|submit|backup|restore ...\n\
          "
@@ -195,6 +200,24 @@ fn run() -> Result<(), String> {
         }
         "-h" | "--help" | "help" => {
             print_usage();
+            Ok(())
+        }
+        "-V" | "--version" | "version" => {
+            println!("upow-cli {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "repair-headers" => {
+            let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
+            let mut store = SqliteChainStore::open_pilot(&db_file(&dir), profile, false)
+                .map_err(|e| e.to_string())?;
+            let mut scratch = ConsensusPowScratch::try_new_pilot().map_err(|e| e.to_string())?;
+            let (repaired, remaining_invalid) = store
+                .repair_invalid_headers(&mut scratch)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "REPAIR_HEADERS_OK repaired={repaired} still_invalid={remaining_invalid} data_dir={}",
+                dir.display()
+            );
             Ok(())
         }
         "init" => {
@@ -440,24 +463,27 @@ fn run() -> Result<(), String> {
             let mut scratch = ConsensusPowScratch::try_new_pilot().map_err(|e| e.to_string())?;
             let mut total_nonces = 0u64;
             for _ in 0..n_blocks {
-                let ts = if upow_primitives::PUBLIC_TESTNET {
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                        .map_err(|e|e.to_string())?.as_secs();
-                    now.max(store.tip().timestamp.saturating_add(1))
-                } else { store.tip().timestamp + 120 };
+                let recent = store.load_recent_timestamps().map_err(|e| e.to_string())?;
+                let mtp = upow_consensus::median_time_past(&recent)
+                    .unwrap_or(store.tip().timestamp);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_secs();
+                let ts = now.max(mtp.saturating_add(1));
                 let mut blk = build_block_template_from_view(
                     &store,
-                    &store.load_recent_timestamps().map_err(|e| e.to_string())?,
+                    &recent,
                     vec![],
                     miner_owner,
                     0,
                     ts,
                 );
                 let exp_target = store.expected_next_target();
-                let mut found = false;
-                for nonce in 0..100_000u64 {
+                let mut nonce = 0u64;
+                loop {
                     blk.header.nonce = nonce;
-                    total_nonces += 1;
+                    total_nonces = total_nonces.saturating_add(1);
                     let eval = evaluate_consensus_header_pow(
                         &blk.header,
                         &exp_target,
@@ -466,12 +492,11 @@ fn run() -> Result<(), String> {
                     )
                     .map_err(|e| e.to_string())?;
                     if eval.accepted {
-                        found = true;
                         break;
                     }
-                }
-                if !found {
-                    return Err("failed to find valid 128 MiB nonce".into());
+                    nonce = nonce
+                        .checked_add(1)
+                        .ok_or("exhausted u64 nonce space without valid block")?;
                 }
                 if let Some(ref sd) = save_dir {
                     let raw = blk.encode().map_err(|e| e.to_string())?;

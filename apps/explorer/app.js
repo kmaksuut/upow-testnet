@@ -31,7 +31,15 @@ if (extraQuery.get("balance") === "zero") byId("balance").value = "zero";
 function updateNav() {
   for (const link of document.querySelectorAll("header nav a")) {
     if (link.pathname.endsWith(".pdf")) continue;
-    const url = new URL(link.href);
+    let url;
+    try {
+      url = new URL(link.href, location.origin);
+    } catch {
+      continue;
+    }
+    // Never rewrite external links (e.g. GitHub repository or docs URLs)!
+    if (url.origin !== location.origin) continue;
+    if (url.pathname.startsWith("/mine") || url.pathname.startsWith("/guide")) continue;
     url.searchParams.set("view", byId("view").value);
     link.href = url.pathname + url.search;
     if (url.pathname === location.pathname) link.setAttribute("aria-current", "page");
@@ -111,9 +119,10 @@ function mib(bytes) {
 }
 function renderSupply(supply) {
   byId("supply-metrics").replaceChildren(
-    metric("Total minted", money(supply?.minted_atomic), "Minted on active chain"),
-    metric("Circulating supply", money(supply?.circulating_atomic), "Total minted minus burned"),
-    metric("Total burned", money(supply?.burned_atomic), "Removed from circulation"),
+    metric("Total issued", money(supply?.minted_atomic), "Gross canonical subsidies"),
+    metric("Circulating supply", money(supply?.circulating_atomic), "Total issued minus explicit burns"),
+    metric("Burned", money(supply?.burned_atomic), "Cumulative protocol burns"),
+    metric("Maximum supply", "Uncapped", "Ongoing 100 UPOW tail subsidy"),
   );
 }
 function applySources(sources) {
@@ -130,41 +139,47 @@ async function dashboard() {
     const d = await read("dashboard");
     if (change !== revision) return;
     if (Array.isArray(d.sources)) applySources(d.sources);
-    byId("network").textContent = d.network;
+    byId("network").textContent = "Testnet";
     let status = "";
-    if (!d.live) status = "Node telemetry offline. Showing the stored active chain.";
+    if (!d.live) status = "Showing stored archive data.";
     else if (d.other_active && !d.same_tip) {
-      status = "Chain tips differ. Current view #" + d.active.height + ", other node #" + d.other_active.height + ". ";
+      status = "Chain tips differ. Current view " + d.active.height + ", other node " + d.other_active.height + ". ";
     }
     if (d.candidate && d.candidate.height > d.active.height) {
-      status += "Candidate header #" + d.candidate.height + ".";
+      status += "Candidate header " + d.candidate.height + ".";
     }
     byId("status").textContent = status;
+    const hr = d.network_hashrate;
+    const hrText = hr && hr.hashrate_hps != null ? fmt.format(Number(hr.hashrate_hps)) + " H/s" : (hr?.state === "estimating" ? "Estimating" : "No recent blocks");
+    const hrSub = hr && hr.sample_count != null ? "2h rolling observation · " + hr.sample_count + " blocks" : "2h rolling wall-clock window";
+    const chainSz = d.storage?.canonical_chain_bytes != null ? mib(d.storage.canonical_chain_bytes) : "Unavailable";
+    const archSz = d.storage?.archive_storage_bytes != null ? mib(d.storage.archive_storage_bytes) : mib(d.storage?.db_file_bytes);
     byId("metrics").replaceChildren(
-      metric("Active block height", "#" + fmt.format(d.active.height), compact(d.active.block_id)),
-      metric("Estimated network hash rate", d.work_per_second == null ? "—" : fmt.format(d.work_per_second) + " H/s",
-        d.sample_blocks + " blocks · cumulative work / time"),
+      metric("Block height", fmt.format(d.active.height), compact(d.active.block_id)),
+      metric("Estimated network rate", hrText, hrSub),
       metric("Observed block interval", d.average_block_seconds == null ? "—" : fmt.format(d.average_block_seconds) + " s",
-        "Protocol target " + d.target_block_seconds + " s · " + d.sample_blocks + " block window"),
-      metric("P2P peers", d.peers ?? "—", "Selected node"),
+        "Target " + d.target_block_seconds + "s · " + d.sample_blocks + " block window"),
+      metric("Active nodes", d.active_nodes_count ?? d.peers ?? "Unknown", "Directly connected to this node"),
       metric("Mempool", d.mempool ?? "—", "Pending on selected node"),
-      metric("SQLite / WAL", mib(d.storage.db_file_bytes), "WAL " + mib(d.storage.wal_file_bytes)),
+      metric("Chain size", chainSz, "Archive storage " + archSz),
     );
     if (dashboardPage) {
       const recent = d.blocks.slice().reverse();
+      const cap = 8 * 1024 * 1024;
       const peak = Math.max(1, ...recent.map(b => b.bytes || 0));
       byId("pulse").hidden = !recent.length;
       byId("bars").replaceChildren(...recent.map(b => {
-        const btn = action("#" + b.height, String(b.height));
+        const btn = action(String(b.height), String(b.height));
         const bar = element("meter");
         bar.max = peak;
         bar.value = b.bytes ?? 0;
-        btn.title = "#" + b.height + " · " + (b.bytes == null ? "Body unavailable" : fmt.format(b.bytes) + " B");
+        const pct = b.bytes == null ? "missing" : ((b.bytes / cap) * 100).toFixed(2) + "% of 8 MiB";
+        btn.title = "Block height " + b.height + " · " + (b.bytes == null ? "Body unavailable" : fmt.format(b.bytes) + " B (" + pct + ")");
         btn.setAttribute("aria-label", btn.title);
         btn.prepend(bar);
         return btn;
       }));
-      byId("range").textContent = recent.length ? "#" + recent[0].height + " → #" + recent.at(-1).height + "   ·   Largest block " + fmt.format(peak) + " B" : "";
+      byId("range").textContent = recent.length ? "Block height " + recent[0].height + " → " + recent.at(-1).height + "   ·   Largest block " + fmt.format(peak) + " B" : "";
     }
     if (!websocketLive) renderSupply(d.supply);
     if (!showingArchivePage) {
@@ -236,7 +251,7 @@ async function loadAddresses(offset = addressOffset, quiet = false) {
     history.replaceState(null, "", url);
     panel.replaceChildren(
       element("p", fmt.format(result.total_addresses) + " addresses · " +
-        fmt.format(result.zero_balance_addresses) + " zero balance · Block #" + fmt.format(result.height), "rank-summary"),
+        fmt.format(result.zero_balance_addresses) + " zero balance · Block height " + fmt.format(result.height), "rank-summary"),
       result.rows.length ? table(["Rank", "Address", "Total balance", "Spendable", "UTXO", "Transaction"], result.rows.map((row) => [
         fmt.format(row.rank), action(compact(row.address), row.address), money(row.total_atomic),
         money(row.spendable_atomic), row.utxos, row.history_count,
@@ -281,7 +296,7 @@ async function search(q, offset = 0, quiet = false) {
     const d = await read("search", {q, offset});
     if (change !== detailRevision) return;
     if (d.type === "block") {
-      panel.replaceChildren(element("h2", "Block #" + fmt.format(d.height)), pairs([
+      panel.replaceChildren(element("h2", "Block height " + fmt.format(d.height)), pairs([
         ["Block ID", d.block_id], ["Parent block", d.parent_id], ["Time", date(d.time)],
         ["Cumulative work", d.work], ["PoW target", d.target], ["Body", d.bytes == null ? "Pruned" : d.bytes + " B"],
         ["Transaction count", d.tx_count], ["Block reward", money(d.miner?.reward_atomic)],
@@ -296,7 +311,7 @@ async function search(q, offset = 0, quiet = false) {
       recipients.append(element("h2", "Recipient"), addressCell(receiverAddresses(d), "Returned to input addresses"));
       flow.append(senders, recipients);
       panel.replaceChildren(element("h2", d.kind === "reward" ? "Block reward" : "Transfer"), flow, pairs([
-        ["TxID", d.txid], ["First confirmation block", "#" + d.height], ["Confirmation depth", d.confirmations + " block"], ["Block ID", d.block_id],
+        ["TxID", d.txid], ["First confirmation height", String(d.height)], ["Confirmation depth", d.confirmations + " block"], ["Block ID", d.block_id],
         ["Version", d.version], ["Size", d.frame_bytes + " B · body " + d.body_bytes + " B"],
         ["Inputs / outputs", d.inputs.length + " / " + d.outputs.length], ["Total output", money(d.output_atomic)],
         ["To non-input addresses", money(d.transferred_atomic)], ["Transaction fee", money(d.fee_atomic)],
@@ -362,7 +377,8 @@ function streamStatus(connected, connection = "") {
   streamLive = connected;
   const status = byId("stream-status");
   status.dataset.live = String(connected);
-  status.textContent = connected ? "● Data connection · " + connection : "Periodic refresh";
+  status.textContent = connected ? "● Live" : "Reconnecting";
+  status.title = connected ? "Live stream connected (" + connection + ")" : "Polling fallback active";
 }
 
 function connectLive() {

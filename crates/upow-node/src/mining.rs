@@ -15,7 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use rand::RngCore;
 use tokio::sync::Semaphore;
 use upow_consensus::ChainManifest;
-use upow_crypto::block_id;
+use upow_crypto::{block_id, tx_id, tx_merkle_coinbase_branch};
 use upow_ipc::{
     constant_time_eq_token, generate_ipc_token, read_frame, write_frame, CandidateCommitStatus,
     CandidateResultDto, IpcEnvelope, IpcErrorCode, IpcErrorPayload, IpcServerListener,
@@ -28,9 +28,12 @@ use upow_primitives::{Block, BlockHeader, Hash384, Target256};
 use crate::node::{NodeError, NodeHandle};
 use crate::pow_scheduler::{PowPriority, PowScheduleError};
 
-const MAX_ACTIVE_JOBS: usize = 16;
-const MAX_ACTIVE_JOBS_BYTES: usize = 16 * 1024 * 1024;
-const MAX_RECENT_COMMITS: usize = 64;
+/// Bounded shared immutable templates (max 64 templates / 64 MiB) + up to 512 lightweight leases.
+/// NEVER silently evicts valid unexpired leases (K09/K10).
+const MAX_SHARED_TEMPLATES: usize = 64;
+const MAX_SHARED_TEMPLATES_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ACTIVE_JOBS: usize = 512;
+const MAX_RECENT_COMMITS: usize = 128;
 const MAX_LEASE_SECS: u64 = 120;
 const MAX_NONCE_SPAN: u64 = 1_000_000;
 
@@ -41,9 +44,16 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-pub(crate) struct StoredJob {
+pub(crate) struct SharedTemplate {
     pub template: Block,
     pub encoded_len: usize,
+    pub coinbase_tx_hex: String,
+    pub coinbase_merkle_branch: Vec<String>,
+    pub expected_subsidy_atomic: String,
+}
+
+pub(crate) struct StoredJob {
+    pub shared: Arc<SharedTemplate>,
     pub expected_target: Target256,
     pub mining_epoch: u64,
     pub nonce_start: u64,
@@ -55,15 +65,18 @@ pub(crate) struct StoredJob {
 
 impl StoredJob {
     pub fn nonce_in_range(&self, nonce: u64) -> bool {
-        let end = self.nonce_start.saturating_add(self.nonce_count);
-        nonce >= self.nonce_start && nonce < end
+        let start = u128::from(self.nonce_start);
+        let end = start + u128::from(self.nonce_count);
+        let n = u128::from(nonce);
+        n >= start && n < end
     }
 }
 
 pub(crate) struct MiningJobStore {
     pub node_session_id: String,
     pub jobs: HashMap<String, StoredJob>,
-    job_order: VecDeque<String>,
+    templates: HashMap<(u64, Vec<u8>), Arc<SharedTemplate>>,
+    template_order: VecDeque<(u64, Vec<u8>)>,
     total_template_bytes: usize,
     recent_commits: HashMap<Hash384, u64>,
     commit_order: VecDeque<Hash384>,
@@ -83,7 +96,8 @@ impl MiningJobStore {
         Self {
             node_session_id: generate_ipc_token()[..16].to_string(),
             jobs: HashMap::new(),
-            job_order: VecDeque::new(),
+            templates: HashMap::new(),
+            template_order: VecDeque::new(),
             total_template_bytes: 0,
             recent_commits: HashMap::new(),
             commit_order: VecDeque::new(),
@@ -93,8 +107,12 @@ impl MiningJobStore {
         }
     }
 
+    pub fn reap_expired(&mut self, now_unix: u64) {
+        self.jobs.retain(|_, j| !j.cancelled && j.expires_at_unix > now_unix);
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn insert_job(
+    pub fn insert_job_checked(
         &mut self,
         template: Block,
         expected_target: Target256,
@@ -104,22 +122,67 @@ impl MiningJobStore {
         tx_count: usize,
         total_fees_atomic: String,
         now_unix: u64,
-    ) -> MiningJobDto {
-        let encoded_len = template.encode().map(|b| b.len()).unwrap_or(234);
-        while self.jobs.len() >= MAX_ACTIVE_JOBS
-            || self.total_template_bytes.saturating_add(encoded_len) > MAX_ACTIVE_JOBS_BYTES
-        {
-            if let Some(old) = self.job_order.pop_front() {
-                if let Some(removed) = self.jobs.remove(&old) {
-                    self.total_template_bytes = self
-                        .total_template_bytes
-                        .saturating_sub(removed.encoded_len);
-                }
-            } else {
-                break;
-            }
+    ) -> Result<MiningJobDto, &'static str> {
+        self.reap_expired(now_unix);
+        if self.jobs.len() >= MAX_ACTIVE_JOBS {
+            return Err("mining lease table full; retry after backoff");
         }
-        let job_id = generate_ipc_token()[..16].to_string();
+        let encoded_len = template.encode().map(|b| b.len()).unwrap_or(234);
+        // Share immutable template across leases with identical `(epoch, coinbase_bytes)`
+        let cb_raw = template
+            .transactions
+            .first()
+            .and_then(|tx| tx.encode_framed().ok())
+            .unwrap_or_default();
+        let tpl_key = (mining_epoch, cb_raw.clone());
+        let shared = if let Some(existing) = self.templates.get(&tpl_key) {
+            Arc::clone(existing)
+        } else {
+            while self.templates.len() >= MAX_SHARED_TEMPLATES
+                || self.total_template_bytes.saturating_add(encoded_len) > MAX_SHARED_TEMPLATES_BYTES
+            {
+                if let Some(old_key) = self.template_order.pop_front() {
+                    if let Some(removed) = self.templates.remove(&old_key) {
+                        self.total_template_bytes = self
+                            .total_template_bytes
+                            .saturating_sub(removed.encoded_len);
+                    }
+                } else {
+                    break;
+                }
+            }
+            let mut tids = Vec::with_capacity(template.transactions.len());
+            for tx in &template.transactions {
+                if let Ok(b) = tx.body.encode() {
+                    tids.push(tx_id(&b));
+                }
+            }
+            let coinbase_merkle_branch = tx_merkle_coinbase_branch(&tids)
+                .into_iter()
+                .map(|h| h.to_hex())
+                .collect();
+            let expected_subsidy_atomic = template
+                .transactions
+                .first()
+                .and_then(|tx| match &tx.body {
+                    upow_primitives::TxBody::Coinbase(cb) => Some(cb.claimed_subsidy.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "0".into());
+            let arc = Arc::new(SharedTemplate {
+                template,
+                encoded_len,
+                coinbase_tx_hex: hex::encode(&cb_raw),
+                coinbase_merkle_branch,
+                expected_subsidy_atomic,
+            });
+            self.template_order.push_back(tpl_key.clone());
+            self.total_template_bytes = self.total_template_bytes.saturating_add(encoded_len);
+            self.templates.insert(tpl_key, Arc::clone(&arc));
+            arc
+        };
+
+        let job_id = generate_ipc_token()[..24].to_string();
         let clamped_lease = lease_secs.clamp(5, MAX_LEASE_SECS);
         let clamped_span = nonce_span.clamp(1, MAX_NONCE_SPAN);
         if self.next_nonce_cursor.checked_add(clamped_span).is_none() {
@@ -132,27 +195,30 @@ impl MiningJobStore {
         let dto = MiningJobDto {
             job_id: job_id.clone(),
             node_session_id: self.node_session_id.clone(),
+            schema_version: 2,
             chain_id_hex: ChainManifest::active_network().chain_id.to_hex(),
-            parent_id_hex: template.header.parent_id.to_hex(),
-            height: template.header.height,
+            parent_id_hex: shared.template.header.parent_id.to_hex(),
+            height: shared.template.header.height,
             mining_epoch,
-            header_hex: hex::encode(template.header.encode()),
+            header_hex: hex::encode(shared.template.header.encode()),
             expected_target_hex: hex::encode(expected_target.0),
             share_target_hex: None,
             nonce_start,
             nonce_count: clamped_span,
+            nonce_start_str: nonce_start.to_string(),
+            nonce_count_str: clamped_span.to_string(),
             expires_at_unix,
             issued_at_unix: now_unix,
             tx_count,
             total_fees_atomic,
+            coinbase_tx_hex: shared.coinbase_tx_hex.clone(),
+            coinbase_merkle_branch: shared.coinbase_merkle_branch.clone(),
+            expected_subsidy_atomic: shared.expected_subsidy_atomic.clone(),
         };
-        self.job_order.push_back(job_id.clone());
-        self.total_template_bytes = self.total_template_bytes.saturating_add(encoded_len);
         self.jobs.insert(
             job_id,
             StoredJob {
-                template,
-                encoded_len,
+                shared,
                 expected_target,
                 mining_epoch,
                 nonce_start,
@@ -162,24 +228,25 @@ impl MiningJobStore {
                 verified_token: None,
             },
         );
-        dto
+        Ok(dto)
     }
 
     pub fn invalidate_stale_epoch(&mut self, current_epoch: u64) {
-        let stale_ids: Vec<String> = self
-            .jobs
+        self.jobs.retain(|_, j| j.mining_epoch == current_epoch);
+        let stale_tpls: Vec<(u64, Vec<u8>)> = self
+            .templates
             .iter()
-            .filter(|(_, j)| j.mining_epoch != current_epoch)
+            .filter(|((ep, _), _)| *ep != current_epoch)
             .map(|(k, _)| k.clone())
             .collect();
-        for id in stale_ids {
-            if let Some(removed) = self.jobs.remove(&id) {
+        for k in stale_tpls {
+            if let Some(removed) = self.templates.remove(&k) {
                 self.total_template_bytes = self
                     .total_template_bytes
                     .saturating_sub(removed.encoded_len);
             }
         }
-        self.job_order.retain(|id| self.jobs.contains_key(id));
+        self.template_order.retain(|k| self.templates.contains_key(k));
     }
 
     pub fn cancel_job(&mut self, job_id: &str) {
@@ -444,12 +511,21 @@ impl NodeHandle {
             .as_ref()
             .map(|c| c.id != st.active_tip.id)
             .unwrap_or(false);
-        let awaiting_initial_sync =
-            st.configured_peer_count > 0 && st.peer_count == 0 && st.active_tip.height == 0;
-        let syncing = branch_diverged || awaiting_initial_sync;
+        let isolated = st.peer_count == 0;
+        let syncing = branch_diverged || isolated;
+        let ready = st.ready && !syncing;
+        let ready_reason = if !st.ready {
+            "storage_not_ready".to_string()
+        } else if isolated {
+            "no_connected_peers".to_string()
+        } else if branch_diverged {
+            "syncing_candidate_branch".to_string()
+        } else {
+            "ready".to_string()
+        };
         Ok(NodeMiningStatusDto {
             node_session_id: self.node_session_id(),
-            ready: st.ready,
+            ready,
             syncing,
             active_tip_id: st.active_tip.id,
             active_height: st.active_tip.height,
@@ -461,6 +537,9 @@ impl NodeHandle {
             rejected_rate_limited: sched.rejected_rate_limited,
             active_jobs,
             verify_wait_p95_ms: sched.verify_wait_p95_ms,
+            peer_count: st.peer_count,
+            stalled: branch_diverged && sched.queued_jobs == 0,
+            ready_reason,
         })
     }
 
@@ -481,20 +560,34 @@ impl NodeHandle {
                 )));
             }
         }
-        if st.configured_peer_count > 0 && st.peer_count == 0 && st.active_tip.height == 0 {
+        // Zero connected peers after previous sync is still isolation (K06).
+        // Height-0 genesis bootstrap IS allowed as soon as >=1 validator peer connects.
+        if st.peer_count == 0 {
             return Err(NodeError::Sync(crate::sync::SyncError::ArchiveReplay(
-                "waiting_for_sync".into(),
+                "no_connected_peers".into(),
             )));
         }
         let epoch = self.scheduler.current_mining_epoch();
         let (tpl, exp_target, tx_count, total_fees) =
             self.build_mining_template_cmd(payout_owner).await?;
+        let fresh = self.status().await?;
+        if !fresh.ready
+            || fresh.peer_count == 0
+            || fresh.active_tip.id != tpl.header.parent_id.to_hex()
+            || fresh
+                .candidate_header_tip
+                .as_ref()
+                .is_some_and(|c| c.id != fresh.active_tip.id)
+            || epoch != self.scheduler.current_mining_epoch()
+        {
+            return Err(NodeError::NotReady);
+        }
         let now_u = unix_now();
         let dto = self
             .mining_jobs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert_job(
+            .insert_job_checked(
                 tpl,
                 exp_target,
                 epoch,
@@ -503,7 +596,8 @@ impl NodeHandle {
                 tx_count,
                 total_fees.to_string(),
                 now_u,
-            );
+            )
+            .map_err(|msg| NodeError::Sync(crate::sync::SyncError::ArchiveReplay(msg.into())))?;
         Ok(dto)
     }
 
@@ -523,7 +617,7 @@ impl NodeHandle {
                 }));
             };
             (
-                job.template.header,
+                job.shared.template.header,
                 job.expected_target,
                 job.mining_epoch,
                 job.expires_at_unix,
@@ -590,7 +684,7 @@ impl NodeHandle {
                 let bid = tok.block_id();
                 let mut jobs = self.mining_jobs.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(j) = jobs.jobs.get_mut(job_id) {
-                    if j.mining_epoch == epoch && j.template.header.parent_id == mined_hdr.parent_id
+                    if j.mining_epoch == epoch && j.shared.template.header.parent_id == mined_hdr.parent_id
                     {
                         j.verified_token = Some((nonce, tok));
                     }
@@ -652,7 +746,7 @@ impl NodeHandle {
                     reason: Some("unknown or evicted job_id".into()),
                 });
             };
-            let mut blk = job.template.clone();
+            let mut blk = job.shared.template.clone();
             blk.header.nonce = nonce;
             let bid = block_id(&blk.header.encode());
             if let Some(h) = jobs.committed_height(&bid) {
@@ -680,6 +774,22 @@ impl NodeHandle {
         };
 
         let bid = block_id(&blk.header.encode());
+        let fresh = self.status().await?;
+        if !fresh.ready
+            || fresh.peer_count == 0
+            || fresh.active_tip.id != blk.header.parent_id.to_hex()
+            || fresh
+                .candidate_header_tip
+                .as_ref()
+                .is_some_and(|c| c.id != fresh.active_tip.id)
+        {
+            return Ok(CandidateResultDto {
+                status: CandidateCommitStatus::StaleJob,
+                block_id_hex: Some(bid.to_hex()),
+                height: None,
+                reason: Some("node offline or tip changed".into()),
+            });
+        }
         if cancelled {
             return Ok(CandidateResultDto {
                 status: CandidateCommitStatus::StaleJob,
@@ -822,4 +932,65 @@ impl NodeHandle {
 
 pub(crate) fn new_mining_job_store() -> Arc<Mutex<MiningJobStore>> {
     Arc::new(Mutex::new(MiningJobStore::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use upow_primitives::{CoinbaseBody, Hash256, Transaction, TxBody, TxOutput, TxWitness};
+
+    #[test]
+    fn k09_k10_20_concurrent_leases_no_fifo_eviction_and_u128_nonce_bounds() {
+        let mut store = MiningJobStore::new();
+        let cb = Transaction {
+            body: TxBody::Coinbase(CoinbaseBody {
+                version: 1,
+                chain_id: Hash256::ZERO,
+                height: 1,
+                parent_id: Hash384::ZERO,
+                claimed_subsidy: 100,
+                claimed_fee: 0,
+                extra_nonce: 0,
+                outputs: vec![TxOutput {
+                    amount: 100,
+                    owner: Hash384([2; 48]),
+                }],
+            }),
+            witness: TxWitness {
+                groups: vec![],
+                extended: vec![],
+            },
+        };
+        let hdr = BlockHeader {
+            version: 1,
+            chain_id: Hash256::ZERO,
+            parent_id: Hash384::ZERO,
+            height: 1,
+            timestamp: 1_800_000_000,
+            target: Target256::DAA_BASE_TARGET,
+            tx_root: Hash384::ZERO,
+            witness_root: Hash384::ZERO,
+            nonce: 0,
+        };
+        let tpl = Block {
+            header: hdr,
+            transactions: vec![cb],
+        };
+        let mut ids = Vec::new();
+        for _ in 0..32 {
+            let dto = store
+                .insert_job_checked(tpl.clone(), Target256::DAA_BASE_TARGET, 1, 30, 64, 1, "0".into(), 1000)
+                .unwrap();
+            assert_eq!(dto.schema_version, 2);
+            assert_eq!(dto.nonce_start_str, dto.nonce_start.to_string());
+            ids.push(dto.job_id);
+        }
+        // None of the 32 valid leases were evicted!
+        assert_eq!(store.jobs.len(), 32);
+        for id in &ids {
+            assert!(store.jobs.contains_key(id));
+        }
+        // Only 1 shared immutable template created for identical `(epoch, coinbase)`.
+        assert_eq!(store.templates.len(), 1);
+    }
 }

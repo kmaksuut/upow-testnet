@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-timelock-descriptor"
+description = "Enables the create_timelock_descriptor command without any pre-configured scope."
+commands.allow = ["create_timelock_descriptor"]
+
+[[permission]]
+identifier = "deny-create-timelock-descriptor"
+description = "Denies the create_timelock_descriptor command without any pre-configured scope."
+commands.deny = ["create_timelock_descriptor"]

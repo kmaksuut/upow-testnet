@@ -34,7 +34,7 @@
     type WalletBalanceDto,
   } from "./lib/types";
 
-  type Tab = "overview" | "wallet" | "activity" | "chain" | "miner" | "lab" | "settings";
+  type Tab = "overview" | "wallet" | "activity" | "chain" | "miner" | "settings";
   type ChainSubTab = "blocks" | "txs" | "mempool";
   const tabs: { id: Tab; label: string; icon: string }[] = [
     { id: "overview", label: "Overview", icon: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z" },
@@ -42,7 +42,6 @@
     { id: "activity", label: "Activity", icon: "M3 7h17l-4-4 M21 17H4l4 4" },
     { id: "chain", label: "Explorer", icon: "M11 3a8 8 0 1 0 .01 16A8 8 0 0 0 11 3 M17 17l5 5" },
     { id: "miner", label: "Solo miner", icon: "M14 2 4 14h7l-1 8 10-13h-7z" },
-    { id: "lab", label: "Experiments", icon: "M9 3h6 M10 3v7L4 20h16l-6-10V3 M7 15h10" },
     { id: "settings", label: "Settings", icon: "M3 7h6m4 0h8M3 17h10m4 0h4M9 5h4v4H9zM13 15h4v4h-4z" },
   ];
   const headings: Record<Tab, string> = {
@@ -51,33 +50,30 @@
     activity: "Activity",
     chain: "Chain",
     miner: "Mining",
-    lab: "Payment lab",
     settings: "Settings",
   };
-  let policyText = $state("");
-  let policyResult = $state("");
-  async function inspectPolicy() {
-    const spec = policyText;
+  let msigThreshold = $state(2);
+  let msigMembersText = $state("");
+  let msigDescriptorOut = $state("");
+  let tlMode = $state<"absolute_height" | "relative_blocks">("absolute_height");
+  let tlBlocks = $state(144);
+  let tlRecipient = $state("");
+  let tlDescriptorOut = $state("");
+  async function buildMsigDescriptor() {
     try {
-      const result = await invoke<string>("inspect_policy", { spec });
-      if (policyText === spec) policyResult = result;
+      const members = msigMembersText.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+      const res = await invoke("create_multisig_descriptor", { threshold: Number(msigThreshold), members });
+      msigDescriptorOut = JSON.stringify(res, null, 2);
     } catch (err) {
-      if (policyText === spec) policyResult = String(err);
+      msigDescriptorOut = String(err);
     }
   }
-  let labAmount = $state(450000);
-  let labBusy = $state(false);
-  let labResult = $state("");
-  async function runLab() {
-    if (labBusy) return;
-    labBusy = true;
-    labResult = "";
+  async function buildTimelockDescriptor() {
     try {
-      labResult = await invoke<string>("payment_lab", { amount: labAmount });
+      const res = await invoke("create_timelock_descriptor", { mode: tlMode, lockBlocks: Number(tlBlocks), recipient: tlRecipient.trim() });
+      tlDescriptorOut = JSON.stringify(res, null, 2);
     } catch (err) {
-      labResult = "Verification failed. " + String(err);
-    } finally {
-      labBusy = false;
+      tlDescriptorOut = String(err);
     }
   }
   let activeTab: Tab = $state("overview");
@@ -130,7 +126,7 @@
   let mempoolLoading = $state(false);
 
   // Advanced manual loopback override (auto-managed by launcher on startup).
-  let apiAddr = $state("127.0.0.1:14201");
+  let apiAddr = $state("127.0.0.1:14202");
   let bearerTokenFile = $state("");
   let minerCtrlEndpoint = $state("\\\\.\\pipe\\upow-testnet-miner-ctrl");
   let minerCtrlTokenFile = $state("");
@@ -490,12 +486,15 @@
       (connProfile?.attached_runtime_path ? "attached_pilot" : "wallet"),
   );
 
+  let sidebarSaving = false;
   async function toggleSidebar() {
     const next = !sidebarCollapsed;
     sidebarCollapsed = next;
+    if (sidebarSaving || !connProfile?.app_mode) return;
+    sidebarSaving = true;
     try {
       connProfile = await invoke<DesktopProfileConfig>("set_desktop_role", {
-        appMode: effectiveRole,
+        appMode: connProfile.app_mode,
         minerEnabledPref: null,
         servePeers: null,
         sidebarCollapsed: next,
@@ -503,6 +502,8 @@
       });
     } catch {
       // Keep local toggle even if profile cannot be saved right now
+    } finally {
+      sidebarSaving = false;
     }
   }
 
@@ -1215,13 +1216,17 @@
       balance = res;
       balanceStale = false;
       balanceError = "";
-      const nextSpend = Number(res.mature_spendable_atomic) / 100_000_000;
+      const spendBi = BigInt(res.mature_spendable_atomic || "0");
+      const whole = spendBi / 100_000_000n;
+      const frac = (spendBi % 100_000_000n).toString().padStart(8, "0");
+      const exactStr = `${whole}.${frac}`;
+      const nextSpend = Number(exactStr);
       cancelBalCount();
       cancelBalCount = animatePositiveIncrement(
         balCountState,
         nextSpend,
         `acct:${activeAccountId}:node:${conn}`,
-        (v) => { displaySpendable = v.toFixed(8); },
+        (v) => { displaySpendable = v === nextSpend ? exactStr : v.toFixed(8); },
       );
     } catch (e) {
       if (epoch !== accountQueryEpoch || conn !== connectionEpoch) return;
@@ -1731,37 +1736,6 @@
           {/if}
         </section>
       {/if}
-    {:else if activeTab === "lab"}
-      <div class="detail-grid">
-        <section class="panel">
-          <h2>Offline payment lab</h2>
-          <p class="support">Use disposable keys and synthetic outputs. This exercise never reads your wallet or broadcasts a payment.</p>
-          <form class="stack" onsubmit={(e) => { e.preventDefault(); void runLab(); }}>
-            <label>Payment in uni<input type="number" min="1" max="600000" step="1" bind:value={labAmount} required disabled={labBusy} oninput={() => labResult = ""} /></label>
-            <button class="action" type="submit" disabled={labBusy}>{labBusy ? "Checking signatures..." : "Run verification"}</button>
-          </form>
-          <div aria-live="polite">
-            {#each labResult ? labResult.split(" | ") : [] as line}
-              <p>{line}</p>
-            {/each}
-          </div>
-        </section>
-        <section class="panel">
-          <h2>Inspect an owner commitment</h2>
-          <p class="support">Public owner IDs only (96 hex digits). Never enter a private key or preimage. Do not fund these contracts on the pilot.</p>
-          <form class="stack" onsubmit={(e) => { e.preventDefault(); void inspectPolicy(); }}>
-            <label>Public policy<input required maxlength="1700" placeholder="relative 144 OWNER_ID" bind:value={policyText} oninput={() => policyResult = ""} /></label>
-            <button class="action subtle" type="submit">Compute commitment</button>
-          </form>
-          <p style="overflow-wrap:anywhere" aria-live="polite">{policyResult}</p>
-          <p class="support">absolute HEIGHT OWNER | relative BLOCKS OWNER | multisig K OWNER ... | htlc HEIGHT SHA256 RECIPIENT REFUND</p>
-          <h2>How to read the result</h2>
-          <p>Start with 450,000 uni. The first route carries up to 300,000. A second route carries the rest. Each hop signs a channel update.</p>
-          <p>Two of three owners sign a separate spend. A relative lock rejects an early withdrawal. Two conditional payments test the claim and refund paths.</p>
-          <p>The lab checks a cooperative close, then tests a conflicting old commitment and signed recovery. No watchtower remains running after the exercise.</p>
-          <p class="support">Independent peers, cross-chain settlement and recovery after a crash are outside this exercise.</p>
-        </section>
-      </div>
     {:else if activeTab === "miner"}
       {#if minerError}<div class="message" role="status"><strong>Miner connection</strong><span>{minerError}</span></div>{/if}
       {#if minerActionMsg}<div class="notice" role="status">{minerActionMsg}</div>{/if}
@@ -1775,7 +1749,7 @@
           <h2>Solo mining</h2>
           <p class="support">The node connects automatically. Mining starts only with your approval.</p>
           <form class="stack" onsubmit={(event) => { event.preventDefault(); void minerAction("start"); }}>
-            <label>Reward address (defaults to local wallet)<input bind:value={payoutAddr} placeholder="utn1…" required /></label>
+            <label>Reward address (defaults to local wallet)<input bind:value={payoutAddr} placeholder="ut21…" required /></label>
             <div class="field-grid">
               <label>Workspace mode<select bind:value={miningMode}><option value="multi_scratch">Multi-core · Auto (N × 128 MiB)</option><option value="two_scratch">Single-core local · 2 × 128 MiB</option><option value="single_scratch">Shared low-mem · 1 × 128 MiB</option></select></label>
               <label>Miner power<select bind:value={cpuDutyPct}><option value={25}>Quiet · 25%</option><option value={50}>Balanced · 50%</option><option value={85}>High · 85%</option><option value={100}>Max · 100%</option></select></label>
@@ -1970,7 +1944,7 @@
             {/if}
           </div>
           <form class="stack" onsubmit={(event) => { event.preventDefault(); void loadBalance(); }}>
-            <label>testnet address<input bind:value={walletAddr} placeholder="utn1…" required /></label>
+            <label>testnet address<input bind:value={walletAddr} placeholder="ut21…" required /></label>
             <button class="action subtle">Refresh balance</button>
           </form>
           <details class="advanced-details">
@@ -1991,7 +1965,7 @@
         <section class="panel">
           <h2>Send</h2>
           <form class="stack" onsubmit={(event) => { event.preventDefault(); void makePlan(); }}>
-            <label>Recipient address<input bind:value={recipientAddr} placeholder="utn1…" required /></label>
+            <label>Recipient address<input bind:value={recipientAddr} placeholder="ut21…" required /></label>
             <div class="field-grid">
               <label>Amount (UPOW)<input bind:value={sendAmount} inputmode="decimal" required /></label>
               <label>Suggested transaction fee (UPOW)<input bind:value={feeAmount} inputmode="decimal" required /></label>
@@ -2066,7 +2040,7 @@
       <div class="detail-grid">
         <section class="panel">
           <h2>Portable backup and recovery (UPOW-REC-v1)</h2>
-          <p class="support">Transfer the same ML-DSA-44 key and <code>utn1</code> address between Windows and Android. Recovery requires the backup file or code <strong>and</strong> the backup password. Keep both safe. Recovery works independently of DPAPI and Android Keystore.</p>
+          <p class="support">Transfer the same ML-DSA-44 key and <code>ut21</code> address between Windows and Android. Recovery requires the backup file or code <strong>and</strong> the backup password. Keep both safe. Recovery works independently of DPAPI and Android Keystore.</p>
           <form class="stack" onsubmit={(event) => { event.preventDefault(); void exportPortableBackup(); }}>
             {#if !localWallet?.auto_unlocked}
               <label>Current account password<input type="password" bind:value={recBackupCurrentPass} required /></label>
@@ -2105,6 +2079,36 @@
             <label>Signed transaction file<input bind:value={signedPath} placeholder="transfer.signed.json" required /></label>
             <button class="action subtle" disabled={submitting}>{submitting ? "Submitting…" : "Verify and submit"}</button>
           </form>
+        </section>
+      </div>
+
+      <div class="detail-grid">
+        <section class="panel">
+          <h2>Multisig policy (m-of-n)</h2>
+          <p class="support">Create a canonical sorted m-of-n policy descriptor from unique public addresses or 96-hex owner commitments. Each signer signs independently on their own device.</p>
+          <form class="stack" onsubmit={(e) => { e.preventDefault(); void buildMsigDescriptor(); }}>
+            <label>Required signatures (m)<input type="number" min="1" max="16" bind:value={msigThreshold} required /></label>
+            <label>Participant addresses (comma or newline separated)<textarea rows="3" bind:value={msigMembersText} placeholder="ut21..., ut21..., ut21..." required></textarea></label>
+            <button class="action subtle" type="submit">Create descriptor</button>
+          </form>
+          {#if msigDescriptorOut}<pre aria-label="Multisig descriptor">{msigDescriptorOut}</pre>{/if}
+        </section>
+
+        <section class="panel">
+          <h2>Timelock policy (CLTV / CSV)</h2>
+          <p class="support">Lock funds until an absolute block height or a relative block delay after confirmation. No demo balances or prefilled keys.</p>
+          <form class="stack" onsubmit={(e) => { e.preventDefault(); void buildTimelockDescriptor(); }}>
+            <label>Lock mode
+              <select bind:value={tlMode}>
+                <option value="absolute_height">Absolute block height (CLTV)</option>
+                <option value="relative_blocks">Relative block delay (CSV)</option>
+              </select>
+            </label>
+            <label>Block height / delay<input type="number" min="1" bind:value={tlBlocks} required /></label>
+            <label>Beneficiary address (ut21…)<input bind:value={tlRecipient} placeholder="ut21…" required /></label>
+            <button class="action subtle" type="submit">Create timelock</button>
+          </form>
+          {#if tlDescriptorOut}<pre aria-label="Timelock descriptor">{tlDescriptorOut}</pre>{/if}
         </section>
       </div>
     {:else if activeTab === "settings"}
@@ -2155,7 +2159,7 @@
         <h2>Network profile</h2>
         <form class="stack" onsubmit={(event) => { event.preventDefault(); void applyConnection(); }}>
           <div class="field-grid">
-            <label>Node API (loopback)<input bind:value={apiAddr} placeholder="127.0.0.1:14201" required /></label>
+            <label>Node API (loopback)<input bind:value={apiAddr} placeholder="127.0.0.1:14202" required /></label>
             <label>API token file<input bind:value={bearerTokenFile} placeholder="Required for write operations" /></label>
             <label>Miner IPC address<input bind:value={minerCtrlEndpoint} /></label>
             <label>Miner token file<input bind:value={minerCtrlTokenFile} placeholder="Token file path" /></label>

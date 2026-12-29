@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fetch-network-hashrate"
+description = "Enables the fetch_network_hashrate command without any pre-configured scope."
+commands.allow = ["fetch_network_hashrate"]
+
+[[permission]]
+identifier = "deny-fetch-network-hashrate"
+description = "Denies the fetch_network_hashrate command without any pre-configured scope."
+commands.deny = ["fetch_network_hashrate"]

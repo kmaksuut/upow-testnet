@@ -14,7 +14,8 @@ use std::path::Path;
 
 use sha3::{Digest, Sha3_384};
 use upow_consensus::{
-    cumulative_subsidy_through, ChainManifest, StateFingerprintHasher, TipInfo, UtxoRecord,
+    cumulative_subsidy_through_u128, ChainManifest, DaaClockState, StateFingerprintHasher,
+    TipInfo, UtxoRecord,
 };
 use upow_primitives::{
     Hash384, OutPoint, MTP_WINDOW, MAX_AMOUNT, OUTPOINT_ENCODED_LEN, U512,
@@ -46,8 +47,8 @@ impl Default for SnapshotImportLimits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotSummary {
     pub tip: TipInfo,
-    pub total_minted: u64,
-    pub total_burned: u64,
+    pub total_minted: u128,
+    pub total_burned: u128,
     pub utxo_count: u64,
     pub state_fingerprint: Hash384,
     pub file_bytes: u64,
@@ -131,8 +132,8 @@ impl SqliteChainStore {
         hw.write_all_hashed(&self.tip.height.to_le_bytes())?;
         hw.write_all_hashed(&self.tip.timestamp.to_le_bytes())?;
         hw.write_all_hashed(&self.tip.work.to_be_bytes_64())?;
-        hw.write_all_hashed(&self.total_minted.to_le_bytes())?;
-        hw.write_all_hashed(&self.total_burned.to_le_bytes())?;
+        hw.write_all_hashed(&(self.total_minted as u64).to_le_bytes())?;
+        hw.write_all_hashed(&(self.total_burned as u64).to_le_bytes())?;
         hw.write_all_hashed(&[recent.len() as u8])?;
         for ts in &recent {
             hw.write_all_hashed(&ts.to_le_bytes())?;
@@ -269,12 +270,13 @@ pub fn inspect_diagnostic_dump_v1(
         height: u64::from_le_bytes(tip_h_b),
         timestamp: u64::from_le_bytes(tip_ts_b),
         work: U512::from_be_bytes_64(&tip_w_b),
+        daa_clock: DaaClockState::GENESIS,
     };
-    let total_minted = u64::from_le_bytes(minted_b);
-    let total_burned = u64::from_le_bytes(burned_b);
+    let total_minted = u128::from(u64::from_le_bytes(minted_b));
+    let total_burned = u128::from(u64::from_le_bytes(burned_b));
 
     // Checked emission schedule & burned <= minted (A-04)
-    let exp_minted = cumulative_subsidy_through(tip.height)?;
+    let exp_minted = cumulative_subsidy_through_u128(tip.height)?;
     if total_minted != exp_minted {
         return Err(StorageError::InvalidSnapshot(format!(
             "total_minted {total_minted} != expected schedule {exp_minted}"
@@ -357,6 +359,7 @@ pub fn inspect_diagnostic_dump_v1(
         &tip,
         total_minted,
         total_burned,
+        tip.daa_clock,
         &recent,
         utxo_count,
     )?;

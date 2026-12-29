@@ -1,8 +1,10 @@
 fn main() {
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
-            "payment_lab",
-            "inspect_policy",
+            "fetch_network_hashrate",
+            "create_multisig_descriptor",
+            "create_timelock_descriptor",
+            "check_timelock_eligibility",
             "bootstrap_local_stack",
             "restart_managed_node",
             "set_desktop_role",

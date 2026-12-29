@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use upow_consensus::{
-    expected_next_target, plan_block_transition, precheck_block_before_pow,
-    validate_undo_preconditions, BlockUndo, ChainManifest, ChainReadView, ConsensusError,
-    StateFingerprintHasher, TipInfo, TxUndo, UtxoRecord, ValidatedBlockDelta,
+    plan_block_transition, precheck_block_before_pow, validate_undo_preconditions, BlockUndo,
+    ChainManifest, ChainReadView, ConsensusError, DaaClockState, StateFingerprintHasher, TipInfo,
+    TxUndo, UtxoRecord, ValidatedBlockDelta,
 };
-use upow_pow::{verify_consensus_header_pow, ConsensusPowScratch};
+use upow_pow::{verify_consensus_header_pow, ConsensusPowScratch, VerifiedHeaderToken};
 use upow_primitives::{
-    Block, BlockHeader, Hash384, OutPoint, Target256, MAX_INPUTS_PER_BLOCK, MAX_OUTPUTS_PER_BLOCK,
-    MAX_TX_PER_BLOCK, MTP_WINDOW, OUTPOINT_ENCODED_LEN, U512,
+    Block, BlockHeader, Hash384, OutPoint, Target256, TxBody, MAX_INPUTS_PER_BLOCK,
+    MAX_OUTPUTS_PER_BLOCK, MAX_TX_PER_BLOCK, MTP_WINDOW, OUTPOINT_ENCODED_LEN, U512,
 };
 
 use crate::error::{i64_to_u64, u64_to_i64, StorageError};
@@ -54,8 +54,8 @@ pub struct StorageStats {
     pub pruned_block_count: u64,
     pub undo_count: u64,
     pub pruned_below_height: u64,
-    pub total_minted: u64,
-    pub total_burned: u64,
+    pub total_minted: u128,
+    pub total_burned: u128,
     pub db_file_bytes: u64,
     pub wal_file_bytes: u64,
     pub shm_file_bytes: u64,
@@ -65,7 +65,46 @@ pub struct StorageStats {
     pub allocated_bytes: u64,
     pub reusable_bytes: u64,
     pub spool_bytes: u64,
+    pub canonical_chain_bytes: u64,
     pub owner_index_enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TxIndexEntry {
+    pub txid: Hash384,
+    pub block_id: Hash384,
+    pub height: u64,
+    pub tx_ord: u64,
+    pub tx_kind: u8,
+    pub fee: u64,
+    pub burn: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerHistoryEntry {
+    pub owner: Hash384,
+    pub height: u64,
+    pub tx_ord: u64,
+    pub txid: Hash384,
+    /// `0` = received (incoming), `1` = sent (outgoing).
+    pub direction: u8,
+    pub amount_atomic: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockMetaEntry {
+    pub block_id: Hash384,
+    pub height: u64,
+    pub raw_bytes: u64,
+    pub tx_count: u64,
+    pub total_fees: u64,
+    pub total_burn: u64,
+    pub reward_atomic: u64,
+    pub miner_owner: Option<Hash384>,
+    pub observed_at_unix: Option<u64>,
+    pub observed_live: bool,
+    pub header_timestamp: u64,
+    pub cum_work: U512,
 }
 
 pub struct SqliteChainStore {
@@ -76,8 +115,8 @@ pub struct SqliteChainStore {
     pub(crate) db_path: PathBuf,
     pub(crate) manifest: ChainManifest,
     pub(crate) tip: TipInfo,
-    pub(crate) total_minted: u64,
-    pub(crate) total_burned: u64,
+    pub(crate) total_minted: u128,
+    pub(crate) total_burned: u128,
     pub(crate) state_version: u64,
     pub(crate) storage_revision: u64,
     pub(crate) pruned_below_height: u64,
@@ -150,6 +189,7 @@ impl SqliteChainStore {
                 height: 0,
                 timestamp: 0,
                 work: U512::ZERO,
+                daa_clock: DaaClockState::GENESIS,
             },
             total_minted: 0,
             total_burned: 0,
@@ -228,9 +268,10 @@ impl SqliteChainStore {
                 "INSERT INTO meta (
                     id, schema_version, network_name, chain_id, genesis_id, genesis_timestamp,
                     pow_limit, active_tip_id, active_height, active_timestamp, active_work,
-                    total_minted, total_burned, state_version, storage_revision,
+                    active_daa_elapsed, active_daa_mtp, total_minted, total_burned,
+                    total_minted_u128, total_burned_u128, state_version, storage_revision,
                     pruned_below_height, owner_index_enabled, db_role, validation_origin
-                ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?5, ?8, 0, 0, 0, 0, 0, ?9, ?10, ?11)",
+                ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?5, ?8, 0, 0, 0, 0, ?12, ?12, 0, 0, 0, ?9, ?10, ?11)",
                 params![
                     SCHEMA_VERSION,
                     manifest.network_name,
@@ -243,11 +284,12 @@ impl SqliteChainStore {
                     i64::from(owner_index_enabled),
                     init_role.as_str(),
                     init_origin.as_str(),
+                    0u128.to_be_bytes().as_slice(),
                 ],
             )?;
             tx.execute(
-                "INSERT INTO headers (block_id, parent_id, height, timestamp, raw_hdr, target, work, cum_work, status)
-                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?6, 2)",
+                "INSERT INTO headers (block_id, parent_id, height, timestamp, raw_hdr, target, work, cum_work, daa_elapsed, daa_mtp, status)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?6, 0, 0, 2)",
                 params![
                     manifest.genesis_id.0.as_slice(),
                     Hash384::ZERO.0.as_slice(),
@@ -264,6 +306,14 @@ impl SqliteChainStore {
             tx.execute(
                 "INSERT INTO blocks (block_id, height, pruned, raw_block) VALUES (?1, 0, 0, ?2)",
                 params![manifest.genesis_id.0.as_slice(), gen_blk_bytes.as_slice()],
+            )?;
+            tx.execute(
+                "INSERT INTO block_meta (block_id, height, raw_bytes, tx_count, total_fees, total_burn, reward_atomic, miner_owner, observed_at_unix, observed_live)
+                 VALUES (?1, 0, ?2, 0, 0, 0, 0, NULL, NULL, 0)",
+                params![
+                    manifest.genesis_id.0.as_slice(),
+                    gen_blk_bytes.len() as i64,
+                ],
             )?;
             tx.commit()?;
         } else {
@@ -283,6 +333,7 @@ impl SqliteChainStore {
                 height: 0,
                 timestamp: 0,
                 work: U512::ZERO,
+                daa_clock: DaaClockState::GENESIS,
             },
             total_minted: 0,
             total_burned: 0,
@@ -336,6 +387,8 @@ impl SqliteChainStore {
             Vec<u8>,
             i64,
             i64,
+            Vec<u8>,
+            Vec<u8>,
             i64,
             i64,
             i64,
@@ -345,8 +398,9 @@ impl SqliteChainStore {
         );
         let row: MetaRow = self.conn.query_row(
             "SELECT active_tip_id, active_height, active_timestamp, active_work,
-                    total_minted, total_burned, state_version, storage_revision,
-                    pruned_below_height, owner_index_enabled, db_role, validation_origin
+                    active_daa_elapsed, active_daa_mtp, total_minted_u128, total_burned_u128,
+                    state_version, storage_revision, pruned_below_height, owner_index_enabled,
+                    db_role, validation_origin
              FROM meta WHERE id = 1",
             [],
             |r| {
@@ -363,6 +417,8 @@ impl SqliteChainStore {
                     r.get(9)?,
                     r.get(10)?,
                     r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
                 ))
             },
         )?;
@@ -373,15 +429,19 @@ impl SqliteChainStore {
             height: i64_to_u64(row.1, "active_height")?,
             timestamp: i64_to_u64(row.2, "active_timestamp")?,
             work: U512::from_be_bytes_64(&work_b),
+            daa_clock: DaaClockState {
+                elapsed_secs: i64_to_u64(row.4, "active_daa_elapsed")?,
+                mtp_secs: i64_to_u64(row.5, "active_daa_mtp")?,
+            },
         };
-        self.total_minted = i64_to_u64(row.4, "total_minted")?;
-        self.total_burned = i64_to_u64(row.5, "total_burned")?;
-        self.state_version = i64_to_u64(row.6, "state_version")?;
-        self.storage_revision = i64_to_u64(row.7, "storage_revision")?;
-        self.pruned_below_height = i64_to_u64(row.8, "pruned_below_height")?;
-        self.owner_index_enabled = row.9 != 0;
-        self.db_role = DbRole::parse(&row.10)?;
-        self.validation_origin = ValidationOrigin::parse(&row.11)?;
+        self.total_minted = blob_to_u128(&row.6, "total_minted_u128")?;
+        self.total_burned = blob_to_u128(&row.7, "total_burned_u128")?;
+        self.state_version = i64_to_u64(row.8, "state_version")?;
+        self.storage_revision = i64_to_u64(row.9, "storage_revision")?;
+        self.pruned_below_height = i64_to_u64(row.10, "pruned_below_height")?;
+        self.owner_index_enabled = row.11 != 0;
+        self.db_role = DbRole::parse(&row.12)?;
+        self.validation_origin = ValidationOrigin::parse(&row.13)?;
         self.poisoned = false;
         Ok(())
     }
@@ -407,18 +467,13 @@ impl SqliteChainStore {
     pub fn owner_index_enabled(&self) -> bool {
         self.owner_index_enabled
     }
-    pub fn circulating(&self) -> u64 {
+    pub fn circulating(&self) -> u128 {
         self.total_minted - self.total_burned
     }
 
     pub fn expected_next_target(&self) -> Target256 {
-        expected_next_target(
-            self.tip.height.saturating_add(1),
-            self.tip.height,
-            self.tip.timestamp,
-            self.manifest.genesis_timestamp,
-            self.manifest.pow_limit,
-        )
+        self.manifest
+            .expected_next_target(self.tip.height.saturating_add(1), &self.tip)
     }
 
     pub fn integrity_check(&self) -> Result<(), StorageError> {
@@ -589,15 +644,18 @@ impl SqliteChainStore {
     pub fn compute_state_fingerprint(&self) -> Result<Hash384, StorageError> {
         self.ensure_usable()?;
         let tx = self.conn.unchecked_transaction()?;
-        let (tip_id_b, tip_h_i, tip_ts_i, tip_w_b, minted_i, burned_i): (
+        let (tip_id_b, tip_h_i, tip_ts_i, tip_w_b, daa_e_i, daa_m_i, minted_b, burned_b): (
             Vec<u8>,
             i64,
             i64,
             Vec<u8>,
             i64,
             i64,
+            Vec<u8>,
+            Vec<u8>,
         ) = tx.query_row(
-            "SELECT active_tip_id, active_height, active_timestamp, active_work, total_minted, total_burned
+            "SELECT active_tip_id, active_height, active_timestamp, active_work,
+                    active_daa_elapsed, active_daa_mtp, total_minted_u128, total_burned_u128
              FROM meta WHERE id = 1",
             [],
             |r| {
@@ -608,6 +666,8 @@ impl SqliteChainStore {
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
                 ))
             },
         )?;
@@ -616,9 +676,13 @@ impl SqliteChainStore {
             height: i64_to_u64(tip_h_i, "active_height")?,
             timestamp: i64_to_u64(tip_ts_i, "active_timestamp")?,
             work: U512::from_be_bytes_64(&blob_to_64(&tip_w_b, "active_work")?),
+            daa_clock: DaaClockState {
+                elapsed_secs: i64_to_u64(daa_e_i, "active_daa_elapsed")?,
+                mtp_secs: i64_to_u64(daa_m_i, "active_daa_mtp")?,
+            },
         };
-        let minted = i64_to_u64(minted_i, "total_minted")?;
-        let burned = i64_to_u64(burned_i, "total_burned")?;
+        let minted = blob_to_u128(&minted_b, "total_minted_u128")?;
+        let burned = blob_to_u128(&burned_b, "total_burned_u128")?;
 
         let mut recent = Vec::with_capacity(MTP_WINDOW);
         {
@@ -642,8 +706,15 @@ impl SqliteChainStore {
             tx.query_row("SELECT COUNT(*) FROM utxo", [], |r| r.get::<_, i64>(0))?,
             "utxo_count",
         )?;
-        let mut hasher =
-            StateFingerprintHasher::new(&self.manifest, &tip, minted, burned, &recent, count)?;
+        let mut hasher = StateFingerprintHasher::new(
+            &self.manifest,
+            &tip,
+            minted,
+            burned,
+            tip.daa_clock,
+            &recent,
+            count,
+        )?;
         {
             let mut stmt = tx.prepare(
                 "SELECT outpoint, amount, owner, created_height, is_coinbase
@@ -671,6 +742,16 @@ impl SqliteChainStore {
         block: &Block,
         scratch: &mut ConsensusPowScratch,
     ) -> Result<BlockUndo, StorageError> {
+        self.apply_block_observed(block, scratch, None, false)
+    }
+
+    pub fn apply_block_observed(
+        &mut self,
+        block: &Block,
+        scratch: &mut ConsensusPowScratch,
+        observed_at_unix: Option<u64>,
+        observed_live: bool,
+    ) -> Result<BlockUndo, StorageError> {
         self.ensure_writable()?;
         let (_raw, exp_target, _tids, _wids) = precheck_block_before_pow(self, block)?;
         let token = verify_consensus_header_pow(
@@ -680,17 +761,40 @@ impl SqliteChainStore {
             &self.manifest.chain_id,
             scratch,
         )?;
-        let delta = plan_block_transition(self, block, &token)?;
-        let observed_version = self.state_version;
-        self.commit_delta(delta, observed_version)
+        self.apply_verified_block_observed(block, &token, observed_at_unix, observed_live)
     }
 
+    /// Reuses an opaque `VerifiedHeaderToken` issued by the local PoW verifier (O01).
+    /// `plan_block_transition` still checks exact header, chain ID, block ID, expected target,
+    /// and complete body/transaction/witness/UTXO transition validity.
+    pub fn apply_verified_block(
+        &mut self,
+        block: &Block,
+        token: &VerifiedHeaderToken,
+    ) -> Result<BlockUndo, StorageError> {
+        self.apply_verified_block_observed(block, token, None, false)
+    }
 
+    pub fn apply_verified_block_observed(
+        &mut self,
+        block: &Block,
+        token: &VerifiedHeaderToken,
+        observed_at_unix: Option<u64>,
+        observed_live: bool,
+    ) -> Result<BlockUndo, StorageError> {
+        self.ensure_writable()?;
+        let delta = plan_block_transition(self, block, token)?;
+        let observed_version = self.state_version;
+        self.commit_delta_observed(delta, block, observed_version, observed_at_unix, observed_live)
+    }
 
-    pub(crate) fn commit_delta(
+    pub(crate) fn commit_delta_observed(
         &mut self,
         delta: ValidatedBlockDelta,
+        block: &Block,
         observed_version: u64,
+        observed_at_unix: Option<u64>,
+        observed_live: bool,
     ) -> Result<BlockUndo, StorageError> {
         self.ensure_writable()?;
         let hook = self.failpoint;
@@ -699,7 +803,15 @@ impl SqliteChainStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         hook.check(Failpoint::AfterBegin)?;
 
-        let owner_idx = apply_delta_in_tx(&tx, &delta, observed_version, hook)?;
+        let owner_idx = apply_delta_in_tx(
+            &tx,
+            &delta,
+            Some(block),
+            observed_at_unix,
+            observed_live,
+            observed_version,
+            hook,
+        )?;
 
         hook.check(Failpoint::BeforeCommit)?;
         tx.commit()?;
@@ -941,6 +1053,8 @@ impl SqliteChainStore {
             .filter_map(|e| e.metadata().ok().map(|m| m.len()))
             .sum();
 
+        let canonical_chain_bytes = q("SELECT COALESCE(SUM(raw_bytes), 0) FROM block_meta")?;
+
         Ok(StorageStats {
             active_height: self.tip.height,
             active_tip_id: self.tip.block_id,
@@ -965,12 +1079,358 @@ impl SqliteChainStore {
             allocated_bytes: page_count.saturating_mul(page_size),
             reusable_bytes: freelist_count.saturating_mul(page_size),
             spool_bytes,
+            canonical_chain_bytes,
             owner_index_enabled: self.owner_index_enabled,
         })
     }
 
     pub fn get_header(&self, block_id: &Hash384) -> Result<Option<BlockHeader>, StorageError> {
         Ok(self.get_header_info(block_id)?.map(|i| i.header))
+    }
+
+    /// O(1) disk-backed TxID lookup removing the old last-512-block scan ambiguity (O04/O05).
+    pub fn lookup_tx_index(&self, txid: &Hash384) -> Result<Option<TxIndexEntry>, StorageError> {
+        self.ensure_usable()?;
+        let row: Option<(Vec<u8>, i64, i64, i64, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT block_id, height, tx_ord, tx_kind, fee, burn FROM tx_index WHERE txid = ?1",
+                params![txid.0.as_slice()],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        match row {
+            None => Ok(None),
+            Some((bid_b, h_i, ord_i, kind_i, fee_i, burn_i)) => Ok(Some(TxIndexEntry {
+                txid: *txid,
+                block_id: blob_to_hash384(&bid_b, "tx_index.block_id")?,
+                height: i64_to_u64(h_i, "tx_index.height")?,
+                tx_ord: i64_to_u64(ord_i, "tx_index.tx_ord")?,
+                tx_kind: u8::try_from(kind_i).unwrap_or(0),
+                fee: i64_to_u64(fee_i, "tx_index.fee")?,
+                burn: i64_to_u64(burn_i, "tx_index.burn")?,
+            })),
+        }
+    }
+
+    /// Pinned paginated owner history query covering ALL v1 and v2 inputs/outputs (O04/O05).
+    /// `direction`: `None` = all, `Some(0)` = incoming/received, `Some(1)` = outgoing/sent.
+    pub fn list_owner_history_page(
+        &self,
+        owner: &Hash384,
+        direction: Option<u8>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<OwnerHistoryEntry>, u64, Hash384, u64, u64), StorageError> {
+        self.ensure_usable()?;
+        let cap = limit.clamp(1, 200) as i64;
+        let off = offset as i64;
+        let tx = self.conn.unchecked_transaction()?;
+        let (tip_id_b, tip_h_i, ver_i): (Vec<u8>, i64, i64) = tx.query_row(
+            "SELECT active_tip_id, active_height, state_version FROM meta WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let total: i64 = if let Some(dir) = direction {
+            tx.query_row(
+                "SELECT COUNT(*) FROM owner_history WHERE owner = ?1 AND direction = ?2",
+                params![owner.0.as_slice(), i64::from(dir)],
+                |r| r.get(0),
+            )?
+        } else {
+            tx.query_row(
+                "SELECT COUNT(*) FROM owner_history WHERE owner = ?1",
+                params![owner.0.as_slice()],
+                |r| r.get(0),
+            )?
+        };
+        let mut out = Vec::new();
+        if let Some(dir) = direction {
+            let mut stmt = tx.prepare(
+                "SELECT height, tx_ord, txid, direction, amount_atomic
+                 FROM owner_history
+                 WHERE owner = ?1 AND direction = ?2
+                 ORDER BY height DESC, tx_ord DESC, direction ASC
+                 LIMIT ?3 OFFSET ?4",
+            )?;
+            let rows = stmt.query_map(
+                params![owner.0.as_slice(), i64::from(dir), cap, off],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                },
+            )?;
+            for row in rows {
+                let (h_i, ord_i, tid_b, d_i, amt_i) = row?;
+                out.push(OwnerHistoryEntry {
+                    owner: *owner,
+                    height: i64_to_u64(h_i, "oh.height")?,
+                    tx_ord: i64_to_u64(ord_i, "oh.tx_ord")?,
+                    txid: blob_to_hash384(&tid_b, "oh.txid")?,
+                    direction: u8::try_from(d_i).unwrap_or(0),
+                    amount_atomic: i64_to_u64(amt_i, "oh.amount")?,
+                });
+            }
+        } else {
+            let mut stmt = tx.prepare(
+                "SELECT height, tx_ord, txid, direction, amount_atomic
+                 FROM owner_history
+                 WHERE owner = ?1
+                 ORDER BY height DESC, tx_ord DESC, direction ASC
+                 LIMIT ?2 OFFSET ?3",
+            )?;
+            let rows = stmt.query_map(params![owner.0.as_slice(), cap, off], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (h_i, ord_i, tid_b, d_i, amt_i) = row?;
+                out.push(OwnerHistoryEntry {
+                    owner: *owner,
+                    height: i64_to_u64(h_i, "oh.height")?,
+                    tx_ord: i64_to_u64(ord_i, "oh.tx_ord")?,
+                    txid: blob_to_hash384(&tid_b, "oh.txid")?,
+                    direction: u8::try_from(d_i).unwrap_or(0),
+                    amount_atomic: i64_to_u64(amt_i, "oh.amount")?,
+                });
+            }
+        }
+        Ok((
+            out,
+            i64_to_u64(total, "oh.total")?,
+            blob_to_hash384(&tip_id_b, "active_tip_id")?,
+            i64_to_u64(tip_h_i, "active_height")?,
+            i64_to_u64(ver_i, "state_version")?,
+        ))
+    }
+
+    /// Reads indexed block summaries descending from `before_height` (O(1), no body decode).
+    pub fn list_block_meta_recent(
+        &self,
+        before_height: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<BlockMetaEntry>, StorageError> {
+        self.ensure_usable()?;
+        let cap = limit.clamp(1, 200) as i64;
+        let max_h = u64_to_i64(before_height.unwrap_or(self.tip.height), "before_height")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT bm.block_id, bm.height, bm.raw_bytes, bm.tx_count, bm.total_fees,
+                    bm.total_burn, bm.reward_atomic, bm.miner_owner, bm.observed_at_unix,
+                    bm.observed_live, h.timestamp, h.cum_work
+             FROM active_chain ac
+             JOIN block_meta bm ON bm.block_id = ac.block_id
+             JOIN headers h ON h.block_id = ac.block_id
+             WHERE ac.height <= ?1
+             ORDER BY ac.height DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![max_h, cap], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, Option<Vec<u8>>>(7)?,
+                r.get::<_, Option<i64>>(8)?,
+                r.get::<_, i64>(9)?,
+                r.get::<_, i64>(10)?,
+                r.get::<_, Vec<u8>>(11)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (bid_b, h_i, raw_i, txc_i, fee_i, burn_i, rew_i, mo_opt, obs_opt, live_i, ts_i, cw_b) =
+                row?;
+            let miner_owner = match mo_opt {
+                Some(b) if b.len() == 48 => Some(blob_to_hash384(&b, "bm.miner_owner")?),
+                _ => None,
+            };
+            let observed_at_unix = match obs_opt {
+                Some(v) => Some(i64_to_u64(v, "bm.observed_at_unix")?),
+                None => None,
+            };
+            out.push(BlockMetaEntry {
+                block_id: blob_to_hash384(&bid_b, "bm.block_id")?,
+                height: i64_to_u64(h_i, "bm.height")?,
+                raw_bytes: i64_to_u64(raw_i, "bm.raw_bytes")?,
+                tx_count: i64_to_u64(txc_i, "bm.tx_count")?,
+                total_fees: i64_to_u64(fee_i, "bm.total_fees")?,
+                total_burn: i64_to_u64(burn_i, "bm.total_burn")?,
+                reward_atomic: i64_to_u64(rew_i, "bm.reward_atomic")?,
+                miner_owner,
+                observed_at_unix,
+                observed_live: live_i != 0,
+                header_timestamp: i64_to_u64(ts_i, "h.timestamp")?,
+                cum_work: U512::from_be_bytes_64(&blob_to_64(&cw_b, "h.cum_work")?),
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn get_block_meta(&self, block_id: &Hash384) -> Result<Option<BlockMetaEntry>, StorageError> {
+        self.ensure_usable()?;
+        let row: Option<(
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            Option<Vec<u8>>,
+            Option<i64>,
+            i64,
+            i64,
+            Vec<u8>,
+        )> = self
+            .conn
+            .query_row(
+                "SELECT bm.height, bm.raw_bytes, bm.tx_count, bm.total_fees,
+                        bm.total_burn, bm.reward_atomic, bm.miner_owner, bm.observed_at_unix,
+                        bm.observed_live, h.timestamp, h.cum_work
+                 FROM block_meta bm
+                 JOIN headers h ON h.block_id = bm.block_id
+                 WHERE bm.block_id = ?1",
+                params![block_id.0.as_slice()],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                    ))
+                },
+            )
+            .optional()?;
+        match row {
+            None => Ok(None),
+            Some((h_i, raw_i, txc_i, fee_i, burn_i, rew_i, mo_opt, obs_opt, live_i, ts_i, cw_b)) => {
+                let miner_owner = match mo_opt {
+                    Some(b) if b.len() == 48 => Some(blob_to_hash384(&b, "bm.miner_owner")?),
+                    _ => None,
+                };
+                let observed_at_unix = match obs_opt {
+                    Some(v) => Some(i64_to_u64(v, "bm.observed_at_unix")?),
+                    None => None,
+                };
+                Ok(Some(BlockMetaEntry {
+                    block_id: *block_id,
+                    height: i64_to_u64(h_i, "bm.height")?,
+                    raw_bytes: i64_to_u64(raw_i, "bm.raw_bytes")?,
+                    tx_count: i64_to_u64(txc_i, "bm.tx_count")?,
+                    total_fees: i64_to_u64(fee_i, "bm.total_fees")?,
+                    total_burn: i64_to_u64(burn_i, "bm.total_burn")?,
+                    reward_atomic: i64_to_u64(rew_i, "bm.reward_atomic")?,
+                    miner_owner,
+                    observed_at_unix,
+                    observed_live: live_i != 0,
+                    header_timestamp: i64_to_u64(ts_i, "h.timestamp")?,
+                    cum_work: U512::from_be_bytes_64(&blob_to_64(&cw_b, "h.cum_work")?),
+                }))
+            }
+        }
+    }
+
+    /// Reads active-chain blocks observed live (not IBD) at or after `since_unix` for rolling hashrate.
+    pub fn list_live_observed_blocks_since(
+        &self,
+        since_unix: u64,
+        limit: usize,
+    ) -> Result<Vec<(u64, u64, u64, U512)>, StorageError> {
+        self.ensure_usable()?;
+        let cap = limit.clamp(1, 2048) as i64;
+        let since_i = u64_to_i64(since_unix, "since_unix")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT bm.height, bm.observed_at_unix, h.timestamp, h.work
+             FROM active_chain ac
+             JOIN block_meta bm ON bm.block_id = ac.block_id
+             JOIN headers h ON h.block_id = ac.block_id
+             WHERE bm.observed_live = 1 AND bm.observed_at_unix >= ?1
+             ORDER BY bm.height ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![since_i, cap], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (h_i, obs_i, ts_i, w_b) = row?;
+            out.push((
+                i64_to_u64(h_i, "bm.height")?,
+                i64_to_u64(obs_i, "bm.observed_at_unix")?,
+                i64_to_u64(ts_i, "h.timestamp")?,
+                U512::from_be_bytes_64(&blob_to_64(&w_b, "h.work")?),
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Reads the last `limit` active-chain headers' `(height, timestamp, work)` for startup fallback hashrate.
+    pub fn list_recent_header_work(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(u64, u64, U512)>, StorageError> {
+        self.ensure_usable()?;
+        let cap = limit.clamp(1, 512) as i64;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT ac.height, h.timestamp, h.work
+             FROM active_chain ac
+             JOIN headers h ON h.block_id = ac.block_id
+             WHERE ac.height >= 1
+             ORDER BY ac.height DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![cap], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (h_i, ts_i, w_b) = row?;
+            out.push((
+                i64_to_u64(h_i, "ac.height")?,
+                i64_to_u64(ts_i, "h.timestamp")?,
+                U512::from_be_bytes_64(&blob_to_64(&w_b, "h.work")?),
+            ));
+        }
+        out.reverse();
+        Ok(out)
     }
 }
 
@@ -985,10 +1445,10 @@ impl ChainReadView for SqliteChainStore {
         self.load_recent_timestamps()
             .map_err(|e| ConsensusError::StateRead(e.to_string()))
     }
-    fn total_minted(&self) -> u64 {
+    fn total_minted(&self) -> u128 {
         self.total_minted
     }
-    fn total_burned(&self) -> u64 {
+    fn total_burned(&self) -> u128 {
         self.total_burned
     }
     fn get_utxo(&self, op: &OutPoint) -> Result<Option<UtxoRecord>, ConsensusError> {
@@ -1012,6 +1472,8 @@ pub(crate) fn load_undo_bounded(
         Vec<u8>,
         i64,
         i64,
+        Vec<u8>,
+        Vec<u8>,
         Option<i64>,
         i64,
         Vec<u8>,
@@ -1019,7 +1481,8 @@ pub(crate) fn load_undo_bounded(
     let row: Option<UndoRow> = conn
         .query_row(
             "SELECT height, parent_id, applied_ts, prev_tip_id, prev_height, prev_ts,
-                    prev_work, prev_minted, prev_burned, evicted_mtp_ts, tx_count, checksum
+                    prev_work, prev_daa_elapsed, prev_daa_mtp, prev_minted_u128, prev_burned_u128,
+                    evicted_mtp_ts, tx_count, checksum
              FROM undo_blocks WHERE block_id = ?1",
             params![block_id.0.as_slice()],
             |r| {
@@ -1036,6 +1499,8 @@ pub(crate) fn load_undo_bounded(
                     r.get(9)?,
                     r.get(10)?,
                     r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
                 ))
             },
         )
@@ -1043,7 +1508,7 @@ pub(crate) fn load_undo_bounded(
     let Some(meta) = row else {
         return Err(StorageError::Corruption("missing undo_blocks row".into()));
     };
-    let tx_count_u64 = i64_to_u64(meta.10, "undo.tx_count")?;
+    let tx_count_u64 = i64_to_u64(meta.12, "undo.tx_count")?;
     if tx_count_u64 > MAX_TX_PER_BLOCK as u64 {
         return Err(StorageError::Corruption(format!(
             "undo tx_count {tx_count_u64} exceeds MAX_TX_PER_BLOCK"
@@ -1133,7 +1598,7 @@ pub(crate) fn load_undo_bounded(
             _ => return Err(StorageError::Corruption("invalid undo op_kind".into())),
         }
     }
-    let evicted = match meta.9 {
+    let evicted = match meta.11 {
         None => None,
         Some(v) => Some(i64_to_u64(v, "undo.evicted_mtp_ts")?),
     };
@@ -1142,16 +1607,20 @@ pub(crate) fn load_undo_bounded(
         height: i64_to_u64(meta.4, "undo.prev_height")?,
         timestamp: i64_to_u64(meta.5, "undo.prev_ts")?,
         work: U512::from_be_bytes_64(&blob_to_64(&meta.6, "undo.prev_work")?),
+        daa_clock: DaaClockState {
+            elapsed_secs: i64_to_u64(meta.7, "undo.prev_daa_elapsed")?,
+            mtp_secs: i64_to_u64(meta.8, "undo.prev_daa_mtp")?,
+        },
     };
-    let checksum = blob_to_hash384(&meta.11, "undo.checksum")?;
+    let checksum = blob_to_hash384(&meta.13, "undo.checksum")?;
     let undo = BlockUndo::from_verified_parts(
         *block_id,
         i64_to_u64(meta.0, "undo.height")?,
         blob_to_hash384(&meta.1, "undo.parent_id")?,
         i64_to_u64(meta.2, "undo.applied_ts")?,
         prev_tip,
-        i64_to_u64(meta.7, "undo.prev_minted")?,
-        i64_to_u64(meta.8, "undo.prev_burned")?,
+        blob_to_u128(&meta.9, "undo.prev_minted_u128")?,
+        blob_to_u128(&meta.10, "undo.prev_burned_u128")?,
         evicted,
         tx_undos,
         Some(checksum),
@@ -1160,9 +1629,14 @@ pub(crate) fn load_undo_bounded(
 }
 
 /// Applies `delta` inside `BEGIN IMMEDIATE`, reading `owner_index_enabled` fresh from DB (`A-06`).
+/// When `block_opt` is `Some`, also atomically populates Schema v3 `tx_index`, `owner_history`
+/// (covering ALL v1 and v2 inputs/outputs), and `block_meta`.
 pub(crate) fn apply_delta_in_tx(
     tx: &Transaction<'_>,
     delta: &ValidatedBlockDelta,
+    block_opt: Option<&Block>,
+    observed_at_unix: Option<u64>,
+    observed_live: bool,
     expected_version: u64,
     hook: FailpointHook,
 ) -> Result<bool, StorageError> {
@@ -1253,9 +1727,9 @@ pub(crate) fn apply_delta_in_tx(
     let new_h = u64_to_i64(delta.new_tip.height, "new_tip.height")?;
     let new_ts = u64_to_i64(delta.new_tip.timestamp, "new_tip.timestamp")?;
     tx.execute(
-        "INSERT INTO headers (block_id, parent_id, height, timestamp, raw_hdr, target, work, cum_work, status)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 2)
-         ON CONFLICT(block_id) DO UPDATE SET cum_work = excluded.cum_work, status = 2",
+        "INSERT INTO headers (block_id, parent_id, height, timestamp, raw_hdr, target, work, cum_work, daa_elapsed, daa_mtp, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 2)
+         ON CONFLICT(block_id) DO UPDATE SET cum_work = excluded.cum_work, daa_elapsed = excluded.daa_elapsed, daa_mtp = excluded.daa_mtp, status = 2",
         params![
             delta.block_id.0.as_slice(),
             delta.header.parent_id.0.as_slice(),
@@ -1265,6 +1739,8 @@ pub(crate) fn apply_delta_in_tx(
             delta.header.target.0.as_slice(),
             blk_work.as_slice(),
             cum_work_b.as_slice(),
+            u64_to_i64(delta.new_tip.daa_clock.elapsed_secs, "new_tip.daa_elapsed")?,
+            u64_to_i64(delta.new_tip.daa_clock.mtp_secs, "new_tip.daa_mtp")?,
         ],
     )?;
     tx.execute(
@@ -1280,16 +1756,146 @@ pub(crate) fn apply_delta_in_tx(
         ],
     )?;
 
+    // Maintain Schema v3 disk-backed indexes atomically (O04-O06)
+    if let Some(block) = block_opt {
+        let mut total_fees = 0u64;
+        let mut total_burn = 0u64;
+        let mut reward_atomic = 0u64;
+        let mut miner_owner: Option<[u8; 48]> = None;
+
+        // `undo.tx_undos()` stores normal txs [1..len] at indices 0..len-1, then coinbase at last index.
+        let tx_undos = delta.undo.tx_undos();
+        let n_txs = block.transactions.len();
+        let mut ins_txi = tx.prepare_cached(
+            "INSERT OR REPLACE INTO tx_index (txid, block_id, height, tx_ord, tx_kind, fee, burn)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        let mut ins_oh = tx.prepare_cached(
+            "INSERT OR REPLACE INTO owner_history (owner, height, tx_ord, txid, direction, amount_atomic)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+
+        for (ti, btx) in block.transactions.iter().enumerate() {
+            let body_bytes = btx.body.encode()?;
+            let tid = upow_crypto::tx_id(&body_bytes);
+            match &btx.body {
+                TxBody::Coinbase(cb) => {
+                    reward_atomic = cb.claimed_subsidy.saturating_add(cb.claimed_fee);
+                    miner_owner = cb.outputs.first().map(|o| o.owner.0);
+                    ins_txi.execute(params![
+                        tid.0.as_slice(),
+                        delta.block_id.0.as_slice(),
+                        new_h,
+                        ti as i64,
+                        1i64,
+                        0i64,
+                        0i64,
+                    ])?;
+                    // Aggregate incoming amounts per owner for multi-output coinbases
+                    let mut rec_by_owner: std::collections::BTreeMap<[u8; 48], u64> =
+                        std::collections::BTreeMap::new();
+                    for out in &cb.outputs {
+                        let e = rec_by_owner.entry(out.owner.0).or_insert(0);
+                        *e = e.saturating_add(out.amount);
+                    }
+                    for (own, amt) in rec_by_owner {
+                        ins_oh.execute(params![
+                            own.as_slice(),
+                            new_h,
+                            ti as i64,
+                            tid.0.as_slice(),
+                            0i64,
+                            u64_to_i64(amt, "oh.cb_amount")?,
+                        ])?;
+                    }
+                }
+                TxBody::Normal(nb) => {
+                    total_fees = total_fees.saturating_add(nb.fee);
+                    total_burn = total_burn.saturating_add(nb.burn);
+                    ins_txi.execute(params![
+                        tid.0.as_slice(),
+                        delta.block_id.0.as_slice(),
+                        new_h,
+                        ti as i64,
+                        0i64,
+                        u64_to_i64(nb.fee, "tx_index.fee")?,
+                        u64_to_i64(nb.burn, "tx_index.burn")?,
+                    ])?;
+                    // Exact outgoing attribution across BOTH v1 and v2 witnesses via `undo_ops`
+                    if ti >= 1 && (ti - 1) < tx_undos.len().saturating_sub(1) {
+                        let mut sent_by_owner: std::collections::BTreeMap<[u8; 48], u64> =
+                            std::collections::BTreeMap::new();
+                        for (_, rec) in &tx_undos[ti - 1].spent {
+                            let e = sent_by_owner.entry(rec.owner.0).or_insert(0);
+                            *e = e.saturating_add(rec.amount);
+                        }
+                        for (own, amt) in sent_by_owner {
+                            ins_oh.execute(params![
+                                own.as_slice(),
+                                new_h,
+                                ti as i64,
+                                tid.0.as_slice(),
+                                1i64,
+                                u64_to_i64(amt, "oh.sent_amount")?,
+                            ])?;
+                        }
+                    }
+                    let mut recv_by_owner: std::collections::BTreeMap<[u8; 48], u64> =
+                        std::collections::BTreeMap::new();
+                    for out in &nb.outputs {
+                        let e = recv_by_owner.entry(out.owner.0).or_insert(0);
+                        *e = e.saturating_add(out.amount);
+                    }
+                    for (own, amt) in recv_by_owner {
+                        ins_oh.execute(params![
+                            own.as_slice(),
+                            new_h,
+                            ti as i64,
+                            tid.0.as_slice(),
+                            0i64,
+                            u64_to_i64(amt, "oh.recv_amount")?,
+                        ])?;
+                    }
+                }
+            }
+        }
+        let obs_i64 = match observed_at_unix {
+            Some(v) => Some(u64_to_i64(v, "bm.observed_at_unix")?),
+            None => None,
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO block_meta (
+                block_id, height, raw_bytes, tx_count, total_fees, total_burn,
+                reward_atomic, miner_owner, observed_at_unix, observed_live
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                delta.block_id.0.as_slice(),
+                new_h,
+                delta.raw_block_bytes.len() as i64,
+                n_txs as i64,
+                u64_to_i64(total_fees, "bm.total_fees")?,
+                u64_to_i64(total_burn, "bm.total_burn")?,
+                u64_to_i64(reward_atomic, "bm.reward_atomic")?,
+                miner_owner.as_ref().map(|b| b.as_slice()),
+                obs_i64,
+                i64::from(observed_live),
+            ],
+        )?;
+    }
+
     let u = &delta.undo;
     let evicted_i64 = match u.evicted_mtp_timestamp() {
         None => None,
         Some(ts) => Some(u64_to_i64(ts, "evicted_mtp_ts")?),
     };
+    let prev_minted_i64 = i64::try_from(u.prev_minted()).unwrap_or(i64::MAX);
+    let prev_burned_i64 = i64::try_from(u.prev_burned()).unwrap_or(i64::MAX);
     tx.execute(
         "INSERT INTO undo_blocks (
             block_id, height, parent_id, applied_ts, prev_tip_id, prev_height, prev_ts,
-            prev_work, prev_minted, prev_burned, evicted_mtp_ts, tx_count, checksum
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            prev_work, prev_daa_elapsed, prev_daa_mtp, prev_minted, prev_burned,
+            prev_minted_u128, prev_burned_u128, evicted_mtp_ts, tx_count, checksum
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             u.applied_block_id().0.as_slice(),
             u64_to_i64(u.applied_height(), "undo.height")?,
@@ -1299,8 +1905,12 @@ pub(crate) fn apply_delta_in_tx(
             u64_to_i64(u.prev_tip().height, "undo.prev_height")?,
             u64_to_i64(u.prev_tip().timestamp, "undo.prev_ts")?,
             u.prev_tip().work.to_be_bytes_64().as_slice(),
-            u64_to_i64(u.prev_minted(), "undo.prev_minted")?,
-            u64_to_i64(u.prev_burned(), "undo.prev_burned")?,
+            u64_to_i64(u.prev_tip().daa_clock.elapsed_secs, "undo.prev_daa_elapsed")?,
+            u64_to_i64(u.prev_tip().daa_clock.mtp_secs, "undo.prev_daa_mtp")?,
+            prev_minted_i64,
+            prev_burned_i64,
+            u.prev_minted().to_be_bytes().as_slice(),
+            u.prev_burned().to_be_bytes().as_slice(),
             evicted_i64,
             u64_to_i64(u.tx_undos().len() as u64, "undo.tx_count")?,
             u.checksum().0.as_slice(),
@@ -1350,17 +1960,25 @@ pub(crate) fn apply_delta_in_tx(
             .ok_or(StorageError::IntegerRange("state_version"))?,
         "state_version",
     )?;
+    let new_minted_i64 = i64::try_from(delta.new_minted).unwrap_or(i64::MAX);
+    let new_burned_i64 = i64::try_from(delta.new_burned).unwrap_or(i64::MAX);
     let changed = tx.execute(
         "UPDATE meta SET active_tip_id = ?1, active_height = ?2, active_timestamp = ?3,
-                         active_work = ?4, total_minted = ?5, total_burned = ?6, state_version = ?7
-         WHERE id = 1 AND state_version = ?8",
+                         active_work = ?4, active_daa_elapsed = ?5, active_daa_mtp = ?6,
+                         total_minted = ?7, total_burned = ?8,
+                         total_minted_u128 = ?9, total_burned_u128 = ?10, state_version = ?11
+         WHERE id = 1 AND state_version = ?12",
         params![
             delta.new_tip.block_id.0.as_slice(),
             new_h,
             new_ts,
             cum_work_b.as_slice(),
-            u64_to_i64(delta.new_minted, "new_minted")?,
-            u64_to_i64(delta.new_burned, "new_burned")?,
+            u64_to_i64(delta.new_tip.daa_clock.elapsed_secs, "new_tip.daa_elapsed")?,
+            u64_to_i64(delta.new_tip.daa_clock.mtp_secs, "new_tip.daa_mtp")?,
+            new_minted_i64,
+            new_burned_i64,
+            delta.new_minted.to_be_bytes().as_slice(),
+            delta.new_burned.to_be_bytes().as_slice(),
             next_ver,
             u64_to_i64(expected_version, "expected_version")?,
         ],
@@ -1459,6 +2077,20 @@ pub(crate) fn apply_undo_in_tx(
     )?;
     hook.check(Failpoint::AfterUndoWrite)?;
 
+    // Reverse Schema v3 indexes atomically for the undone block
+    tx.execute(
+        "DELETE FROM tx_index WHERE block_id = ?1",
+        params![undo.applied_block_id().0.as_slice()],
+    )?;
+    tx.execute(
+        "DELETE FROM owner_history WHERE height = ?1",
+        params![applied_h],
+    )?;
+    tx.execute(
+        "DELETE FROM block_meta WHERE block_id = ?1",
+        params![undo.applied_block_id().0.as_slice()],
+    )?;
+
     let next_ver = u64_to_i64(
         expected_version
             .checked_add(1)
@@ -1466,17 +2098,25 @@ pub(crate) fn apply_undo_in_tx(
         "state_version",
     )?;
     let prev_tip = undo.prev_tip();
+    let prev_minted_i64 = i64::try_from(undo.prev_minted()).unwrap_or(i64::MAX);
+    let prev_burned_i64 = i64::try_from(undo.prev_burned()).unwrap_or(i64::MAX);
     let changed = tx.execute(
         "UPDATE meta SET active_tip_id = ?1, active_height = ?2, active_timestamp = ?3,
-                         active_work = ?4, total_minted = ?5, total_burned = ?6, state_version = ?7
-         WHERE id = 1 AND state_version = ?8",
+                         active_work = ?4, active_daa_elapsed = ?5, active_daa_mtp = ?6,
+                         total_minted = ?7, total_burned = ?8,
+                         total_minted_u128 = ?9, total_burned_u128 = ?10, state_version = ?11
+         WHERE id = 1 AND state_version = ?12",
         params![
             prev_tip.block_id.0.as_slice(),
             u64_to_i64(prev_tip.height, "prev_tip.height")?,
             u64_to_i64(prev_tip.timestamp, "prev_tip.timestamp")?,
             prev_tip.work.to_be_bytes_64().as_slice(),
-            u64_to_i64(undo.prev_minted(), "prev_minted")?,
-            u64_to_i64(undo.prev_burned(), "prev_burned")?,
+            u64_to_i64(prev_tip.daa_clock.elapsed_secs, "prev_tip.daa_elapsed")?,
+            u64_to_i64(prev_tip.daa_clock.mtp_secs, "prev_tip.daa_mtp")?,
+            prev_minted_i64,
+            prev_burned_i64,
+            undo.prev_minted().to_be_bytes().as_slice(),
+            undo.prev_burned().to_be_bytes().as_slice(),
             next_ver,
             u64_to_i64(expected_version, "expected_version")?,
         ],
@@ -1522,4 +2162,15 @@ pub(crate) fn blob_to_64(b: &[u8], field: &'static str) -> Result<[u8; 64], Stor
     let mut out = [0u8; 64];
     out.copy_from_slice(b);
     Ok(out)
+}
+
+pub(crate) fn blob_to_u128(b: &[u8], field: &'static str) -> Result<u128, StorageError> {
+    if b.len() != 16 {
+        return Err(StorageError::Corruption(format!(
+            "invalid 16 B blob for {field}"
+        )));
+    }
+    let mut out = [0u8; 16];
+    out.copy_from_slice(b);
+    Ok(u128::from_be_bytes(out))
 }

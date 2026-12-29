@@ -1,4 +1,4 @@
-//! Hardened Rust desktop adapter for `UPOW-TESTNET-1`.
+//! Hardened Rust desktop adapter for `UPOW-TESTNET-2`.
 //!
 //! Security boundaries:
 //! - HTTP client connects ONLY to numeric loopback `SocketAddr` (rejects DNS names, public IPs,
@@ -316,7 +316,7 @@ pub async fn add_peer(cfg: &ConnectionConfig, peer: &str) -> Result<(), String> 
     }
 }
 
-async fn http_loopback_raw(
+pub async fn http_loopback_raw(
     addr: SocketAddr,
     method: &str,
     path: &str,
@@ -409,7 +409,7 @@ pub async fn fetch_node_status(cfg: &ConnectionConfig) -> Result<NodeStatusDto, 
     let chain_id = v["chain_id"].as_str().unwrap_or("").to_string();
     let genesis_id = v["genesis_id"].as_str().unwrap_or("").to_string();
     if chain_id != manifest.chain_id.to_hex() || genesis_id != manifest.genesis_id.to_hex() {
-        return Err("network_mismatch: node ChainID/GenesisID does not match UPOW-TESTNET-1".into());
+        return Err("network_mismatch: node ChainID/GenesisID does not match UPOW-TESTNET-2".into());
     }
     let active_h = v["active_tip"]["height"].as_u64().unwrap_or(0);
     let cand_tip = v["candidate_header_tip"].as_object().map(|c| TipSummaryDto {
@@ -669,7 +669,7 @@ pub async fn fetch_chain_blocks(
 ) -> Result<RecentBlocksPageDto, String> {
     let lim = limit.clamp(1, 50);
     let path = match from_height {
-        Some(h) => format!("/v1/blocks/recent?from_height={h}&limit={lim}"),
+        Some(h) => format!("/v1/blocks/recent?before={h}&limit={lim}"),
         None => format!("/v1/blocks/recent?limit={lim}"),
     };
     let (code, body) = http_loopback_raw(cfg.api_addr, "GET", &path, None, None, b"", Duration::from_secs(6)).await?;
@@ -695,8 +695,8 @@ pub async fn fetch_chain_blocks(
                         miner_address: maddr,
                         miner_owner_hex: mhex,
                         reward_atomic: it["reward_atomic"].as_str().unwrap_or("0").into(),
-                        total_fees_atomic: "0".into(),
-                        total_burn_atomic: "0".into(),
+                        total_fees_atomic: it["total_fees_atomic"].as_str().unwrap_or("0").into(),
+                        total_burn_atomic: it["total_burn_atomic"].as_str().unwrap_or("0").into(),
                         target_hex: it["target_hex"].as_str().unwrap_or("").into(),
                         work_hex: it["cum_work_hex"].as_str().unwrap_or("").into(),
                         status: if pruned { "pruned".into() } else { "retained".into() },
@@ -1123,12 +1123,12 @@ pub fn verify_signed_packet_against_plan(
     raw_json: &str,
     plan: &UnsignedTransferPlan,
 ) -> Result<(Vec<u8>, String, String), String> {
-    if plan.network != "utn" && plan.network != "testnet" {
+    if plan.network != "ut2" && plan.network != "testnet" {
         return Err("plan network is not testnet".into());
     }
     let expected_chain = Hash256(ACTIVE_CHAIN_ID_BYTES);
     if plan.chain_id_hex != expected_chain.to_hex() {
-        return Err("plan chain_id does not match UPOW-TESTNET-1".into());
+        return Err("plan chain_id does not match UPOW-TESTNET-2".into());
     }
     let recipient_owner = decode_owner_address(AddressNetwork::active(), &plan.recipient_address)
         .map_err(|e| format!("invalid plan recipient address: {e}"))?;

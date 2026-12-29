@@ -622,6 +622,23 @@ impl Mempool {
             }
         }
 
+        self.requeue_detached(view, detached_txs, now, &mut stats);
+        self.last_tip_id = view.tip().block_id;
+        self.last_tip_height = view.tip().height;
+        stats
+    }
+
+    /// Re-admits detached ordinary transactions after a shallow reorg commit, returning
+    /// the exact `Hash384` TxIDs newly re-admitted so the node can re-announce them (K04).
+    pub fn requeue_detached(
+        &mut self,
+        view: &dyn ChainReadView,
+        detached_txs: &[Transaction],
+        now: Instant,
+        stats: &mut ReorgReconcileStats,
+    ) -> Vec<(Hash384, Hash384)> {
+        let tip_h = view.tip().height;
+        let mut requeued_ids = Vec::new();
         for tx in detached_txs {
             if !matches!(tx.body, TxBody::Normal(_)) {
                 continue;
@@ -629,6 +646,12 @@ impl Mempool {
             if let Ok(raw) = tx.encode_framed() {
                 match self.admit_raw_tx(view, &raw, None, now) {
                     Ok(receipt) => {
+                        if let (Ok(tid), Ok(wid)) = (
+                            Hash384::from_hex(&receipt.txid),
+                            Hash384::from_hex(&receipt.witness_id),
+                        ) {
+                            requeued_ids.push((tid, wid));
+                        }
                         self.record_event(receipt.txid, "requeued", "reorg_detached", tip_h);
                         stats.requeued_detached += 1;
                     }
@@ -636,10 +659,88 @@ impl Mempool {
                 }
             }
         }
+        requeued_ids
+    }
 
-        self.last_tip_id = view.tip().block_id;
-        self.last_tip_height = view.tip().height;
-        stats
+    /// Atomically persists bounded raw mempool transactions to disk for restart recovery (O03).
+    pub fn save_snapshot(&self, path: &std::path::Path) -> std::io::Result<usize> {
+        use std::io::Write;
+        const MAGIC: &[u8; 8] = b"UPOWMP01";
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let mut buf: Vec<u8> = Vec::with_capacity(12 + self.tracked_bytes.min(8 * 1024 * 1024));
+        buf.extend_from_slice(MAGIC);
+        let mut count: u32 = 0;
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        for entry in self.entries.values() {
+            let raw = match entry.tx.encode_framed() {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            if buf.len().saturating_add(4 + raw.len()) > self.cfg.max_bytes {
+                break;
+            }
+            let len = match u32::try_from(raw.len()) {
+                Ok(l) => l,
+                Err(_) => continue,
+            };
+            buf.extend_from_slice(&len.to_le_bytes());
+            buf.extend_from_slice(&raw);
+            count += 1;
+        }
+        buf[8..12].copy_from_slice(&count.to_le_bytes());
+        let tmp_path = path.with_extension("bin.tmp");
+        {
+            let mut f = std::fs::File::create(&tmp_path)?;
+            f.write_all(&buf)?;
+            f.sync_all()?;
+        }
+        let _ = std::fs::rename(&tmp_path, path)?;
+        Ok(count as usize)
+    }
+
+    /// Reloads a bounded mempool snapshot and revalidates every transaction against `view` (O03).
+    pub fn load_and_revalidate(
+        &mut self,
+        path: &std::path::Path,
+        view: &dyn ChainReadView,
+        now: Instant,
+    ) -> (usize, usize) {
+        const MAGIC: &[u8; 8] = b"UPOWMP01";
+        let Ok(bytes) = std::fs::read(path) else {
+            return (0, 0);
+        };
+        if bytes.len() < 12 || &bytes[..8] != MAGIC || bytes.len() > self.cfg.max_bytes + 12 {
+            return (0, 0);
+        }
+        let count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        let mut pos = 12usize;
+        let mut admitted = 0usize;
+        let mut rejected = 0usize;
+        for _ in 0..count.min(self.cfg.max_tx_count) {
+            if pos + 4 > bytes.len() {
+                break;
+            }
+            let len = u32::from_le_bytes([
+                bytes[pos],
+                bytes[pos + 1],
+                bytes[pos + 2],
+                bytes[pos + 3],
+            ]) as usize;
+            pos += 4;
+            if pos.saturating_add(len) > bytes.len() {
+                break;
+            }
+            match self.admit_raw_tx(view, &bytes[pos..pos + len], None, now) {
+                Ok(_) => admitted += 1,
+                Err(_) => rejected += 1,
+            }
+            pos += len;
+        }
+        (admitted, rejected)
     }
 
     /// Builds a valid local mining block template respecting all consensus block caps.

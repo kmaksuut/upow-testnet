@@ -35,6 +35,9 @@ pub enum PowPriority {
 
 #[derive(Clone, Debug)]
 pub struct PowSchedulerConfig {
+    /// Number of parallel Argon2d worker threads (128 MiB scratchpad each; 1..=4).
+    /// Low-memory 1 GiB profile stays at 1 worker.
+    pub worker_count: usize,
     pub max_queue_total: usize,
     pub max_queue_per_peer: usize,
     /// Per-peer token bucket burst capacity.
@@ -46,6 +49,7 @@ pub struct PowSchedulerConfig {
 impl PowSchedulerConfig {
     pub fn low_mem_1gib() -> Self {
         Self {
+            worker_count: 1,
             max_queue_total: 256,
             max_queue_per_peer: 32,
             peer_burst_tokens: 32.0,
@@ -55,6 +59,7 @@ impl PowSchedulerConfig {
 
     pub fn balanced_2gib() -> Self {
         Self {
+            worker_count: 2,
             max_queue_total: 512,
             max_queue_per_peer: 64,
             peer_burst_tokens: 64.0,
@@ -63,7 +68,11 @@ impl PowSchedulerConfig {
     }
 
     pub fn desktop() -> Self {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
         Self {
+            worker_count: cores.clamp(1, 4),
             max_queue_total: 1024,
             max_queue_per_peer: 128,
             peer_burst_tokens: 128.0,
@@ -263,17 +272,28 @@ struct Shared {
     alive: AtomicBool,
 }
 
-/// Shareable handle to the single-scratch global PoW worker thread.
+/// Shareable handle to the adaptive multi-worker global PoW verifier pool (O02).
 #[derive(Clone)]
 pub struct PowScheduler {
     shared: Arc<Shared>,
-    handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+    worker_count: usize,
+    handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl PowScheduler {
-    /// Allocates exactly ONE `128 MiB` `ConsensusPowScratch` on a dedicated OS thread.
+    /// Allocates `cfg.worker_count.clamp(1, 4)` `128 MiB` `ConsensusPowScratch` buffers on dedicated OS threads.
+    /// Falls back gracefully to at least 1 worker if secondary scratch allocations fail under memory pressure.
     pub fn spawn(cfg: PowSchedulerConfig) -> Result<Self, PowScheduleError> {
-        let scratch = ConsensusPowScratch::try_new_pilot()?;
+        let want = cfg.worker_count.clamp(1, 4);
+        let mut scratches = Vec::with_capacity(want);
+        scratches.push(ConsensusPowScratch::try_new_pilot()?);
+        for _ in 1..want {
+            match ConsensusPowScratch::try_new_pilot() {
+                Ok(s) => scratches.push(s),
+                Err(_) => break,
+            }
+        }
+        let actual = scratches.len();
         let (epoch_watch, _) = tokio::sync::watch::channel(0u64);
         let shared = Arc::new(Shared {
             cfg,
@@ -283,14 +303,19 @@ impl PowScheduler {
             epoch_watch,
             alive: AtomicBool::new(true),
         });
-        let worker_shared = Arc::clone(&shared);
-        let handle = thread::Builder::new()
-            .name("upow-pow-worker".into())
-            .spawn(move || worker_loop(worker_shared, scratch))
-            .map_err(|e| PowScheduleError::SpawnFailed(e.to_string()))?;
+        let mut handles = Vec::with_capacity(actual);
+        for (idx, scratch) in scratches.into_iter().enumerate() {
+            let worker_shared = Arc::clone(&shared);
+            let handle = thread::Builder::new()
+                .name(format!("upow-pow-worker-{idx}"))
+                .spawn(move || worker_loop(worker_shared, scratch))
+                .map_err(|e| PowScheduleError::SpawnFailed(e.to_string()))?;
+            handles.push(handle);
+        }
         Ok(Self {
             shared,
-            handle: Arc::new(Mutex::new(Some(handle))),
+            worker_count: actual,
+            handles: Arc::new(Mutex::new(handles)),
         })
     }
 
@@ -321,7 +346,7 @@ impl PowScheduler {
             v[idx]
         };
         PowSchedulerStats {
-            scratch_count: 1,
+            scratch_count: self.worker_count,
             queued_jobs: st.queued_count + st.mine_q.len(),
             in_flight_dedup_keys: st.waiters.len(),
             completed_verifications: st.completed_verifications,
@@ -537,7 +562,13 @@ impl PowScheduler {
             self.shared.alive.store(false, Ordering::SeqCst);
             self.shared.cv.notify_all();
         }
-        if let Some(h) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let handles: Vec<JoinHandle<()>> = self
+            .handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        for h in handles {
             let _ = h.join();
         }
     }

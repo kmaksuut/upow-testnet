@@ -1,14 +1,14 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Solo miner · U-PoW</title><link rel="stylesheet" href="/mine/style.css"><script defer src="/mine/miner.js"></script><script defer src="/mine/create.js"></script></head>
+<title>Solo miner · U-PoW</title><link rel="stylesheet" href="/style.css"><script defer src="/mine/miner.js"></script><script defer src="/mine/create.js"></script></head>
 <body><main class="home mining">
 <header><a class="brand" href="/"><svg class="mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <circle cx="128" cy="128" r="128" fill="#ffb38b"/>
   <path d="M78 76v55a50 50 0 0 0 100 0V76" stroke="#392018" stroke-width="25" stroke-linecap="round" fill="none"/>
   <path d="M128 88l15 15-15 15-15-15z" fill="#392018"/>
-</svg> U-PoW</a><nav><a href="/explorer">Explorer ↗</a><a href="/#algorithm">Protocol</a></nav></header>
+</svg> U-PoW</a><nav><a href="/explorer">Explorer</a><a href="/guide">Guide</a><a href="/#algorithm">Protocol</a></nav></header>
 <section><span class="eyebrow">PUBLIC TESTNET / WEBASSEMBLY</span><h1>Solo miner<span>.</span></h1>
-<p>Mine on this device with one CPU worker. Your provider builds the block and knows your payout address. Use a trusted provider. testnet coins have no monetary value.</p></section>
+<p>Mine on this device with one CPU worker. Your provider builds the block and knows your payout address. Use a trusted provider. Testnet coins have no monetary value.</p></section>
 <article class="console">
 <details id="keyPanel"><summary>Create a new address <span>+ Local wallet</span></summary>
 <p>Generate ML-DSA-44 keys on this device. The private key is provided in an encrypted wallet file. Restore it in U-PoW Desktop or Android using the file contents and your passphrase. Neither can be recovered by the website.</p>
@@ -26,7 +26,7 @@
 <label class="consent"><input id="saved" type="checkbox" disabled>I have saved the file and stored my passphrase separately.</label>
 <button id="use" disabled>Use this address</button> <button id="discard">Discard</button></div></details>
 <label for="address">Public testnet reward address</label>
-<input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="89" placeholder="utn1… • Never enter a private key">
+<input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="89" placeholder="ut21… • Never enter a private key">
 <label for="duty">CPU duty per worker</label>
 <select id="duty"><option value="25">Light · 25%</option><option value="50">Balanced · 50%</option><option value="75">High · 75%</option></select>
 <label class="consent"><input id="agree" type="checkbox"> I have permission to use this device. Mining uses 128 MiB plus overhead, consumes battery and may heat the device.</label>

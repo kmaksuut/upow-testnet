@@ -1,72 +1,47 @@
-# U-PoW 1.0.1
+# U-PoW 1.0.2 · Testnet (`UPOW-TESTNET-2`)
 
-Universal Proof of Work is a CPU-mined blockchain for the UPOW-TESTNET-1 network. The release number identifies the software. Test units have no monetary value. The network has no designated administrator who can reverse a confirmed spend or halt independent peers.
+**U-PoW** is an experimental, CPU-oriented Proof-of-Work blockchain using **Argon2d** (`128 MiB` scratchpad per worker) and **ML-DSA-44** (NIST FIPS 204 post-quantum signatures).
 
-[Installation, API integration, mining and forking guide](GUIDE.md)
+> **Testnet prerelease only.** Testnet tokens have no monetary value. Mainnet is not launched. Downloads: [U-PoW 1.0.2 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.2) (do not use `/releases/latest`; `1.0.0` and `1.0.1` binaries are incompatible with `UPOW-TESTNET-2`).
 
-## Start solo mining
+## Authoritative `UPOW-TESTNET-2` Identity
 
-Download the [1.0.1 clients](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.1). The Android app and prebuilt standalone worker use the public testnet provider automatically. Create a wallet, back it up, then choose Start in the miner tab or use the receiving address with the standalone worker.
-
-    upow-cli wallet new --wallet-file wallet.json
-    upow-cli wallet address --wallet-file wallet.json
-    upow-solo --payout-address YOUR_UTN1_ADDRESS --cpu-duty 25
-
-No work token, session renewal or local node is required on this provider. The worker accepts only a public payout address. Source builds can set UPOW_GATEWAY during compilation or pass --gateway at runtime. The desktop application remains at 1.0.0.
-
-## Repository map
-
-| Directory | Purpose |
+| Parameter | Value |
 | --- | --- |
-| apps/desktop | Windows desktop interface in Svelte and TypeScript with a Tauri 2 Rust backend |
-| apps/android | Android wallet and foreground CPU worker, Kotlin interface and native Rust bridge |
-| apps/explorer | Website, read-only block explorer, address history, mempool and live updates |
-| apps/web-wallet and apps/web-miner | Browser-local encrypted keys and opt-in WebAssembly solo mining |
-| apps/brand | Shared borderless U-PoW mark |
-| crates/upow-cli | Node, wallet and mining commands plus the standalone upow-solo worker |
-| crates/upow-primitives, upow-consensus, upow-crypto and upow-pow | Canonical encoding, ledger transitions, signatures, block work and difficulty |
-| crates/upow-node, upow-net, upow-mempool and upow-storage | Peer synchronization, transaction admission, chain state and persistence |
-| crates/upow-api and upow-ipc | Local HTTP API and private node-to-miner communication |
-| crates/upow-wallet and upow-miner | Wallet operations, transaction signing and CPU mining |
-| formal/UPOW/Ledger | Lean definitions and proofs for selected accounting, header, work, undo, output, fee and contract properties |
-| scripts | Android packaging, website routing and authenticated gateways |
+| Release version | `1.0.2` |
+| Network name | `UPOW-TESTNET-2` |
+| Chain ID (SHA3-256) | `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf` |
+| Genesis ID | `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6` |
+| Genesis timestamp | `1798502400` (`2026-12-29T00:00:00Z`) |
+| P2P magic / ports | `UPT2` / P2P `14102` / Loopback API `14202` |
+| Address prefix (Bech32m) | `ut21...` (`utn1...` from `UPOW-TESTNET-1` is explicitly retired) |
+| Default data directory | `upow-testnet-2` |
+| Difficulty controller | `DAA-03-6H` (120s target, 21,600s half-life, 10,800s max MTP step, branch-local clock) |
+| Emission schedule | `smooth-6y-annual` (`ERA = 262,980`, `[1000, 700, 500, 350, 240, 160] -> 100` at height `1,577,881`, uncapped duration, zero premine) |
 
-## Build and operate
+## Quick Start (Wallet + Opt-In Solo Mining)
 
-Install stable Rust and native build tools. Use a new data directory for each validator. Keep the node database and secrets outside the checkout.
+```sh
+upow-cli wallet new --wallet-file wallet.json
+upow-cli wallet address --wallet-file wallet.json
+upow-solo --payout-address ut21... --cpu-duty 25
+```
 
-    cargo build --release --locked -p upow-cli
-    target/release/upow-cli network
-    target/release/upow-cli init --data-dir /var/lib/upow/chain --owner-index
-    target/release/upow-cli node run --archive --data-dir /var/lib/upow/chain --listen 0.0.0.0:14101 --api 127.0.0.1:14201
+`upow-cli miner remote` supports the same `--gateway` / `UPOW_GATEWAY` default. No login, payment, or work token is required on public solo gateways.
 
-For Ubuntu, create an unprivileged upow user and group. Create the data directory owned by upow and run initialization once as that user. Install the binary at /opt/upow/bin/upow-cli and the scripts/upow-archive.service unit under /etc/systemd/system. Optionally set UPOW_TESTNET_SEEDS in /etc/upow/archive.env. Run systemctl daemon-reload and systemctl enable --now upow-archive. Inspect journalctl -u upow-archive before publishing the peer address.
+## Key Changes in 1.0.2
 
-Verify the identity before syncing. The address prefix is utn1, wire magic is UPT1 and the fee floor is one uni per started 4,096 bytes. One UPOW is 100,000,000 uni.
+- **Chain safety & recovery**: spool body/Merkle verification (`K01`), offline `upow-cli repair-headers`, live deep-reorg staging rebuild & atomic swap (`K03`), shallow-reorg detached transaction requeue & `InvTx` reannounce (`K04`), bounded inbound semaphore & peer slot accounting (`K05`).
+- **Difficulty & emission**: branch-local `DAA-03-6H` excluding genesis idle time, `smooth-6y-annual` schedule (`775,791,000 UPOW` pre-tail gross, `100 UPOW` permanent tail, `u128` aggregate counters, **Maximum supply: Uncapped**).
+- **Windows standalone CLI/solo**: `upow-solo` extracted into a pure-Rust crate with zero C/SQLite dependencies; both `upow-cli.exe` and `upow-solo.exe` are built with static CRT (`+crt-static`) and verified with `dumpbin /dependents` to have zero `VCRUNTIME140.dll` imports.
+- **Desktop & wallet protocols**: removed offline `Experiments` lab; added single-party `multisig.rs`, `timelock.rs`, and bilateral `channel.rs` + persistent watchtower; fixed sidebar collapse regression; added NSIS VC++ v14 x64 prerequisite hook (`https://aka.ms/vc14/vc_redist.x64.exe`).
+- **Android**: `1.0.2` (`versionCode = 10002`), stripped dead embedded validator, added K13 staged Keystore commits & cross-process wallet file locking, K14 durable `TxJournalStore`, strict zero-default UTXO parsing, `BigInteger` non-overlapping balances, K08/K12 remote miner.
+- **Explorer, `/guide` & `/mine/`**: same-origin browser work routes, fixed external link rewriting in `updateNav()`, updated `orbit.js` to 6-year smooth emission, rolling 2h network hashrate endpoint.
 
-    chain_id   7a49eb71fab842291c5837d8f100022afeaf95c2b26644cfa00dd6d36f6f8076
-    genesis_id d48d1a5e73d671009dd206c7237cc355582e2ef2b159530dce37073689d82e01a8808540b3a8f9af0400cb01872ca2d6
+## Formal Proofs Disclosure
 
-Set UPOW_TESTNET_SEEDS to comma-separated DNS hostnames or append --peer IP:14101 for each known archive. The CLI periodically resolves seed A records. Independently operated nodes should also connect directly to one another. A single seed or gateway is a failure point. Do not announce bootstrap addresses until they are verified.
+Selected Lean 4 models live under `formal/`. Because the build host's local `elan` toolchains were corrupted during this release run, `lake build` could not be executed cleanly and **no machine-checked Lean proof claim is made for 1.0.2**. See release evidence notes for details.
 
-The archive command runs a validator only. It never starts mining. An archive retains block bodies and needs disk monitoring. The alternative --prune-horizon 512 validates from genesis but discards older bodies. Keep multiple independent archives online. Only miners create new blocks. When all miners stop, transactions can wait in the mempool.
+## License
 
-Keep TCP 14201 private and publish only peer TCP 14101 on an archive host. Check /healthz, /readyz, /v1/status and /v1/chain/tip locally. Compare validated tip IDs, cumulative work and state fingerprints across hosts. Keep read, work, submission, node and IPC credentials separate. Do not expose the raw node API through an HTTP reverse proxy.
-
-## Clients
-
-For Windows, copy the built CLI to apps/desktop/src-tauri/binaries/upow-cli-x86_64-pc-windows-msvc.exe, then run npm ci and npm run package:windows in apps/desktop. Keep the executable and matching CLI together. WebView2 is required.
-
-Android builds require JDK 21, SDK 36, NDK 27.1.12297006 and Gradle 8.11.1. Set the Gradle gatewayHost property to the approved HTTPS hostname before packaging. The default gateway.invalid deliberately cannot connect. Use a separate signing directory and an operator-supplied network profile. Back up encrypted wallets before upgrading. The gateway supplies chain data and never needs wallet keys.
-
-For the website, install apps/explorer/requirements.txt and run python apps/explorer/server.py --pilot-db PATH_TO_ARCHIVE_DB. The explorer checks the genesis ID. Build apps/web-wallet and apps/web-miner separately with cargo build --locked --release --target wasm32-unknown-unknown. Serve only behind HTTPS. Configure scripts/Caddyfile.testnet with UPOW_HOST, UPOW_WEB_USER and UPOW_WEB_HASH. The site uses loopback 48800, the authenticated browser worker uses 48809 and the gateway router uses 48808. Run scripts/gateway_router.py --ports 48807 48817 only with trusted replicas connected over private tunnels. Writes are never replayed automatically. A lost work lease requires a new job. A second web edge and independent work provider are required for full service redundancy.
-
-To mine on a separate authorized machine, use upow-solo --gateway https://HOST --payout-address ADDRESS --cpu-duty 50. This requires a trusted work provider and system curl. Pool commands are excluded from the public L1 runtime. Never place wallet keys or a mining process on an archive-only host.
-
-## Protocol
-
-The block interval targets 120 seconds. Block size is limited to 8 MiB. Each Argon2d worker needs a 128 MiB workspace in addition to system overhead. ML-DSA-44 signatures authorize spends. The block subsidy starts at 1,000 UPOW and steps down to a continuing 100 UPOW from height 2,103,841. Channel and atomic-swap models remain experimental.
-
-Use lake build under formal with the pinned Lean toolchain and Mathlib. The formal models cover selected properties. They do not establish correctness of the full Rust implementation, client software or a deployed network.
-
-Licensed under Apache-2.0 OR MIT. Keep incident reports, credentials and machine-specific artifacts private.
+Dual-licensed under Apache-2.0 OR MIT.

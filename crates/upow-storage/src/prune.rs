@@ -79,6 +79,7 @@ impl SqliteChainStore {
             return Err(StorageError::StaleState);
         }
         tx.commit()?;
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         self.pruned_below_height = cutoff;
         self.storage_revision = next_rev;
         Ok(PruneStats {

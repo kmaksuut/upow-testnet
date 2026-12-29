@@ -75,6 +75,8 @@ pub struct MiningJobDto {
     pub job_id: String,
     pub node_session_id: String,
     #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
     pub chain_id_hex: String,
     pub parent_id_hex: String,
     pub height: u64,
@@ -85,10 +87,22 @@ pub struct MiningJobDto {
     pub share_target_hex: Option<String>,
     pub nonce_start: u64,
     pub nonce_count: u64,
+    /// Lossless canonical unsigned decimal strings for JS/WASM/Android (K08).
+    #[serde(default)]
+    pub nonce_start_str: String,
+    #[serde(default)]
+    pub nonce_count_str: String,
     pub expires_at_unix: u64,
     pub issued_at_unix: u64,
     pub tx_count: usize,
     pub total_fees_atomic: String,
+    /// Authenticated coinbase payout proof fields (K12).
+    #[serde(default)]
+    pub coinbase_tx_hex: String,
+    #[serde(default)]
+    pub coinbase_merkle_branch: Vec<String>,
+    #[serde(default)]
+    pub expected_subsidy_atomic: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +120,12 @@ pub struct NodeMiningStatusDto {
     pub rejected_rate_limited: u64,
     pub active_jobs: usize,
     pub verify_wait_p95_ms: u64,
+    #[serde(default)]
+    pub peer_count: usize,
+    #[serde(default)]
+    pub stalled: bool,
+    #[serde(default)]
+    pub ready_reason: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +182,7 @@ pub enum NodeMinerRequest {
 /// Responses sent from Node -> Miner over `node-miner-v1`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum NodeMinerResponse {
     HelloAck {
         channel: String,

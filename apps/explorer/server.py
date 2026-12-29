@@ -25,16 +25,96 @@ HERE = Path(__file__).resolve().parent
 HEX_ID = re.compile(r"[0-9a-f]{96}")
 BASE32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32M = 0x2BC830A3
-# UPOW-TESTNET-1 display constants from upow-primitives/constants.rs and upow-consensus/monetary.rs.
-NOMINAL_MAX_SUPPLY = 2_100_000_000_000_000
-EXACT_MAX_MINTED = 2_099_999_986_350_000
+# UPOW-TESTNET-2 constants (smooth-6y-annual, DAA-03-6H, uncapped duration).
+NETWORK_NAME = "UPOW-TESTNET-2"
+APP_VERSION = "1.0.2"
 TARGET_BLOCK_SECONDS = 120
 MEMPOOL_PAGE_SIZE = 25
+WEB_MINER_DIR = HERE.parent / "web-miner"
+WEB_WALLET_DIR = HERE.parent / "web-wallet"
+GUIDE_MD_PATH = HERE.parent.parent / "GUIDE.md"
 READ_FILES = {"/": ("home.html", "text/html"), "/explorer": ("index.html", "text/html"),
               "/orbit.js": ("orbit.js", "text/javascript"), "/legal": ("legal.html", "text/html"),
               "/addresses": ("index.html", "text/html"),
               "/mempool": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
               "/app.js": ("app.js", "text/javascript")}
+
+
+def render_guide_html() -> bytes:
+    import html as _html
+    raw = GUIDE_MD_PATH.read_text(encoding="utf-8") if GUIDE_MD_PATH.is_file() else "# U-PoW 1.0.2 Guide\nGuide file not found."
+    escaped_lines = []
+    in_code = False
+    for line in raw.splitlines():
+        if line.startswith("```"):
+            if in_code:
+                escaped_lines.append("</code></pre>")
+                in_code = False
+            else:
+                escaped_lines.append('<pre class="code-block"><code>')
+                in_code = True
+            continue
+        if in_code:
+            escaped_lines.append(_html.escape(line))
+            continue
+        if line.startswith("# "):
+            t = line[2:].strip()
+            aid = re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")
+            escaped_lines.append(f'<h1 id="{aid}">{_html.escape(t)}</h1>')
+        elif line.startswith("## "):
+            t = line[3:].strip()
+            aid = re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")
+            escaped_lines.append(f'<h2 id="{aid}"><a class="anchor" href="#{aid}">{_html.escape(t)}</a></h2>')
+        elif line.startswith("### "):
+            t = line[4:].strip()
+            aid = re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")
+            escaped_lines.append(f'<h3 id="{aid}">{_html.escape(t)}</h3>')
+        elif line.startswith("- "):
+            escaped_lines.append(f'<li>{_html.escape(line[2:])}</li>')
+        elif not line.strip():
+            escaped_lines.append("")
+        else:
+            escaped_lines.append(f'<p>{_html.escape(line)}</p>')
+    if in_code:
+        escaped_lines.append("</code></pre>")
+    body = "\n".join(escaped_lines)
+    doc = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>U-PoW {APP_VERSION} Integration Guide</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+main.guide{{max-width:880px;margin:0 auto;padding:2rem 1.25rem;line-height:1.6}}
+.guide pre.code-block{{background:rgba(0,0,0,.35);padding:1rem;border-radius:10px;overflow-x:auto;font-family:ui-monospace,monospace;font-size:.88rem}}
+.guide input.guide-search{{width:100%;max-width:420px;padding:.6rem .9rem;border-radius:8px;margin-bottom:1.25rem}}
+.guide a.anchor{{color:inherit;text-decoration:none}}
+</style>
+</head>
+<body>
+<header><nav>
+  <a href="/">Home</a>
+  <a href="/explorer">Explorer</a>
+  <a href="/mine/">Web Miner</a>
+  <a href="/guide" aria-current="page">Guide</a>
+  <a href="https://github.com/kmaksuut/upow-testnet" target="_blank" rel="noopener noreferrer">GitHub</a>
+</nav></header>
+<main class="guide">
+  <p><strong>U-PoW {APP_VERSION} · {NETWORK_NAME}</strong> · <a href="https://github.com/kmaksuut/upow-testnet/blob/main/GUIDE.md" target="_blank" rel="noopener noreferrer">Source GUIDE.md</a></p>
+  <input class="guide-search" id="guide-search" type="search" placeholder="Filter guide sections…" aria-label="Filter guide sections">
+  <article id="guide-content">{body}</article>
+</main>
+<script>
+const gs=document.getElementById("guide-search");
+gs?.addEventListener("input",()=>{{
+  const q=gs.value.trim().toLowerCase();
+  for(const el of document.querySelectorAll("#guide-content > *")){{
+    el.style.display=(!q || el.textContent.toLowerCase().includes(q))?"":"none";
+  }}
+}});
+</script>
+</body></html>"""
+    return doc.encode("utf-8")
 
 
 def as_u32(data, offset):
@@ -59,7 +139,8 @@ def convert_bits(data, source, destination, pad):
 
 def address_checksum(values):
     code = 1
-    for value in [3, 3, 3, 0, 21, 20, 14, *values]:
+    # Bech32m HRP expansion for "ut2": [ord(c)>>5] + [0] + [ord(c)&31]
+    for value in [3, 3, 1, 0, 21, 20, 18, *values]:
         top = code >> 25
         code = ((code & 0x1FFFFFF) << 5) ^ value
         for shift, generator in enumerate((0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)):
@@ -71,7 +152,7 @@ def address_checksum(values):
 def owner_address(owner):
     words = convert_bits(b"\x01" + owner, 8, 5, True)
     check = address_checksum([*words, 0, 0, 0, 0, 0, 0]) ^ BECH32M
-    return "utn1" + "".join(BASE32[v] for v in [*words, *((check >> (5 * i)) & 31 for i in range(5, -1, -1))])
+    return "ut21" + "".join(BASE32[v] for v in [*words, *((check >> (5 * i)) & 31 for i in range(5, -1, -1))])
 
 
 def supply_view(minted, burned):
@@ -79,6 +160,8 @@ def supply_view(minted, burned):
         "minted_atomic": str(minted),
         "burned_atomic": str(burned),
         "circulating_atomic": str(minted - burned),
+        "max_supply": "uncapped",
+        "schedule_id": "smooth-6y-annual",
     }
 
 
@@ -98,8 +181,10 @@ def owner_activity(index, owner):
 
 
 def decode_owner(value):
-    if len(value) != 89 or not value.startswith("utn1"):
-        raise ValueError("Enter a valid pilot address.")
+    if value.startswith("utn1"):
+        raise ValueError("Retired UPOW-TESTNET-1 (utn1) address is incompatible with UPOW-TESTNET-2 (ut21).")
+    if len(value) != 89 or not value.startswith("ut21"):
+        raise ValueError("Enter a valid UPOW-TESTNET-2 (ut21...) address.")
     words = [BASE32.index(c) for c in value[4:]]
     if address_checksum(words) != BECH32M:
         raise ValueError("Invalid address checksum.")
@@ -195,8 +280,8 @@ def snapshot(path):
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         first = db.execute("SELECT block_id FROM active_chain WHERE height=0").fetchone()
-        if not first or first[0].hex() != "d48d1a5e73d671009dd206c7237cc355582e2ef2b159530dce37073689d82e01a8808540b3a8f9af0400cb01872ca2d6":
-            raise ValueError("Expected UPOW-TESTNET-1 archive")
+        if not first or first[0].hex() != "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6":
+            raise ValueError("Expected UPOW-TESTNET-2 archive")
         yield db
     finally:
         db.close()
@@ -331,9 +416,9 @@ def block_view(row, index):
 
 class Explorer:
     def __init__(self, pilot_db, desktop_db=None):
-        self.sources = {"pilot": (pilot_db, 14201)}
+        self.sources = {"pilot": (pilot_db, 14202)}
         if desktop_db is not None and Path(desktop_db).is_file():
-            self.sources["desktop"] = (desktop_db, 4201)
+            self.sources["desktop"] = (desktop_db, 4202)
         self.indexes = {name: ChainIndex() for name in self.sources}
         self.mempools = {name: MempoolFeed(port) for name, (_, port) in self.sources.items()}
         self.tip_changed = Condition()
@@ -372,13 +457,17 @@ class Explorer:
             return self.mempool_page(source, filename, offset)
         pending_pool, pending = self.mempools[source].read() if path == "/api/search" and HEX_ID.fullmatch(q) else ({}, {})
         live = api_get(port, "/v1/status") if path == "/api/dashboard" else {}
-        pool = api_get(port, "/v1/mempool/status") if path == "/api/dashboard" else {}
-        storage = api_get(port, "/v1/storage/status") if path == "/api/dashboard" else {}
+        if live and live.get("network") not in (None, NETWORK_NAME):
+            live = {}
+        pool = api_get(port, "/v1/mempool/status") if path == "/api/dashboard" and live else {}
+        storage = api_get(port, "/v1/storage/status") if path == "/api/dashboard" and live else {}
         peer_live = (
-            api_get(4201 if port == 14201 else 14201, "/v1/status")
+            api_get(4202 if port == 14202 else 14202, "/v1/status")
             if path == "/api/dashboard" and len(self.sources) > 1
             else {}
         )
+        if peer_live and peer_live.get("network") not in (None, NETWORK_NAME):
+            peer_live = {}
         with index.lock, snapshot(filename) as db:
             index.advance(db)
             tip = len(index.blocks) - 1
@@ -429,7 +518,7 @@ class Explorer:
                 if q in pending and pending_pool.get("tip_id") == index.blocks[tip][0].hex():
                     return {"type": "pending_transaction", "source": source, **pending[q]}
                 return None
-            if q.startswith("utn1"):
+            if q.startswith("ut21"):
                 owner = decode_owner(q)
                 indexed = db.execute("SELECT owner_index_enabled FROM meta WHERE id=1").fetchone()[0]
                 balance_sql = ("SELECT u.amount,u.created_height,u.is_coinbase FROM owner_utxos i "
@@ -487,21 +576,33 @@ class Explorer:
         this_id = tip["block_id"].hex()
         transfers = (tx for tx in reversed(index.txs.values()) if tx[3] != 0)
         recent_transactions = [tx_view(tx, height, index) for tx in islice(transfers, 12)]
+        # Fetch rolling wall-clock network hashrate from the node backend (never divide stale headers).
+        hr_data = None
+        try:
+            hr_data = api_get(14202, "/v1/network/hashrate")
+        except Exception:
+            hr_data = {"state": "unavailable", "hashrate_hps": None, "window_secs": 7200}
         return {
+            "version": APP_VERSION,
             "sources": list(self.sources.keys()),
-            "source": source, "network": live.get("network", "UPOW-TESTNET-1"),
+            "source": source, "network": live.get("network", NETWORK_NAME),
             "chain_id": live.get("chain_id"), "genesis_id": live.get("genesis_id"),
             "updated": int(time()), "live": bool(live), "active": block_view(tip, index),
             "candidate": candidate, "other_active": other_tip, "same_tip": bool(other_tip and other_tip["id"] == this_id),
-            "peers": live.get("peer_count"), "mempool": pool.get("tx_count") if pool.get("tip_id") == this_id else None,
+            "peers": live.get("peer_count"),
+            "active_nodes_count": live.get("active_nodes_count", live.get("peer_count")),
+            "active_nodes_scope": live.get("active_nodes_scope", "directly_connected_to_this_node"),
+            "mempool": pool.get("tx_count") if pool.get("tip_id") == this_id else None,
             "spool_bytes": live.get("spool_used_bytes"), "pruned_below": meta["pruned_below_height"],
             "storage": {key: storage.get(key) for key in (
                 "db_file_bytes", "wal_file_bytes", "shm_file_bytes", "spool_bytes", "utxo_count",
+                "canonical_chain_bytes", "archive_storage_bytes", "pruned_storage_bytes",
             )} if storage.get("active_tip_id") == this_id else {},
             "minted_atomic": str(meta["total_minted"]), "burned_atomic": str(meta["total_burned"]),
             "supply": supply_view(meta["total_minted"], meta["total_burned"]),
             "target_block_seconds": TARGET_BLOCK_SECONDS,
-            "work_per_second": work_delta / elapsed if elapsed >= 60 and span else None,
+            "network_hashrate": hr_data,
+            "work_per_second": hr_data.get("hashrate_hps") if isinstance(hr_data, dict) else None,
             "average_block_seconds": elapsed / span if elapsed > 0 and span else None,
             "sample_blocks": span, "sample_seconds": elapsed,
             "blocks": [block_view(row, index) for row in headers[:18]],
@@ -517,13 +618,20 @@ def make_handler(explorer):
             # Avoid recording address and transaction search strings.
             self.log_message("GET %s %s", urlsplit(self.path).path, code)
 
-        def send(self, status, data, content_type):
+        def send(self, status, data, content_type, extra_headers=None):
             self.send_response(status)
-            self.send_header("Content-Type", content_type if content_type == "application/pdf" else content_type + "; charset=utf-8")
+            ct = content_type if content_type in ("application/pdf", "application/wasm") else content_type + "; charset=utf-8"
+            self.send_header("Content-Type", ct)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+            )
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
 
@@ -603,8 +711,101 @@ def make_handler(explorer):
             finally:
                 streams.release()
 
+        def _redirect_308(self, location: str):
+            self.send_response(308)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _same_origin_browser_ok(self) -> bool:
+            origin = self.headers.get("Origin", "")
+            sfs = self.headers.get("Sec-Fetch-Site", "")
+            if sfs and sfs not in ("same-origin", "none"):
+                return False
+            if not origin:
+                return False
+            try:
+                parsed = urlsplit(origin)
+                return parsed.scheme in ("http", "https") and parsed.netloc.lower() == self.headers.get("Host", "").lower()
+            except ValueError:
+                return False
+
+        def do_POST(self):
+            url = urlsplit(self.path)
+            if url.path in ("/api/browser-work/lease", "/api/browser-work/submit"):
+                if not self._same_origin_browser_ok():
+                    self.send(403, b'{"error":"cross_origin_forbidden"}', "application/json")
+                    return
+                gw_port = getattr(explorer, "gateway_port", None)
+                if not gw_port:
+                    self.send(503, b'{"error":"browser_work_unavailable"}', "application/json")
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self.send(400, b'{"error":"invalid_length"}', "application/json")
+                    return
+                if length <= 0 or length > 8192:
+                    self.send(413, b'{"error":"body_too_large"}', "application/json")
+                    return
+                payload = self.rfile.read(length)
+                target = "/api/work/lease" if url.path.endswith("/lease") else "/api/work/submit"
+                import urllib.request as _ur
+                import urllib.error as _ue
+                req = _ur.Request(
+                    f"http://127.0.0.1:{gw_port}{target}",
+                    data=payload,
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Upow-Client": self.headers.get("X-Upow-Client") or self.client_address[0],
+                    },
+                )
+                try:
+                    with _ur.urlopen(req, timeout=8) as r:
+                        self.send(r.status, r.read(), "application/json")
+                except _ue.HTTPError as e:
+                    self.send(e.code, e.read(), "application/json")
+                except Exception:
+                    self.send(503, b'{"error":"work_gateway_unavailable"}', "application/json")
+                return
+            self.send(404, b'{"error":"not_found"}', "application/json")
+
         def do_GET(self):
             url = urlsplit(self.path)
+            if url.path in ("/guide/", "/integration-guide", "/integration-guide/"):
+                self._redirect_308("/guide")
+                return
+            if url.path == "/mine":
+                self._redirect_308("/mine/")
+                return
+            if url.path == "/guide":
+                self.send(200, render_guide_html(), "text/html")
+                return
+            if url.path == "/api/browser-work/status":
+                gw_port = getattr(explorer, "gateway_port", None)
+                self.send(200, json.dumps({"ok": bool(gw_port), "network": NETWORK_NAME, "version": APP_VERSION}).encode(), "application/json")
+                return
+            if url.path.startswith("/mine/"):
+                rel = url.path[len("/mine/"):] or "index.html"
+                if ".." in rel or "\\" in rel or rel.startswith("/"):
+                    self.send(400, b'{"error":"bad_path"}', "application/json")
+                    return
+                candidate = (WEB_MINER_DIR / rel).resolve()
+                if candidate.is_file() and str(candidate).startswith(str(WEB_MINER_DIR.resolve())):
+                    mime = {
+                        ".html": "text/html",
+                        ".js": "text/javascript",
+                        ".wasm": "application/wasm",
+                        ".css": "text/css",
+                    }.get(candidate.suffix.lower(), "application/octet-stream")
+                    self.send(200, candidate.read_bytes(), mime, extra_headers={
+                        "Cross-Origin-Opener-Policy": "same-origin",
+                        "Cross-Origin-Embedder-Policy": "require-corp",
+                    })
+                    return
+                self.send(404, b'{"error":"not_found"}', "application/json")
+                return
             if url.path == "/api/live":
                 self.send_websocket()
                 return
@@ -636,11 +837,13 @@ def make_handler(explorer):
 if __name__ == "__main__":
     root = Path(os.environ.get("LOCALAPPDATA", "."))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pilot-db", type=Path, default=root / "upow-testnet-1/chain.db")
+    parser.add_argument("--pilot-db", type=Path, default=root / "upow-testnet-2/chain.db")
     parser.add_argument("--desktop-db", type=Path, default=None)
+    parser.add_argument("--gateway-port", type=int, default=48808)
     parser.add_argument("--port", type=int, default=48800)
     args = parser.parse_args()
     explorer = Explorer(args.pilot_db, args.desktop_db)
+    explorer.gateway_port = args.gateway_port
     with ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(explorer)) as server:
         stopping = Event()
         watcher = Thread(target=explorer.watch_tips, args=(stopping,), daemon=True)

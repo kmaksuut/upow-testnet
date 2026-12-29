@@ -36,6 +36,14 @@ pub fn exact_max_minted_atomic() -> u64 {
     sum
 }
 
+/// Exact cumulative block subsidy minted across heights `1..=height` (0 at height 0) as `u128`.
+pub fn cumulative_subsidy_through_u128(height: u64) -> Result<u128, crate::ConsensusError> {
+    if upow_primitives::PUBLIC_TESTNET {
+        return Ok(crate::next::issued(height));
+    }
+    Ok(u128::from(cumulative_subsidy_through(height)?))
+}
+
 /// Exact cumulative block subsidy minted across heights `1..=height` (0 at height 0).
 /// Checked integer arithmetic; zero floating point.
 pub fn cumulative_subsidy_through(height: u64) -> Result<u64, crate::ConsensusError> {

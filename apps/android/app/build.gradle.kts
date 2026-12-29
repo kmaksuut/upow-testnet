@@ -13,14 +13,19 @@ android {
 
     buildFeatures { buildConfig = true }
     defaultConfig {
-        val gateway = providers.gradleProperty("gatewayHost").orElse("gateway.invalid").get()
+        val gateway = providers.gradleProperty("gatewayHost").orElse("193.35.154.178").get()
         require(gateway.matches(Regex("[a-z0-9.-]+")))
+        val gatewaysCsv = providers.gradleProperty("gatewayHosts").orElse(gateway).get()
+        require(gatewaysCsv.matches(Regex("[a-z0-9.,:-]+")))
         buildConfigField("String", "GATEWAY_HOST", "\"" + gateway + "\"")
+        buildConfigField("String", "GATEWAY_HOSTS", "\"" + gatewaysCsv + "\"")
+        buildConfigField("String", "NETWORK_NAME", "\"UPOW-TESTNET-2\"")
+        buildConfigField("String", "ADDRESS_HRP", "\"ut2\"")
         applicationId = "local.upow.testnet1"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10001
-        versionName = "1.0.1"
+        versionCode = 10002
+        versionName = "1.0.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

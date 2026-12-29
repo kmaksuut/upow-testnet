@@ -1,6 +1,6 @@
 //! Fixed-width hashes and big-endian unsigned 256-bit PoW target.
 
-use crate::constants::POW_LIMIT_BYTES;
+use crate::constants::{DAA_BASE_TARGET_BYTES, POW_LIMIT_BYTES};
 use crate::u512::U512;
 use core::fmt;
 
@@ -79,6 +79,7 @@ pub struct Target256(pub [u8; 32]);
 impl Target256 {
     pub const ZERO: Self = Self([0u8; 32]);
     pub const POW_LIMIT: Self = Self(POW_LIMIT_BYTES);
+    pub const DAA_BASE_TARGET: Self = Self(DAA_BASE_TARGET_BYTES);
 
     pub fn from_be_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)

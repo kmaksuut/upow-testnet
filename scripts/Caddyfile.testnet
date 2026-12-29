@@ -1,27 +1,39 @@
+# U-PoW 1.0.2 Caddy configuration for UPOW-TESTNET-2.
+# Serves /, /explorer, /guide, /mine/ (with COOP/COEP + application/wasm), and same-origin
+# /api/browser-work/* without wildcard CORS or mandatory basic auth.
+
 {$UPOW_HOST} {
     header X-Content-Type-Options nosniff
     header Referrer-Policy no-referrer
     request_body {
-        max_size 4MB
+        max_size 512KB
     }
+
+    redir /mine /mine/ 308
+    redir /guide/ /guide 308
+    redir /integration-guide /guide 308
+
     handle /mine/* {
-        basic_auth {
-            {$UPOW_WEB_USER} {$UPOW_WEB_HASH}
-        }
-        reverse_proxy 127.0.0.1:48809 {
-            header_up -Authorization
-            header_up X-Upow-User {http.auth.user.id}
-        }
+        header Cross-Origin-Opener-Policy same-origin
+        header Cross-Origin-Embedder-Policy require-corp
+        reverse_proxy 127.0.0.1:48800
     }
-    @gateway path /api/wallet/* /api/tx/* /api/work/* /api/pilot-status
+
+    handle /api/browser-work/* {
+        reverse_proxy 127.0.0.1:48800
+    }
+
+    @gateway path /api/wallet/* /api/tx/* /api/work/* /api/pilot-status /api/network/hashrate
     handle @gateway {
         reverse_proxy 127.0.0.1:48808 {
             header_up -Tailscale-User-Login
         }
     }
+
     @read method GET HEAD
     handle @read {
         reverse_proxy 127.0.0.1:48800
     }
+
     respond 405
 }

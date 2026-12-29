@@ -192,7 +192,13 @@ pub fn run_node_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
         "run" => {
             let sub = &args[1..];
             let data_dir = PathBuf::from(require_flag(sub, "--data-dir")?);
-            let listen_str = get_flag(sub, "--listen").unwrap_or_else(|| if upow_primitives::PUBLIC_TESTNET { "127.0.0.1:14101" } else { "127.0.0.1:4101" }.into());
+            let listen_str = get_flag(sub, "--listen").unwrap_or_else(|| {
+        if upow_primitives::PUBLIC_TESTNET {
+            format!("127.0.0.1:{}", upow_primitives::DEFAULT_P2P_PORT)
+        } else {
+            "127.0.0.1:4101".into()
+        }
+    });
             let listen_addr = parse_addr(&listen_str)?;
             let api_addr = get_flag(sub, "--api").map(|s| parse_addr(&s)).transpose()?;
             let has_archive = has_flag(sub, "--archive");
@@ -420,7 +426,10 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
             let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
             if upow_primitives::PUBLIC_TESTNET && net != AddressNetwork::active() {
-                return Err("testnet wallets require utn addresses".into());
+                return Err(format!(
+                    "testnet wallets require {} addresses",
+                    AddressNetwork::active().hrp_str()
+                ));
             }
             let pass = read_passphrase(sub)?;
             let ks = WalletKeystore::generate(net).map_err(|e| e.to_string())?;
@@ -447,7 +456,9 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             let api_addr = parse_addr(&require_flag(sub, "--api")?)?;
             let raw = std::fs::read_to_string(&wpath).map_err(|e| e.to_string())?;
             let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            if upow_primitives::PUBLIC_TESTNET && v["network"].as_str() != Some("utn") {
+            if upow_primitives::PUBLIC_TESTNET
+                && v["network"].as_str() != Some(AddressNetwork::active().hrp_str())
+            {
                 return Err("wrong wallet network".into());
             }
             let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
@@ -471,8 +482,9 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             let to_addr = require_flag(sub, "--to")?;
             let amount =
                 parse_upow_atomic(&require_flag(sub, "--amount")?).map_err(|e| e.to_string())?;
-            let fee = parse_upow_atomic(&get_flag(sub, "--fee").unwrap_or_else(|| if upow_primitives::PUBLIC_TESTNET { "0.00000001" } else { "0.001" }.into()))
-                .map_err(|e| e.to_string())?;
+            let explicit_fee = get_flag(sub, "--fee")
+                .map(|s| parse_upow_atomic(&s).map_err(|e| e.to_string()))
+                .transpose()?;
             let burn = parse_upow_atomic(&get_flag(sub, "--burn").unwrap_or_else(|| "0".into()))
                 .map_err(|e| e.to_string())?;
             let out_plan = PathBuf::from(require_flag(sub, "--out-plan")?);
@@ -480,24 +492,56 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
             let net = AddressNetwork::parse_name(v["network"].as_str().unwrap_or("pilot"))
                 .map_err(|e| e.to_string())?;
-            if upow_primitives::PUBLIC_TESTNET && v["network"].as_str() != Some("utn") {
+            if upow_primitives::PUBLIC_TESTNET
+                && v["network"].as_str() != Some(AddressNetwork::active().hrp_str())
+            {
                 return Err("wrong wallet network".into());
             }
             let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
             let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
             let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
-            let plan = prepare_transfer_plan(
-                net,
-                Hash256(ACTIVE_CHAIN_ID_BYTES),
-                snap.tip_height,
-                &snap.utxos,
-                owner,
-                &to_addr,
-                amount,
-                fee,
-                burn,
-            )
-            .map_err(|e| e.to_string())?;
+            let plan = if let Some(fee) = explicit_fee {
+                prepare_transfer_plan(
+                    net,
+                    Hash256(ACTIVE_CHAIN_ID_BYTES),
+                    snap.tip_height,
+                    &snap.utxos,
+                    owner,
+                    &to_addr,
+                    amount,
+                    fee,
+                    burn,
+                )
+                .map_err(|e| e.to_string())?
+            } else {
+                let mut fee = upow_primitives::minimum_fee(
+                    8 + 59 + 54 + 56 * 2 + 2 + upow_primitives::MLDSA44_PUBLIC_KEY_LEN + upow_primitives::MLDSA44_SIGNATURE_LEN,
+                );
+                let mut chosen_plan = None;
+                for _ in 0..8 {
+                    match prepare_transfer_plan(
+                        net,
+                        Hash256(ACTIVE_CHAIN_ID_BYTES),
+                        snap.tip_height,
+                        &snap.utxos,
+                        owner,
+                        &to_addr,
+                        amount,
+                        fee,
+                        burn,
+                    ) {
+                        Ok(p) => {
+                            chosen_plan = Some(p);
+                            break;
+                        }
+                        Err(upow_wallet::TransferError::FeeTooLow(min_fee)) => {
+                            fee = min_fee;
+                        }
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                chosen_plan.ok_or("failed to converge on minimum fee for selected inputs")?
+            };
             let json = serde_json::to_vec_pretty(&plan).map_err(|e| e.to_string())?;
             write_noclobber(&out_plan, &json)?;
             println!(
@@ -764,13 +808,22 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
                 Ok(())
             })
         }
-        "remote" => crate::remote::run(
-            &require_flag(sub, "--gateway")?,
-            &require_flag(sub, "--payout-address")?,
-            get_flag(sub, "--work-token-file").as_deref().unwrap_or(""),
-            get_flag(sub, "--cpu-duty").as_deref().unwrap_or("50"),
-            has_flag(sub, "--once"),
-        ),
+        "remote" => {
+            let env_gw = std::env::var("UPOW_GATEWAY").ok();
+            let gw_flag = get_flag(sub, "--gateway");
+            let gw = gw_flag
+                .as_deref()
+                .or(env_gw.as_deref().filter(|s| !s.trim().is_empty()))
+                .or(option_env!("UPOW_GATEWAY"))
+                .unwrap_or("https://193.35.154.178");
+            crate::remote::run(
+                gw,
+                &require_flag(sub, "--payout-address")?,
+                get_flag(sub, "--work-token-file").as_deref().unwrap_or(""),
+                get_flag(sub, "--cpu-duty").as_deref().unwrap_or("50"),
+                has_flag(sub, "--once"),
+            )
+        }
         "run" => {
             let node_ipc = require_flag(sub, "--node-ipc")?;
             let node_tok = read_token_file(Path::new(&require_flag(sub, "--node-ipc-token-file")?))

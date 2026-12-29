@@ -8,7 +8,7 @@ use upow_primitives::{
     MAX_TX_FRAME_BYTES, U512,
 };
 
-pub const P2P_MAGIC: &[u8; 4] = if upow_primitives::PUBLIC_TESTNET { b"UPT1" } else { b"UPW1" };
+pub const P2P_MAGIC: &[u8; 4] = if upow_primitives::PUBLIC_TESTNET { b"UPT2" } else { b"UPW1" };
 pub const P2P_PROTOCOL_VERSION: u16 = 1;
 pub const ENVELOPE_HEADER_LEN: usize = 4 + 1 + 8 + 4; // 17 B
 

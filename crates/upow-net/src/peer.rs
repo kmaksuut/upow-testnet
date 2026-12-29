@@ -76,7 +76,16 @@ impl AbuseKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerObservation {
+    pub peer_id: PeerId,
+    pub is_outbound: bool,
+    pub services: u64,
+    pub tip_height: u64,
+    pub tip_work: upow_primitives::U512,
+    pub last_fresh_contact_unix: u64,
+}
+
 struct ScoreEntry {
     score: u32,
     last_updated: Instant,
@@ -89,6 +98,7 @@ pub struct PeerRegistry {
     limits: PeerLimits,
     inbound: BTreeSet<PeerId>,
     outbound: BTreeSet<PeerId>,
+    observations: BTreeMap<PeerId, PeerObservation>,
     ip_groups: BTreeMap<IpGroup, usize>,
     scores: BTreeMap<PeerId, ScoreEntry>,
     banned_until: BTreeMap<PeerId, Instant>,
@@ -145,6 +155,7 @@ impl PeerRegistry {
             limits,
             inbound: BTreeSet::new(),
             outbound: BTreeSet::new(),
+            observations: BTreeMap::new(),
             ip_groups: BTreeMap::new(),
             scores: BTreeMap::new(),
             banned_until: BTreeMap::new(),
@@ -202,11 +213,27 @@ impl PeerRegistry {
         } else {
             self.inbound.insert(peer_id);
         }
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.observations.insert(
+            peer_id,
+            PeerObservation {
+                peer_id,
+                is_outbound,
+                services: hello.services,
+                tip_height: hello.tip_height,
+                tip_work: hello.tip_work,
+                last_fresh_contact_unix: now_unix,
+            },
+        );
         self.ip_groups.insert(grp, cnt + 1);
         Ok(())
     }
 
     pub fn disconnect_peer(&mut self, peer_id: PeerId, ip: IpAddr) {
+        self.observations.remove(&peer_id);
         let removed = self.inbound.remove(&peer_id) || self.outbound.remove(&peer_id);
         if removed {
             let grp = IpGroup::from_ip(ip);
@@ -255,5 +282,49 @@ impl PeerRegistry {
 
     pub fn peer_count(&self) -> usize {
         self.inbound.len() + self.outbound.len()
+    }
+
+    /// Refreshes a connected peer's fresh-contact timestamp and optionally raises observed tip.
+    pub fn record_peer_contact(
+        &mut self,
+        peer_id: PeerId,
+        height_work: Option<(u64, upow_primitives::U512)>,
+        now_unix: u64,
+    ) {
+        if let Some(obs) = self.observations.get_mut(&peer_id) {
+            obs.last_fresh_contact_unix = obs.last_fresh_contact_unix.max(now_unix);
+            if let Some((h, w)) = height_work {
+                if w > obs.tip_work || (w == obs.tip_work && h > obs.tip_height) {
+                    obs.tip_height = h;
+                    obs.tip_work = w;
+                }
+            }
+        }
+    }
+
+    pub fn observations(&self) -> Vec<PeerObservation> {
+        self.observations.values().cloned().collect()
+    }
+
+    pub fn best_peer_work(&self) -> upow_primitives::U512 {
+        self.observations
+            .values()
+            .map(|o| o.tip_work)
+            .max()
+            .unwrap_or(upow_primitives::U512::ZERO)
+    }
+
+    pub fn last_fresh_contact_unix(&self) -> Option<u64> {
+        self.observations
+            .values()
+            .map(|o| o.last_fresh_contact_unix)
+            .max()
+    }
+
+    /// True if at least one connected remote peer had fresh contact within `max_age_secs`.
+    pub fn has_fresh_peer(&self, now_unix: u64, max_age_secs: u64) -> bool {
+        self.observations
+            .values()
+            .any(|o| now_unix.saturating_sub(o.last_fresh_contact_unix) <= max_age_secs)
     }
 }

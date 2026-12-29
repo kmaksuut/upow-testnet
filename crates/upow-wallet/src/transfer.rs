@@ -275,7 +275,8 @@ pub fn sign_transfer_plan(
         .map_err(|_| TransferError::SignFailed("bad change owner len".into()))?;
 
     if upow_primitives::PUBLIC_TESTNET {
-        if chain_id_b != upow_primitives::TESTNET_CHAIN_ID_BYTES || plan.network != "utn"
+        if chain_id_b != upow_primitives::TESTNET_CHAIN_ID_BYTES
+            || plan.network != AddressNetwork::active().hrp_str()
             || decode_owner_address(AddressNetwork::active(), &plan.recipient_address)?.0 != recipient_b
             || change_b != my_owner.0 || plan.inputs.is_empty() || plan.inputs.len() > MAX_TX_ITEMS
             || plan.send_amount == 0 {

@@ -1,0 +1,23 @@
+[package]
+name = "upow-solo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "upow-solo"
+path = "src/main.rs"
+
+[dependencies]
+upow-primitives = { version = "1.0.2", path = "../upow-primitives" }
+upow-crypto = { version = "1.0.2", path = "../upow-crypto" }
+upow-consensus = { version = "1.0.2", path = "../upow-consensus" }
+upow-miner = { version = "1.0.2", path = "../upow-miner" }
+upow-wallet = { version = "1.0.2", path = "../upow-wallet" }
+serde_json.workspace = true
+hex.workspace = true
+
+[features]
+default = ["public-testnet"]
+public-testnet = ["upow-consensus/public-testnet"]

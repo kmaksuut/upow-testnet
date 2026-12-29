@@ -1,9 +1,101 @@
 //! Pure FIPS 204 `ML-DSA-44` wrapper (empty context, raw 1312 B pk / 2420 B sig).
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+
 use fips204::ml_dsa_44;
 use fips204::traits::{SerDes, Signer, Verifier};
 use thiserror::Error;
 use upow_primitives::{MLDSA44_PUBLIC_KEY_LEN, MLDSA44_SIGNATURE_LEN};
+
+const SIG_CACHE_CAPACITY: usize = 16_384;
+
+/// Context-independent ML-DSA-44 verification cache keyed strictly by
+/// `(SHA3-256(domain_tag || pk || sig || msg))` using SHA3-384 collision-resistant digest
+/// with full domain/version/chain/witness binding supplied by caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SigCacheKey([u8; 48]);
+
+impl SigCacheKey {
+    pub fn compute(domain_ctx: &[u8], pk_bytes: &[u8], message: &[u8], sig_bytes: &[u8]) -> Self {
+        use sha3::{Digest, Sha3_384};
+        let mut h = Sha3_384::new();
+        h.update(b"UPOW-SIGCACHE-v1");
+        h.update((domain_ctx.len() as u64).to_le_bytes());
+        h.update(domain_ctx);
+        h.update((pk_bytes.len() as u64).to_le_bytes());
+        h.update(pk_bytes);
+        h.update((message.len() as u64).to_le_bytes());
+        h.update(message);
+        h.update((sig_bytes.len() as u64).to_le_bytes());
+        h.update(sig_bytes);
+        let out = h.finalize();
+        let mut b = [0u8; 48];
+        b.copy_from_slice(&out);
+        Self(b)
+    }
+}
+
+struct BoundedSigCache {
+    entries: HashMap<SigCacheKey, ()>,
+    order: VecDeque<SigCacheKey>,
+    capacity: usize,
+}
+
+impl BoundedSigCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::with_capacity(capacity.min(4096)),
+            order: VecDeque::with_capacity(capacity.min(4096)),
+            capacity,
+        }
+    }
+
+    fn contains(&self, key: &SigCacheKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn insert_valid(&mut self, key: SigCacheKey) {
+        if self.entries.contains_key(&key) {
+            return;
+        }
+        while self.order.len() >= self.capacity {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+        self.entries.insert(key, ());
+        self.order.push_back(key);
+    }
+}
+
+fn global_sig_cache() -> &'static Mutex<BoundedSigCache> {
+    static CACHE: OnceLock<Mutex<BoundedSigCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BoundedSigCache::new(SIG_CACHE_CAPACITY)))
+}
+
+/// Only valid context-independent signatures are ever inserted into the bounded cache.
+/// A cache miss or lock failure always falls through to full FIPS-204 verification.
+pub fn verify_mldsa44_cached(
+    domain_ctx: &[u8],
+    pk: &MlDsa44PublicKey,
+    message: &[u8],
+    sig: &MlDsa44Signature,
+) -> bool {
+    let key = SigCacheKey::compute(domain_ctx, &pk.0, message, &sig.0);
+    if let Ok(cache) = global_sig_cache().lock() {
+        if cache.contains(&key) {
+            return true;
+        }
+    }
+    if !pk.verify_pure(message, sig) {
+        return false;
+    }
+    if let Ok(mut cache) = global_sig_cache().lock() {
+        cache.insert_valid(key);
+    }
+    true
+}
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CryptoError {

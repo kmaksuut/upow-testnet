@@ -1,14 +1,15 @@
-//! Constant-memory streaming `SHA3-384` state fingerprint (`UPOW-STATE-FP-v1`).
+//! Constant-memory streaming `SHA3-384` state fingerprint (`UPOW-STATE-FP-v2`).
 //!
 //! Fallible API: NEVER panics on malformed/unsorted/duplicate input.
 
 use sha3::{Digest, Sha3_384};
 use upow_primitives::{Hash384, OutPoint, MTP_WINDOW};
 
+use crate::difficulty::DaaClockState;
 use crate::transition::{ChainManifest, ConsensusError, TipInfo, UtxoRecord};
 
-const FP_DOMAIN: &[u8] = b"UPOW-STATE-FP-v1";
-const FP_VERSION: u16 = 1;
+const FP_DOMAIN: &[u8] = b"UPOW-STATE-FP-v2";
+const FP_VERSION: u16 = 2;
 
 pub struct StateFingerprintHasher {
     hasher: Sha3_384,
@@ -17,11 +18,13 @@ pub struct StateFingerprintHasher {
 }
 
 impl StateFingerprintHasher {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         manifest: &ChainManifest,
         tip: &TipInfo,
-        total_minted: u64,
-        total_burned: u64,
+        total_minted: u128,
+        total_burned: u128,
+        daa_clock: DaaClockState,
         recent_timestamps: &[u64],
         utxo_count: u64,
     ) -> Result<Self, ConsensusError> {
@@ -38,6 +41,8 @@ impl StateFingerprintHasher {
         h.update(manifest.genesis_id.0);
         h.update(manifest.genesis_timestamp.to_le_bytes());
         h.update(manifest.pow_limit.0);
+        h.update(manifest.base_target.0);
+        h.update([u8::from(manifest.uses_daa03)]);
 
         h.update(tip.block_id.0);
         h.update(tip.height.to_le_bytes());
@@ -46,6 +51,8 @@ impl StateFingerprintHasher {
 
         h.update(total_minted.to_le_bytes());
         h.update(total_burned.to_le_bytes());
+        h.update(daa_clock.elapsed_secs.to_le_bytes());
+        h.update(daa_clock.mtp_secs.to_le_bytes());
 
         let mtp_len = u8::try_from(recent_timestamps.len())
             .map_err(|_| ConsensusError::InvalidFingerprintInput("mtp_len_overflow"))?;

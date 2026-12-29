@@ -5,8 +5,8 @@
 
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use upow_consensus::{
-    expected_next_target, is_better_tip, plan_block_transition, validate_undo_preconditions,
-    ChainManifest, ChainReadView, ConsensusError, TipInfo, UtxoRecord,
+    is_better_tip, plan_block_transition, validate_undo_preconditions, ChainManifest,
+    ChainReadView, ConsensusError, DaaClockState, TipInfo, UtxoRecord,
 };
 use upow_pow::{verify_consensus_header_pow, ConsensusPowScratch};
 use upow_primitives::{Block, Hash384, OutPoint, MTP_WINDOW};
@@ -40,6 +40,7 @@ fn read_branch_block(
             "retained branch block ID mismatch".into(),
         ));
     }
+    crate::spool::check_body(&block, id)?;
     Ok(block)
 }
 
@@ -47,8 +48,8 @@ struct TxReadView<'a> {
     tx: &'a Transaction<'a>,
     manifest: &'a ChainManifest,
     tip: TipInfo,
-    total_minted: u64,
-    total_burned: u64,
+    total_minted: u128,
+    total_burned: u128,
 }
 
 impl<'a> ChainReadView for TxReadView<'a> {
@@ -86,10 +87,10 @@ impl<'a> ChainReadView for TxReadView<'a> {
         ts.reverse();
         Ok(ts)
     }
-    fn total_minted(&self) -> u64 {
+    fn total_minted(&self) -> u128 {
         self.total_minted
     }
-    fn total_burned(&self) -> u64 {
+    fn total_burned(&self) -> u128 {
         self.total_burned
     }
     fn get_utxo(&self, op: &OutPoint) -> Result<Option<UtxoRecord>, ConsensusError> {
@@ -156,27 +157,28 @@ impl SqliteChainStore {
         let manifest = self.manifest.clone();
 
         // Quick header-only work precheck before touching SQLite write transaction
-        let mut parent_id = anc_id;
-        let mut parent_h = common_ancestor_height;
-        let mut parent_ts = anc_info.header.timestamp;
+        let mut parent_tip = TipInfo {
+            block_id: anc_id,
+            height: common_ancestor_height,
+            timestamp: anc_info.header.timestamp,
+            work: anc_info.cum_work,
+            daa_clock: anc_info.daa_clock,
+        };
+        let mut recent_mined = self.header_branch_mined_timestamps(&anc_id)?;
         let mut added_work = upow_primitives::U512::ZERO;
-        let mut last_ts = parent_ts;
-        let mut last_h = parent_h;
+        let mut last_ts = parent_tip.timestamp;
+        let mut last_h = parent_tip.height;
+        let mut last_clock = parent_tip.daa_clock;
         for bid in branch_ids {
             let blk = read_branch_block(&self.conn, spool, bid)?;
-            let exp_h = parent_h
+            let exp_h = parent_tip
+                .height
                 .checked_add(1)
                 .ok_or(ConsensusError::AmountOverflow)?;
-            if blk.header.parent_id != parent_id || blk.header.height != exp_h {
+            if blk.header.parent_id != parent_tip.block_id || blk.header.height != exp_h {
                 return Err(ConsensusError::ParentMismatch.into());
             }
-            let exp_target = expected_next_target(
-                exp_h,
-                parent_h,
-                parent_ts,
-                manifest.genesis_timestamp,
-                manifest.pow_limit,
-            );
+            let exp_target = manifest.expected_next_target(exp_h, &parent_tip);
             if blk.header.target != exp_target || !exp_target.is_valid_within(&manifest.pow_limit) {
                 return Err(ConsensusError::TargetMismatch.into());
             }
@@ -186,11 +188,34 @@ impl SqliteChainStore {
             added_work = added_work
                 .checked_add(bw)
                 .ok_or(ConsensusError::AmountOverflow)?;
-            parent_id = *bid;
-            parent_h = exp_h;
-            parent_ts = blk.header.timestamp;
-            last_ts = parent_ts;
+            recent_mined.push(blk.header.timestamp);
+            if recent_mined.len() > MTP_WINDOW {
+                let drop_n = recent_mined.len() - MTP_WINDOW;
+                recent_mined.drain(0..drop_n);
+            }
+            let next_clock = if manifest.uses_daa03 {
+                upow_consensus::advance_daa_clock(
+                    exp_h,
+                    parent_tip.daa_clock,
+                    &recent_mined,
+                    manifest.daa_max_mtp_step_secs,
+                )?
+            } else {
+                DaaClockState::GENESIS
+            };
+            parent_tip = TipInfo {
+                block_id: *bid,
+                height: exp_h,
+                timestamp: blk.header.timestamp,
+                work: parent_tip
+                    .work
+                    .checked_add(bw)
+                    .ok_or(ConsensusError::AmountOverflow)?,
+                daa_clock: next_clock,
+            };
+            last_ts = blk.header.timestamp;
             last_h = exp_h;
+            last_clock = next_clock;
         }
         let cand_tip_pre = TipInfo {
             block_id: *branch_ids.last().unwrap(),
@@ -200,6 +225,7 @@ impl SqliteChainStore {
                 .cum_work
                 .checked_add(added_work)
                 .ok_or(ConsensusError::AmountOverflow)?,
+            daa_clock: last_clock,
         };
         if !is_better_tip(&cand_tip_pre, &orig_tip) {
             return Err(ConsensusError::ForkChoiceRejected.into());
@@ -238,13 +264,7 @@ impl SqliteChainStore {
 
         for bid in branch_ids {
             let blk = read_branch_block(&tx, spool, bid)?;
-            let exp_target = expected_next_target(
-                blk.header.height,
-                cur_tip.height,
-                cur_tip.timestamp,
-                manifest.genesis_timestamp,
-                manifest.pow_limit,
-            );
+            let exp_target = manifest.expected_next_target(blk.header.height, &cur_tip);
             let tok = verify_consensus_header_pow(
                 &blk.header,
                 &exp_target,
@@ -262,7 +282,7 @@ impl SqliteChainStore {
                 };
                 plan_block_transition(&view, &blk, &tok)?
             };
-            owner_idx = apply_delta_in_tx(&tx, &delta, cur_ver, hook)?;
+            owner_idx = apply_delta_in_tx(&tx, &delta, Some(&blk), None, false, cur_ver, hook)?;
             cur_tip = delta.new_tip;
             cur_minted = delta.new_minted;
             cur_burned = delta.new_burned;

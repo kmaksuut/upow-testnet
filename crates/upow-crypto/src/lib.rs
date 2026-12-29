@@ -17,7 +17,10 @@ use upow_primitives::{
     TAG_BLOCK_ID, TAG_MERKLE_NODE, TAG_MERKLE_ROOT, TAG_OWNER, TAG_TX_ID, TAG_WITNESS_ID,
 };
 
-pub use mldsa::{CryptoError, MlDsa44KeyPair, MlDsa44PublicKey, MlDsa44Signature};
+pub use mldsa::{
+    verify_mldsa44_cached, CryptoError, MlDsa44KeyPair, MlDsa44PublicKey, MlDsa44Signature,
+    SigCacheKey,
+};
 pub use sha256::sha256;
 pub use zeroize::Zeroizing;
 
@@ -224,4 +227,102 @@ pub fn tx_merkle_root(tx_ids: &[Hash384]) -> Hash384 {
 
 pub fn witness_merkle_root(wit_ids: &[Hash384]) -> Hash384 {
     merkle_root(MERKLE_KIND_WITNESS, wit_ids)
+}
+
+/// Computes the exact sibling inclusion proof path for leaf `0` (coinbase) under
+/// the canonical power-of-two split Merkle tree (ordered bottom-up from leaf to root).
+pub fn tx_merkle_coinbase_branch(tx_ids: &[Hash384]) -> Vec<Hash384> {
+    let mut branch = Vec::new();
+    let n = tx_ids.len();
+    if n <= 1 {
+        return branch;
+    }
+    fn collect(kind: u8, ids: &[Hash384], branch: &mut Vec<Hash384>) {
+        if ids.len() <= 1 {
+            return;
+        }
+        let n = ids.len();
+        let split = 1usize << (usize::BITS - 1 - (n - 1).leading_zeros());
+        collect(kind, &ids[..split], branch);
+        branch.push(merkle_tree(kind, &ids[split..]));
+    }
+    collect(MERKLE_KIND_TX, tx_ids, &mut branch);
+    branch
+}
+
+/// Verifies a leaf-0 (coinbase) inclusion branch against `expected_tx_root`.
+/// `tx_count` must match the total number of transactions in the block.
+pub fn verify_tx_merkle_coinbase_branch(
+    coinbase_txid: &Hash384,
+    tx_count: u32,
+    branch: &[Hash384],
+    expected_tx_root: &Hash384,
+) -> bool {
+    if tx_count == 0 {
+        return false;
+    }
+    let mut sizes = Vec::new();
+    let mut n = tx_count as usize;
+    while n > 1 {
+        let split = 1usize << (usize::BITS - 1 - (n - 1).leading_zeros());
+        sizes.push(n - split);
+        n = split;
+    }
+    if branch.len() != sizes.len() {
+        return false;
+    }
+    // Hash leaf 0
+    let mut leaf = [0u8; 51];
+    leaf[0] = TAG_MERKLE_NODE;
+    leaf[1] = MERKLE_KIND_TX;
+    leaf[2] = 0x00;
+    leaf[3..51].copy_from_slice(&coinbase_txid.0);
+    let mut acc = sha3_384(&leaf);
+    // Combine bottom-up: `branch` was pushed post-order so `branch[0]` is lowest sibling
+    for sibling in branch {
+        let mut buf = [0u8; 99];
+        buf[0] = TAG_MERKLE_NODE;
+        buf[1] = MERKLE_KIND_TX;
+        buf[2] = 0x01;
+        buf[3..51].copy_from_slice(&acc.0);
+        buf[51..99].copy_from_slice(&sibling.0);
+        acc = sha3_384(&buf);
+    }
+    let mut w = ByteWriter::with_capacity(6 + 48);
+    w.write_u8(TAG_MERKLE_ROOT);
+    w.write_u8(MERKLE_KIND_TX);
+    w.write_u32_le(tx_count);
+    w.write_bytes(&acc.0);
+    sha3_384(&w.into_vec()) == *expected_tx_root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coinbase_merkle_branch_and_tamper_rejection() {
+        for count in [1usize, 2, 3, 4, 5, 7, 8] {
+            let leaves: Vec<Hash384> = (0..count).map(|i| Hash384([i as u8; 48])).collect();
+            let root = tx_merkle_root(&leaves);
+            let branch = tx_merkle_coinbase_branch(&leaves);
+            assert!(verify_tx_merkle_coinbase_branch(&leaves[0], count as u32, &branch, &root));
+            let tampered = Hash384([0xFF; 48]);
+            assert!(!verify_tx_merkle_coinbase_branch(&tampered, count as u32, &branch, &root));
+        }
+    }
+
+    #[test]
+    fn mldsa44_sig_cache_hit_and_bad_sig() {
+        let kp = MlDsa44KeyPair::generate().unwrap();
+        let msg = b"upow-1.0.2-sig-cache-test";
+        let sig = kp.sign_pure(msg).unwrap();
+        let ctx = b"";
+        assert!(verify_mldsa44_cached(ctx, &kp.pk, msg, &sig));
+        assert!(verify_mldsa44_cached(ctx, &kp.pk, msg, &sig));
+        let mut bad_bytes = sig.0;
+        bad_bytes[0] ^= 0x01;
+        let bad_sig = MlDsa44Signature(bad_bytes);
+        assert!(!verify_mldsa44_cached(ctx, &kp.pk, msg, &bad_sig));
+    }
 }

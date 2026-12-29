@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <title>U-PoW Explorer</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
@@ -16,17 +16,30 @@
   <path d="M78 76v55a50 50 0 0 0 100 0V76" stroke="#392018" stroke-width="25" stroke-linecap="round" fill="none"/>
   <path d="M128 88l15 15-15 15-15-15z" fill="#392018"/>
 </svg> U-PoW Explorer</a>
-      <nav aria-label="Explorer"><a href="https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.1">Mine</a><a href="/explorer">Blocks and transactions</a><a href="/mempool">Pending transactions</a><a href="/addresses">Addresses</a><a href="https://github.com/kmaksuut/upow-testnet/blob/main/GUIDE.md">Integration guide ↗</a></nav>
+      <nav aria-label="Explorer">
+        <a href="/mine/">Web Miner</a>
+        <a href="/explorer">Blocks &amp; transactions</a>
+        <a href="/mempool">Pending transactions</a>
+        <a href="/addresses">Addresses</a>
+        <a href="/guide">Integration guide</a>
+        <a href="https://github.com/kmaksuut/upow-testnet" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <label class="source" aria-label="Network selector">
+        <select id="network-selector">
+          <option value="testnet" selected>Testnet</option>
+          <option value="mainnet" disabled>Mainnet (not launched)</option>
+        </select>
+      </label>
       <label class="source" hidden>Chain view
         <select id="view"><option value="pilot">Testnet archive</option><option value="desktop">Desktop node</option></select>
       </label>
     </header>
     <section class="hero">
-      <span id="network" class="network">UPOW-TESTNET-1</span>
-      <span id="stream-status" class="stream" role="status"></span>
+      <span id="network" class="network">Testnet</span>
+      <span id="stream-status" class="stream" role="status" title="Live connection status"></span>
       <h1 id="heading">U-PoW Explorer</h1>
       <form id="search"><input id="query" inputmode="search" autocomplete="off" maxlength="96"
-          aria-label="Block, transaction or address" placeholder="Block height, block ID, TxID or utn1 address">
+          aria-label="Block height, block ID, transaction ID or ut21 address" placeholder="Block height, block ID, TxID or ut21 address">
         <button type="submit">Search</button></form>
       <p id="status" role="status"></p>
     </section>
@@ -48,9 +61,9 @@
       <div id="address-list"></div>
     </section>
     <section id="metrics" class="metrics" aria-label="Network metrics"></section>
-    <section id="pulse" class="panel" hidden><h2>Block size · last 18 blocks</h2><div id="bars"></div><p id="range"></p></section>
+    <section id="pulse" class="panel" hidden><h2>Block size · last 18 blocks (8 MiB cap)</h2><div id="bars"></div><p id="range"></p></section>
     <section id="supply" class="panel" aria-labelledby="supply-title">
-      <h2 id="supply-title">UPOW supply</h2>
+      <h2 id="supply-title">UPOW supply (Maximum supply: Uncapped)</h2>
       <div id="supply-metrics" class="metrics"></div>
     </section>
     <div class="panels" id="chain-panels">
@@ -65,7 +78,7 @@
         <div class="table-wrap" id="transactions"></div>
       </section>
     </div>
-    <footer><span id="identifiers"></span><span id="updated"></span></footer>
+    <footer><span id="identifiers">U-PoW 1.0.2 · UPOW-TESTNET-2</span><span id="updated"></span></footer>
   </main>
 </body>
 </html>

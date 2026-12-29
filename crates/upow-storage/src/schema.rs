@@ -8,7 +8,7 @@ use upow_primitives::{Target256, MAX_AMOUNT, U512};
 use crate::error::{u64_to_i64, StorageError};
 use crate::failpoint::{Failpoint, FailpointHook};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 pub const MIN_PRUNE_HORIZON: u64 = 512;
 
 /// Explicit database role separating live network state from synthetic/quarantined DBs (A-10).
@@ -164,8 +164,12 @@ pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
             active_height       INTEGER NOT NULL CHECK (active_height >= 0),
             active_timestamp    INTEGER NOT NULL CHECK (active_timestamp >= 0),
             active_work         BLOB    NOT NULL CHECK (length(active_work) = 64),
+            active_daa_elapsed  INTEGER NOT NULL DEFAULT 0 CHECK (active_daa_elapsed >= 0),
+            active_daa_mtp      INTEGER NOT NULL DEFAULT 0 CHECK (active_daa_mtp >= 0),
             total_minted        INTEGER NOT NULL CHECK (total_minted >= 0),
             total_burned        INTEGER NOT NULL CHECK (total_burned >= 0),
+            total_minted_u128   BLOB    NOT NULL DEFAULT X'00000000000000000000000000000000' CHECK (length(total_minted_u128) = 16),
+            total_burned_u128   BLOB    NOT NULL DEFAULT X'00000000000000000000000000000000' CHECK (length(total_burned_u128) = 16),
             state_version       INTEGER NOT NULL CHECK (state_version >= 0),
             storage_revision    INTEGER NOT NULL DEFAULT 0 CHECK (storage_revision >= 0),
             pruned_below_height INTEGER NOT NULL CHECK (pruned_below_height >= 0),
@@ -183,15 +187,17 @@ pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
         ) WITHOUT ROWID;
 
         CREATE TABLE IF NOT EXISTS headers (
-            block_id  BLOB    PRIMARY KEY CHECK (length(block_id) = 48),
-            parent_id BLOB    NOT NULL CHECK (length(parent_id) = 48),
-            height    INTEGER NOT NULL CHECK (height >= 0),
-            timestamp INTEGER NOT NULL CHECK (timestamp >= 0),
-            raw_hdr   BLOB    NOT NULL CHECK (length(raw_hdr) = 234),
-            target    BLOB    NOT NULL CHECK (length(target) = 32),
-            work      BLOB    NOT NULL CHECK (length(work) = 64),
-            cum_work  BLOB    NOT NULL DEFAULT X'00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000' CHECK (length(cum_work) = 64),
-            status    INTEGER NOT NULL CHECK (status IN (1, 2, 3))
+            block_id    BLOB    PRIMARY KEY CHECK (length(block_id) = 48),
+            parent_id   BLOB    NOT NULL CHECK (length(parent_id) = 48),
+            height      INTEGER NOT NULL CHECK (height >= 0),
+            timestamp   INTEGER NOT NULL CHECK (timestamp >= 0),
+            raw_hdr     BLOB    NOT NULL CHECK (length(raw_hdr) = 234),
+            target      BLOB    NOT NULL CHECK (length(target) = 32),
+            work        BLOB    NOT NULL CHECK (length(work) = 64),
+            cum_work    BLOB    NOT NULL DEFAULT X'00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000' CHECK (length(cum_work) = 64),
+            daa_elapsed INTEGER NOT NULL DEFAULT 0 CHECK (daa_elapsed >= 0),
+            daa_mtp     INTEGER NOT NULL DEFAULT 0 CHECK (daa_mtp >= 0),
+            status      INTEGER NOT NULL CHECK (status IN (1, 2, 3))
         ) WITHOUT ROWID;
 
         CREATE TABLE IF NOT EXISTS active_chain (
@@ -207,19 +213,23 @@ pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
         ) WITHOUT ROWID;
 
         CREATE TABLE IF NOT EXISTS undo_blocks (
-            block_id       BLOB    PRIMARY KEY CHECK (length(block_id) = 48),
-            height         INTEGER NOT NULL CHECK (height >= 1),
-            parent_id      BLOB    NOT NULL CHECK (length(parent_id) = 48),
-            applied_ts     INTEGER NOT NULL CHECK (applied_ts >= 0),
-            prev_tip_id    BLOB    NOT NULL CHECK (length(prev_tip_id) = 48),
-            prev_height    INTEGER NOT NULL CHECK (prev_height >= 0),
-            prev_ts        INTEGER NOT NULL CHECK (prev_ts >= 0),
-            prev_work      BLOB    NOT NULL CHECK (length(prev_work) = 64),
-            prev_minted    INTEGER NOT NULL CHECK (prev_minted >= 0),
-            prev_burned    INTEGER NOT NULL CHECK (prev_burned >= 0),
-            evicted_mtp_ts INTEGER,
-            tx_count       INTEGER NOT NULL CHECK (tx_count >= 0),
-            checksum       BLOB    NOT NULL CHECK (length(checksum) = 48)
+            block_id         BLOB    PRIMARY KEY CHECK (length(block_id) = 48),
+            height           INTEGER NOT NULL CHECK (height >= 1),
+            parent_id        BLOB    NOT NULL CHECK (length(parent_id) = 48),
+            applied_ts       INTEGER NOT NULL CHECK (applied_ts >= 0),
+            prev_tip_id      BLOB    NOT NULL CHECK (length(prev_tip_id) = 48),
+            prev_height      INTEGER NOT NULL CHECK (prev_height >= 0),
+            prev_ts          INTEGER NOT NULL CHECK (prev_ts >= 0),
+            prev_work        BLOB    NOT NULL CHECK (length(prev_work) = 64),
+            prev_daa_elapsed INTEGER NOT NULL DEFAULT 0 CHECK (prev_daa_elapsed >= 0),
+            prev_daa_mtp     INTEGER NOT NULL DEFAULT 0 CHECK (prev_daa_mtp >= 0),
+            prev_minted      INTEGER NOT NULL CHECK (prev_minted >= 0),
+            prev_burned      INTEGER NOT NULL CHECK (prev_burned >= 0),
+            prev_minted_u128 BLOB    NOT NULL DEFAULT X'00000000000000000000000000000000' CHECK (length(prev_minted_u128) = 16),
+            prev_burned_u128 BLOB    NOT NULL DEFAULT X'00000000000000000000000000000000' CHECK (length(prev_burned_u128) = 16),
+            evicted_mtp_ts   INTEGER,
+            tx_count         INTEGER NOT NULL CHECK (tx_count >= 0),
+            checksum         BLOB    NOT NULL CHECK (length(checksum) = 48)
         ) WITHOUT ROWID;
 
         CREATE TABLE IF NOT EXISTS undo_ops (
@@ -241,9 +251,47 @@ pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
             PRIMARY KEY (owner, outpoint)
         ) WITHOUT ROWID;
 
+        -- Schema v3 disk-backed, reorg-aware archive/explorer indexes (O04-O06)
+        CREATE TABLE IF NOT EXISTS tx_index (
+            txid     BLOB    PRIMARY KEY CHECK (length(txid) = 48),
+            block_id BLOB    NOT NULL CHECK (length(block_id) = 48),
+            height   INTEGER NOT NULL CHECK (height >= 0),
+            tx_ord   INTEGER NOT NULL CHECK (tx_ord >= 0),
+            tx_kind  INTEGER NOT NULL CHECK (tx_kind IN (0, 1)),
+            fee      INTEGER NOT NULL CHECK (fee >= 0),
+            burn     INTEGER NOT NULL CHECK (burn >= 0)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS owner_history (
+            owner         BLOB    NOT NULL CHECK (length(owner) = 48),
+            height        INTEGER NOT NULL CHECK (height >= 0),
+            tx_ord        INTEGER NOT NULL CHECK (tx_ord >= 0),
+            txid          BLOB    NOT NULL CHECK (length(txid) = 48),
+            direction     INTEGER NOT NULL CHECK (direction IN (0, 1)),
+            amount_atomic INTEGER NOT NULL CHECK (amount_atomic >= 0),
+            PRIMARY KEY (owner, height, tx_ord, txid, direction)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS block_meta (
+            block_id         BLOB    PRIMARY KEY CHECK (length(block_id) = 48),
+            height           INTEGER NOT NULL CHECK (height >= 0),
+            raw_bytes        INTEGER NOT NULL CHECK (raw_bytes >= 0),
+            tx_count         INTEGER NOT NULL CHECK (tx_count >= 0),
+            total_fees       INTEGER NOT NULL CHECK (total_fees >= 0),
+            total_burn       INTEGER NOT NULL CHECK (total_burn >= 0),
+            reward_atomic    INTEGER NOT NULL CHECK (reward_atomic >= 0),
+            miner_owner      BLOB,
+            observed_at_unix INTEGER,
+            observed_live    INTEGER NOT NULL DEFAULT 0 CHECK (observed_live IN (0, 1))
+        ) WITHOUT ROWID;
+
         CREATE INDEX IF NOT EXISTS idx_headers_height ON headers(height);
         CREATE INDEX IF NOT EXISTS idx_headers_parent ON headers(parent_id);
-        CREATE INDEX IF NOT EXISTS idx_blocks_height ON blocks(height);"
+        CREATE INDEX IF NOT EXISTS idx_blocks_height ON blocks(height);
+        CREATE INDEX IF NOT EXISTS idx_tx_index_height ON tx_index(height);
+        CREATE INDEX IF NOT EXISTS idx_owner_history_page ON owner_history(owner, height DESC, tx_ord DESC);
+        CREATE INDEX IF NOT EXISTS idx_block_meta_height ON block_meta(height DESC);
+        CREATE INDEX IF NOT EXISTS idx_block_meta_live ON block_meta(observed_live, observed_at_unix);"
     ))?;
     Ok(())
 }

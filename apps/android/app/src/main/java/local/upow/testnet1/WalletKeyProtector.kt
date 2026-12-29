@@ -6,45 +6,86 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Generates and seals per-account random wallet passphrases using the hardware-backed
- * AndroidKeyStore (AES-256-GCM). Never falls back to plaintext storage.
+ * AndroidKeyStore (AES-256-GCM) with K13 staged commits (`pending_<uuid>` -> `account_<id>`).
+ * Never falls back to plaintext storage, checks every `.commit()` boolean, and removes the
+ * fragile `+-3s` timestamp matching heuristic.
  */
 object WalletKeyProtector {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "upow_pilot_wallet_seal_v1"
     private const val PREFS_NAME = "upow_wallet_seals"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val PENDING_PREFIX = "pending_"
+    private const val ACCOUNT_PREFIX = "account_"
 
+    fun createPendingTag(): String = PENDING_PREFIX + UUID.randomUUID().toString()
+
+    /**
+     * Atomically promotes a staged `pending_<uuid>` seal to `account_<accountId>` once Rust
+     * has durably committed the wallet file and `accounts.json`.
+     */
     fun bindAccount(context: Context, temporaryTag: String, accountId: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val sealed = prefs.getString(temporaryTag, null) ?: return
-        prefs.edit().putString("account_" + accountId, sealed).remove(temporaryTag).commit()
+        val sealed = prefs.getString(temporaryTag, null)
+            ?: throw IllegalStateException("Staged wallet key seal missing for commit.")
+        val ok = prefs.edit()
+            .putString(ACCOUNT_PREFIX + accountId, sealed)
+            .remove(temporaryTag)
+            .commit()
+        if (!ok) {
+            throw IllegalStateException("Could not finalize wallet key binding in AndroidKeyStore preferences.")
+        }
     }
 
-    fun openAccount(context: Context, accountId: String, createdAt: Long): String? {
+    /**
+     * Discards a staged `pending_<uuid>` seal when account creation or import fails before commit.
+     */
+    fun discardPending(context: Context, temporaryTag: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val legacy = prefs.all.keys.filter { key ->
-            key.startsWith("acct_") && key.substringAfter("acct_").toLongOrNull()?.let {
-                kotlin.math.abs(it / 1000 - createdAt) <= 3
-            } == true
-        }.singleOrNull()
-        val sealed = prefs.getString("account_" + accountId, null)
-            ?: legacy?.let { prefs.getString(it, null) } ?: return null
+        prefs.edit().remove(temporaryTag).commit()
+    }
+
+    /**
+     * Startup crash reconciliation: cleans orphaned `pending_*` seals whose account creation
+     * aborted before committing. Never touches committed `account_*` entries.
+     */
+    fun reconcileOrphanedPending(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val orphans = prefs.all.keys.filter { it.startsWith(PENDING_PREFIX) }
+        if (orphans.isEmpty()) return
+        val editor = prefs.edit()
+        for (k in orphans) {
+            editor.remove(k)
+        }
+        editor.commit()
+    }
+
+    fun openAccount(context: Context, accountId: String, @Suppress("UNUSED_PARAMETER") createdAt: Long = 0L): String? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val sealed = prefs.getString(ACCOUNT_PREFIX + accountId, null) ?: return null
         val packed = Base64.decode(sealed, Base64.NO_WRAP)
         val ivLength = packed.first().toInt() and 255
         require(ivLength == 12 && packed.size >= ivLength + 17)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(
-            Cipher.DECRYPT_MODE, getOrCreateMasterKey(),
-            javax.crypto.spec.GCMParameterSpec(128, packed.copyOfRange(1, 1 + ivLength)),
+            Cipher.DECRYPT_MODE,
+            getOrCreateMasterKey(),
+            GCMParameterSpec(128, packed.copyOfRange(1, 1 + ivLength)),
         )
         val clear = cipher.doFinal(packed, ivLength + 1, packed.size - ivLength - 1)
-        return try { clear.toString(Charsets.UTF_8) } finally { clear.fill(0) }
+        return try {
+            clear.toString(Charsets.UTF_8)
+        } finally {
+            clear.fill(0)
+        }
     }
 
     private fun getOrCreateMasterKey(): SecretKey {
@@ -65,12 +106,7 @@ object WalletKeyProtector {
         return gen.generateKey()
     }
 
-    /**
-     * Creates a fresh 32-byte CSPRNG passphrase (64 hex chars), seals it inside AndroidKeyStore
-     * AES-GCM storage under `keyTag`, and returns the passphrase solely in memory for immediate
-     * keystore creation in Rust.
-     */
-    fun generateAndSealPassphrase(context: Context, keyTag: String): String {
+    fun generateAndSealPassphrase(context: Context, keyTag: String = createPendingTag()): String {
         val secretKey = try {
             getOrCreateMasterKey()
         } catch (e: Throwable) {

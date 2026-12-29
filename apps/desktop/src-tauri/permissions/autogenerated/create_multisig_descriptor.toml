@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-multisig-descriptor"
+description = "Enables the create_multisig_descriptor command without any pre-configured scope."
+commands.allow = ["create_multisig_descriptor"]
+
+[[permission]]
+identifier = "deny-create-multisig-descriptor"
+description = "Denies the create_multisig_descriptor command without any pre-configured scope."
+commands.deny = ["create_multisig_descriptor"]

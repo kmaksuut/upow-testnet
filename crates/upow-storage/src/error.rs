@@ -32,6 +32,8 @@ pub enum StorageError {
     Consensus(#[from] ConsensusError),
     #[error("PoW error: {0}")]
     Pow(#[from] PowError),
+    #[error("body does not match the requested header commitments")]
+    BodyMismatch,
     #[error("codec error: {0}")]
     Codec(#[from] CodecError),
     #[error("SQLite/IO error: {0}")]
@@ -109,7 +111,7 @@ impl StorageError {
                 PowError::AllocationFailed { .. } => ErrorClass::ResourceLimit,
                 _ => ErrorClass::InvalidConsensus,
             },
-            StorageError::Codec(_) => ErrorClass::InvalidWire,
+            StorageError::BodyMismatch | StorageError::Codec(_) => ErrorClass::InvalidWire,
             StorageError::IoOrDb(_) | StorageError::WriterLockBusy(_) => ErrorClass::IoOrDb,
             StorageError::Corruption(_)
             | StorageError::HeaderVerificationFailed(_)

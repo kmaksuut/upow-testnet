@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use upow_consensus::{
-    check_local_future_drift, expected_next_target, is_better_tip, median_time_past, ChainManifest,
-    ChainReadView, ConsensusError, FutureDriftVerdict, TipInfo,
+    advance_daa_clock, check_local_future_drift, is_better_tip, median_time_past, ChainManifest,
+    ChainReadView, ConsensusError, DaaClockState, FutureDriftVerdict, TipInfo,
 };
 use upow_crypto::block_id;
 use upow_net::{NetMessage, NotFoundReason, PeerId, MAX_HEADERS_PER_MSG, MAX_LOCATOR_IDS};
@@ -285,6 +285,8 @@ pub enum BodySyncPlan {
         required_height: u64,
         pruned_below: u64,
         candidate_tip: TipInfo,
+        full_chain_ids: Vec<Hash384>,
+        missing_block_ids: Vec<Hash384>,
     },
 }
 
@@ -325,16 +327,21 @@ pub struct SyncStatus {
 }
 
 pub struct SyncEngine {
+    verified: HashMap<Hash384, upow_pow::VerifiedHeaderToken>,
+    verified_order: VecDeque<Hash384>,
     pub manifest: ChainManifest,
     pub archive_enabled: bool,
     pub orphans: OrphanHeaderPool,
     pub deferred_future: DeferredFuturePool,
+    pub released_orphan_headers: VecDeque<(BlockHeader, Option<PeerId>)>,
     pub last_error: Option<String>,
 }
 
 impl SyncEngine {
     pub fn new(manifest: ChainManifest, archive_enabled: bool) -> Self {
         Self {
+            verified: HashMap::new(),
+            verified_order: VecDeque::new(),
             manifest,
             archive_enabled,
             orphans: OrphanHeaderPool::new(
@@ -343,6 +350,7 @@ impl SyncEngine {
                 DEFAULT_ORPHAN_TTL,
             ),
             deferred_future: DeferredFuturePool::new(DEFAULT_MAX_DEFERRED_TOTAL),
+            released_orphan_headers: VecDeque::new(),
             last_error: None,
         }
     }
@@ -440,13 +448,16 @@ impl SyncEngine {
             }));
         }
 
-        let exp_target = expected_next_target(
-            expected_h,
-            parent_info.header.height,
-            parent_info.header.timestamp,
-            self.manifest.genesis_timestamp,
-            self.manifest.pow_limit,
-        );
+        let parent_tip = TipInfo {
+            block_id: parent_info.block_id,
+            height: parent_info.header.height,
+            timestamp: parent_info.header.timestamp,
+            work: parent_info.cum_work,
+            daa_clock: parent_info.daa_clock,
+        };
+        let exp_target = self
+            .manifest
+            .expected_next_target(expected_h, &parent_tip);
         if canon.target != exp_target || !exp_target.is_valid_within(&self.manifest.pow_limit) {
             return Err(SyncError::Consensus(ConsensusError::TargetMismatch));
         }
@@ -465,7 +476,7 @@ impl SyncEngine {
             });
         }
 
-        // Only now pay the 128 MiB Argon2d verification cost on the single global scratch!
+        // Only now pay the 128 MiB Argon2d verification cost on the PoW scheduler!
         let token = match scheduler.verify_header_blocking(
             canon,
             exp_target,
@@ -491,14 +502,41 @@ impl SyncEngine {
             .cum_work
             .checked_add(bw)
             .ok_or(SyncError::Consensus(ConsensusError::AmountOverflow))?;
-        store.insert_verified_header(&token, cum_work)?;
+        let mut mined_ts = store.header_branch_mined_timestamps(&canon.parent_id)?;
+        mined_ts.push(canon.timestamp);
+        if mined_ts.len() > upow_primitives::MTP_WINDOW {
+            let drop_n = mined_ts.len() - upow_primitives::MTP_WINDOW;
+            mined_ts.drain(0..drop_n);
+        }
+        let next_daa_clock = if self.manifest.uses_daa03 {
+            advance_daa_clock(
+                expected_h,
+                parent_info.daa_clock,
+                &mined_ts,
+                self.manifest.daa_max_mtp_step_secs,
+            )?
+        } else {
+            DaaClockState::GENESIS
+        };
+        store.insert_verified_header(&token, cum_work, next_daa_clock)?;
+        if self.verified.insert(bid, token).is_none() {
+            self.verified_order.push_back(bid);
+        }
+        while self.verified_order.len() > 4096 {
+            if let Some(expired) = self.verified_order.pop_front() {
+                self.verified.remove(&expired);
+            }
+        }
 
-        let released: Vec<Hash384> = self
-            .orphans
-            .take_children(&bid)
-            .into_iter()
-            .map(|(h, _)| block_id(&h.encode()))
-            .collect();
+        // Preserve full orphan BlockHeaders so callers actually re-admit released children (O02)!
+        let taken = self.orphans.take_children(&bid);
+        let mut released = Vec::with_capacity(taken.len());
+        for (h, p) in taken {
+            released.push(block_id(&h.encode()));
+            if self.released_orphan_headers.len() < DEFAULT_MAX_ORPHANS_TOTAL {
+                self.released_orphan_headers.push_back((h, p));
+            }
+        }
 
         Ok(HeaderAdmitOutcome::Verified {
             block_id: bid,
@@ -529,10 +567,14 @@ impl SyncEngine {
         }
         let is_reorg = common_h < active_tip.height;
         if is_reorg && common_h < store.pruned_below_height() {
+            let (full_chain_ids, missing_block_ids) =
+                Self::collect_deep_replay_ids(store, spool, &best_hdr.block_id)?;
             return Ok(BodySyncPlan::DeepReorgNeedsReplay {
                 required_height: common_h + 1,
                 pruned_below: store.pruned_below_height(),
                 candidate_tip: best_hdr,
+                full_chain_ids,
+                missing_block_ids,
             });
         }
         if is_reorg {
@@ -546,6 +588,7 @@ impl SyncEngine {
                     height: info.header.height,
                     timestamp: info.header.timestamp,
                     work: info.cum_work,
+                    daa_clock: info.daa_clock,
                 };
                 if is_better_tip(&tip, &active_tip) {
                     winner = Some(index + 1);
@@ -553,10 +596,14 @@ impl SyncEngine {
                 }
             }
             let Some(winning_len) = winner else {
+                let (full_chain_ids, missing_block_ids) =
+                    Self::collect_deep_replay_ids(store, spool, &best_hdr.block_id)?;
                 return Ok(BodySyncPlan::DeepReorgNeedsReplay {
                     required_height: common_h + 1,
                     pruned_below: store.pruned_below_height(),
                     candidate_tip: best_hdr,
+                    full_chain_ids,
+                    missing_block_ids,
                 });
             };
             branch.truncate(winning_len);
@@ -574,6 +621,33 @@ impl SyncEngine {
             missing_block_ids: missing,
             is_reorg,
         })
+    }
+
+    fn collect_deep_replay_ids(
+        store: &SqliteChainStore,
+        spool: &BlockSpool,
+        tip_id: &Hash384,
+    ) -> Result<(Vec<Hash384>, Vec<Hash384>), SyncError> {
+        let mut chain = Vec::new();
+        let mut cur = *tip_id;
+        loop {
+            let Some(info) = store.get_header_info(&cur)? else {
+                break;
+            };
+            if info.header.height == 0 {
+                break;
+            }
+            chain.push(cur);
+            cur = info.header.parent_id;
+        }
+        chain.reverse();
+        let mut missing = Vec::new();
+        for id in &chain {
+            if !spool.contains(id) && !store.has_block_body(id)? {
+                missing.push(*id);
+            }
+        }
+        Ok((chain, missing))
     }
 
     /// Commits a ready spooled branch (either forward tip extension or atomic shallow reorg).
@@ -612,18 +686,34 @@ impl SyncEngine {
                     }
                     block
                 };
-                match store.apply_block(&blk, scratch) {
+                let obs_now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .ok();
+                let is_live = branch_ids.len() <= 2;
+                let result = match self.verified.get(bid) {
+                    Some(token) if token.header() == &blk.header => {
+                        store.apply_verified_block_observed(&blk, token, obs_now, is_live)
+                    }
+                    _ => store.apply_block_observed(&blk, scratch, obs_now, is_live),
+                };
+                match result {
                     Ok(_) => {
                         spool.remove(bid);
                         scheduler.bump_mining_epoch();
                     }
                     Err(e) => {
+                        // Never poison a valid header due to bad wire data, body mismatch, or local I/O (K01).
                         if e.classify() == ErrorClass::InvalidConsensus {
-                            // Mark this block and any descendant headers in this branch invalid.
                             for bad_id in &branch_ids[idx..] {
                                 let _ = store.mark_header_invalid_consensus(bad_id);
                                 spool.remove(bad_id);
                             }
+                        } else if matches!(
+                            e,
+                            StorageError::BodyMismatch | StorageError::Codec(_)
+                        ) {
+                            spool.remove(bid);
                         }
                         self.last_error = Some(e.to_string());
                         return Err(SyncError::Storage(e));

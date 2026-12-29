@@ -18,11 +18,20 @@ pub fn start(node: upow_node::NodeHandle) {
     if !upow_primitives::PUBLIC_TESTNET {
         return;
     }
-    let raw = std::env::var("UPOW_TESTNET_SEEDS").unwrap_or_else(|_| {
-        option_env!("UPOW_TESTNET_SEEDS")
-            .unwrap_or_default()
-            .to_owned()
-    });
+    let raw = std::env::var("UPOW_TESTNET2_SEEDS")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("UPOW_TESTNET_SEEDS")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| {
+            option_env!("UPOW_TESTNET2_SEEDS")
+                .or(option_env!("UPOW_TESTNET_SEEDS"))
+                .unwrap_or_default()
+                .to_owned()
+        });
     let seeds: Vec<_> = raw
         .split(',')
         .map(str::trim)
@@ -51,7 +60,7 @@ pub fn start(node: upow_node::NodeHandle) {
             for host in &seeds {
                 let Ok(Ok(addrs)) = tokio::time::timeout(
                     Duration::from_secs(4),
-                    tokio::net::lookup_host((host.as_str(), 14101)),
+                    tokio::net::lookup_host((host.as_str(), upow_primitives::DEFAULT_P2P_PORT)),
                 )
                 .await
                 else {

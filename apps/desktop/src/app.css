@@ -73,7 +73,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .caption-icon.dismiss::before, .caption-icon.dismiss::after { top: 5px; inset-inline: -1px; border-top: 1px solid currentColor; rotate: 45deg; }
 .caption-icon.dismiss::after { rotate: -45deg; }
 
-.app-shell { min-height: 0; display: grid; grid-template-columns: 212px minmax(0, 1fr); overflow: auto; }
+.app-shell { min-height: 0; height: 100%; display: grid; grid-template-columns: 220px minmax(0, 1fr); overflow: hidden; }
+.workspace, .main-content, main { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.sidebar { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .app-shell::-webkit-scrollbar, pre::-webkit-scrollbar { width: 10px; height: 10px; }
 .app-shell::-webkit-scrollbar-track, pre::-webkit-scrollbar-track { background: var(--scroll-track); }
 .app-shell::-webkit-scrollbar-thumb, pre::-webkit-scrollbar-thumb {
@@ -370,12 +372,16 @@ pre:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 2px
   border: 0;
 }
 
-.app-shell.sidebar-collapsed { grid-template-columns: 68px minmax(0, 1fr); }
+.app-shell.sidebar-collapsed { grid-template-columns: 76px minmax(0, 1fr); }
 .sidebar { transition: padding 180ms var(--ease-out); }
-.sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
 .sidebar-collapsed .sidebar-head { flex-direction: column; align-items: center; gap: 10px; }
 .sidebar-collapsed .brand { padding: 0; justify-content: center; }
-.sidebar-collapsed nav button { justify-content: center; padding: 11px 0; }
+.sidebar-collapsed nav button { justify-content: center; width: 44px; height: 44px; padding: 0; margin-inline: auto; }
+@media (max-width: 720px) {
+  .app-shell, .app-shell.sidebar-collapsed { display: flex; flex-direction: column; overflow-y: auto; }
+  .sidebar { position: static; height: auto; overflow: visible; border-right: 0; border-bottom: 1px solid var(--line); }
+}
 .sidebar-toggle {
   flex: none;
   width: 28px;

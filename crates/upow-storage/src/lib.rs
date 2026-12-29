@@ -31,4 +31,7 @@ pub use snapshot::{
     SNAPSHOT_VERSION,
 };
 pub use spool::{read_file_capped, BlockSpool};
-pub use store::{CheckpointStatus, SqliteChainStore, StorageStats};
+pub use store::{
+    BlockMetaEntry, CheckpointStatus, OwnerHistoryEntry, SqliteChainStore, StorageStats,
+    TxIndexEntry,
+};

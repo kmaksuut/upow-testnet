@@ -2,7 +2,7 @@
 
 [package]
 name = "upow-android"
-version = "1.0.0"
+version = "1.0.2"
 edition = "2021"
 license = "Apache-2.0 OR MIT"
 
@@ -11,15 +11,12 @@ name = "upow_android"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-upow-primitives = { features = ["public-testnet"], version = "1.0.0", path = "../../../crates/upow-primitives" }
-upow-crypto = { version = "1.0.0", path = "../../../crates/upow-crypto" }
-upow-consensus = { version = "1.0.0", path = "../../../crates/upow-consensus" }
-upow-storage = { version = "1.0.0", path = "../../../crates/upow-storage" }
-upow-node = { version = "1.0.0", path = "../../../crates/upow-node" }
-upow-miner = { version = "1.0.0", path = "../../../crates/upow-miner" }
-upow-ipc = { version = "1.0.0", path = "../../../crates/upow-ipc" }
-upow-wallet = { version = "1.0.0", path = "../../../crates/upow-wallet" }
-tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
+upow-primitives = { features = ["public-testnet"], version = "1.0.2", path = "../../../crates/upow-primitives" }
+upow-crypto = { version = "1.0.2", path = "../../../crates/upow-crypto" }
+upow-consensus = { version = "1.0.2", path = "../../../crates/upow-consensus" }
+upow-miner = { version = "1.0.2", path = "../../../crates/upow-miner" }
+upow-ipc = { version = "1.0.2", path = "../../../crates/upow-ipc" }
+upow-wallet = { version = "1.0.2", path = "../../../crates/upow-wallet" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 hex = "0.4"

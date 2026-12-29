@@ -144,8 +144,9 @@ class MainActivity : Activity() {
     private var savedOwnerLabel: String = "pilot-owner-pc"
     private var savedProfileVersion: Int = 0
     private var savedProfileSha: String = ""
-    private val expectedPilotChainId = "7a49eb71fab842291c5837d8f100022afeaf95c2b26644cfa00dd6d36f6f8076"
-    private val expectedPilotGenesisId = "d48d1a5e73d671009dd206c7237cc355582e2ef2b159530dce37073689d82e01a8808540b3a8f9af0400cb01872ca2d6"
+    private val expectedPilotChainId = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf"
+    private val expectedPilotGenesisId = "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6"
+    @Volatile private var activeMinerSessionGen = 0L
     private var pollActive: Boolean = false
 
     private val pollTask = object : Runnable {
@@ -158,6 +159,7 @@ class MainActivity : Activity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching { WalletKeyProtector.reconcileOrphanedPending(this) }
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         try {
             val root = LinearLayout(this).apply {
@@ -597,7 +599,7 @@ class MainActivity : Activity() {
         awTop.addView(pill("ML-DSA-44 · Encrypted", UiKit.GREEN_BG, UiKit.GREEN, UiKit.GREEN_LINE))
         activeWalletCard.addView(awTop)
 
-        activeWalletAddr = monoBox("Create your first U-PoW testnet address (utn1...) below.").apply {
+        activeWalletAddr = monoBox("Create your first U-PoW testnet address (ut21...) below.").apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -609,7 +611,7 @@ class MainActivity : Activity() {
                 primaryButton("Copy address") {
                     if (activeWalletAddress.isNotEmpty()) {
                         copyText("U-PoW address", activeWalletAddress)
-                        showWalletFeedback(Tone.GREEN, "Copied", "Active utn1 address copied.")
+                        showWalletFeedback(Tone.GREEN, "Copied", "Active ut21 address copied.")
                     } else {
                         showWalletFeedback(Tone.WARN, "No address", "Create an address below first.")
                     }
@@ -650,7 +652,7 @@ class MainActivity : Activity() {
         funds.addView(primaryButton("Send") {
             transfer.visibility = if (transfer.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         })
-        paymentRecipient = styledInput("Recipient testnet address (utn1…)")
+        paymentRecipient = styledInput("Recipient testnet address (ut21…)")
         paymentAmount = styledInput("Amount (UPOW)")
         paymentAmount.inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
         paymentSubmitTokenInput = styledInput("Gateway submission token (separate from read access)", password = true)
@@ -747,7 +749,7 @@ class MainActivity : Activity() {
         minerSourceNote = bodyText("", UiKit.MUTED, 11.5f).apply { setPadding(0, 0, 0, dp(8)) }
         cfgCard.addView(minerSourceNote)
         renderMinerSourceUI()
-        payoutInput = styledInput("Reward address (utn1...)", monospace = true).apply {
+        payoutInput = styledInput("Reward address (ut21...)", monospace = true).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -920,6 +922,12 @@ class MainActivity : Activity() {
     private fun isNewerPilotProfile(bundled: String, saved: String): Boolean = runCatching {
         val next = JSONObject(bundled.trimStart('\uFEFF'))
         val current = JSONObject(saved.trimStart('\uFEFF'))
+        // Always replace an obsolete chain/genesis profile on testnet reset!
+        if (current.optString("expected_chain_id_hex") != expectedPilotChainId &&
+            next.optString("expected_chain_id_hex") == expectedPilotChainId
+        ) {
+            return true
+        }
         val identities = listOf("pilot_name", "network_profile", "expected_chain_id_hex", "expected_genesis_id_hex")
         identities.all { next.getString(it) == current.getString(it) } &&
             next.getInt("profile_version") > current.getInt("profile_version")
@@ -1152,7 +1160,7 @@ class MainActivity : Activity() {
         activeWalletAddr.text = if (activeWalletAddress.isNotEmpty()) {
             activeWalletAddress
         } else {
-            "Create your first U-PoW testnet address (utn1...) below."
+            "Create your first U-PoW testnet address (ut21...) below."
         }
         if (activeAccountId.isNotEmpty()) refreshWalletChain()
     }
@@ -1246,13 +1254,15 @@ class MainActivity : Activity() {
                 }
                 val body = runCatching { JSONObject(pair.second) }.getOrNull()
                 val bal = body?.optJSONObject("balance")
+                val totalBi = bal?.optString("total_atomic", "")?.toBigIntegerOrNull()
+                val spendBi = bal?.optString("spendable_atomic", "")?.toBigIntegerOrNull()
+                val immBi = bal?.optString("immature_atomic", "")?.toBigIntegerOrNull()
                 if (body == null || bal == null || body.optBoolean("stale", true) ||
                     body.optString("owner_hex") != ownerHex ||
                     body.optString("chain_id") != expectedPilotChainId ||
                     body.optString("genesis_id") != expectedPilotGenesisId ||
-                    listOf("total_atomic", "spendable_atomic", "immature_atomic").any {
-                        bal.optString(it).toLongOrNull()?.let { n -> n < 0 } != false
-                    }) {
+                    totalBi == null || spendBi == null || immBi == null ||
+                    totalBi < java.math.BigInteger.ZERO || spendBi < java.math.BigInteger.ZERO || immBi < java.math.BigInteger.ZERO) {
                     paymentPrepare.isEnabled = false
                     if (walletLastVerifiedLabel.isEmpty()) walletBalance.text = "Balance unavailable."
                     walletFreshness.text = "Could not verify the account, chain identity or balance response."
@@ -1262,8 +1272,8 @@ class MainActivity : Activity() {
                 val remoteH = remoteTip?.optLong("height", -1L) ?: -1L
                 val remoteId = remoteTip?.optString("id", "").orEmpty()
                 if (remoteH < 0 || !remoteId.matches(Regex("[a-fA-F0-9]{96}")) ||
-                    bal.getLong("spendable_atomic") > bal.getLong("total_atomic") ||
-                    bal.getLong("total_atomic") - bal.getLong("spendable_atomic") != bal.getLong("immature_atomic")) {
+                    spendBi > totalBi ||
+                    totalBi.subtract(spendBi) != immBi) {
                     paymentPrepare.isEnabled = false
                     walletFreshness.text = "Inconsistent balance or block data · Last update may be stale"
                     return@post
@@ -1279,13 +1289,12 @@ class MainActivity : Activity() {
                 val fmtAtom = { s: String ->
                     runCatching { java.math.BigDecimal(s).movePointLeft(8).setScale(8).toPlainString() }.getOrDefault(s)
                 }
-                val totalStr = fmtAtom(bal.optString("total_atomic", "0"))
-                val spendStr = fmtAtom(bal.optString("spendable_atomic", "0"))
-                val immStr = fmtAtom(bal.optString("immature_atomic", "0"))
-                walletBalance.text = "Total $totalStr UPOW\n" +
-                    "Spendable $spendStr UPOW\n" +
-                    "Immature $immStr UPOW · Remote block #$remoteH"
-                walletLastVerifiedLabel = "Remote #$remoteH, $fetched"
+                val lockedBi = TxJournalStore.pendingOutgoingTotal(this@MainActivity, expectedPilotChainId, id).min(spendBi)
+                val availBi = spendBi.subtract(lockedBi)
+                walletBalance.text = "Available ${fmtAtom(availBi.toString())} UPOW\n" +
+                    "Immature ${fmtAtom(immBi.toString())} UPOW · Locked ${fmtAtom(lockedBi.toString())} UPOW\n" +
+                    "Total ${fmtAtom(totalBi.toString())} UPOW · Block height $remoteH"
+                walletLastVerifiedLabel = "Block height $remoteH, $fetched"
                 walletFreshness.text = "Remote data ($srcId / $srcRole) · Not verified locally · $fetched"
                 retryRemoteTxBtn.visibility = if (lastRemoteSignedRawHex.isNotEmpty() && lastRemoteTxState == "node_reached") View.VISIBLE else View.GONE
                 walletHistory.removeAllViews()
@@ -1321,7 +1330,7 @@ class MainActivity : Activity() {
                     val txidRow = row.optString("txid")
                     if (txidRow == lastRemoteSignedTxId && txidRow.isNotEmpty()) lastRemoteTxState = "confirmed"
                     walletHistory.addView(bodyText(
-                        "${label} · Net ${fmtAtom(row.optString("net_atomic", "0"))} UPOW · First confirmation #${row.optLong("height")} · ${txidRow.take(18)}…",
+                        "${label} · Net ${fmtAtom(row.optString("net_atomic", "0"))} UPOW · Block height ${row.optLong("height")} · ${txidRow.take(18)}…",
                         UiKit.TEXT,
                         12f,
                     ))
@@ -1373,7 +1382,12 @@ class MainActivity : Activity() {
                 val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)
                     ?.readGatewayText().orEmpty()
                 if (code !in 200..299) error("Remote UTXO HTTP $code")
-                JSONObject(UpowNative.nativePrepareRemoteTransfer(walletsDir().absolutePath, id, raw, recipient, value))
+                val reservedJson = TxJournalStore.reservedOutpointsJson(this@MainActivity, expectedPilotChainId, id)
+                JSONObject(
+                    UpowNative.nativePrepareRemoteTransferWithReserved(
+                        walletsDir().absolutePath, id, raw, recipient, value, reservedJson,
+                    )
+                )
             }.getOrElse { JSONObject().put("error", it.message ?: "Could not prepare remote draft.") }
             handler.post {
                 walletBusy = false
@@ -1392,7 +1406,7 @@ class MainActivity : Activity() {
         }.getOrNull()
         val passInput = styledInput(if (sealed == null) "Wallet password" else "Leave blank to use the device vault", password = true)
         val sourceLine =
-            "\nSource: ${preview.optString("source_node_id", "remote")} (remote outputs, not verified locally)\nTip: #${preview.optLong("tip_height")}"
+            "\nTotal debited: ${preview.optString("total_debited", preview.getString("amount"))} UPOW\nSource: ${preview.optString("source_node_id", "remote")} (remote outputs, not verified locally)\nBlock height: ${preview.optLong("tip_height")}"
         val message = "Recipient: ${preview.getString("recipient")}\n\n" +
             "Amount: ${preview.getString("amount")} UPOW\n" +
             "Change: ${preview.getString("change")} UPOW\n" +
@@ -1450,6 +1464,37 @@ class MainActivity : Activity() {
             val txid = signed.getString("txid")
             val rawHex = signed.getString("raw_tx_hex")
             val rawBytes = hexToBytes(rawHex)
+            // K14: Durably reserve inputs in TxJournalStore BEFORE broadcast!
+            val planInputs = preview.optJSONObject("plan")?.optJSONArray("inputs")
+            val reservedList = mutableListOf<String>()
+            if (planInputs != null) {
+                for (i in 0 until planInputs.length()) {
+                    val pi = planInputs.optJSONObject(i) ?: continue
+                    val pt = pi.optString("txid_hex", "")
+                    val pv = pi.optInt("output_index", -1)
+                    if (pt.length == 96 && pv >= 0) reservedList.add("$pt:$pv")
+                }
+            }
+            val nowSec = System.currentTimeMillis() / 1000L
+            TxJournalStore.record(
+                this@MainActivity,
+                TxJournalStore.JournalEntry(
+                    chainId = expectedPilotChainId,
+                    accountId = id,
+                    txid = txid,
+                    recipient = preview.optString("recipient", ""),
+                    amountAtomic = preview.optString("amount_atomic", "0").toBigIntegerOrNull() ?: java.math.BigInteger.ZERO,
+                    feeAtomic = preview.optString("fee_atomic", "0").toBigIntegerOrNull() ?: java.math.BigInteger.ZERO,
+                    burnAtomic = preview.optString("burn_atomic", "0").toBigIntegerOrNull() ?: java.math.BigInteger.ZERO,
+                    reservedOutpoints = reservedList,
+                    status = "queued",
+                    createdAtUnix = nowSec,
+                    updatedAtUnix = nowSec,
+                    confirmations = 0L,
+                    blockHeight = null,
+                    note = "signed_locally",
+                ),
+            )
             val submitResult = submitRawBytesToGateway(base, submitTok, rawBytes)
             handler.post {
                 walletBusy = false
@@ -1460,6 +1505,7 @@ class MainActivity : Activity() {
                 val code = submitResult.first
                 if (code in 200..299) {
                     lastRemoteTxState = "mempool"
+                    TxJournalStore.updateStatus(this@MainActivity, expectedPilotChainId, id, txid, "pending", note = "mempool_accepted")
                     retryRemoteTxBtn.visibility = View.GONE
                     paymentAmount.setText("")
                     val saved = pendingTransfers(id)
@@ -1476,11 +1522,19 @@ class MainActivity : Activity() {
                     )
                 } else {
                     lastRemoteTxState = "node_reached"
+                    TxJournalStore.updateStatus(
+                        this@MainActivity,
+                        expectedPilotChainId,
+                        id,
+                        txid,
+                        if (code in 400..499) "dropped" else "unknown",
+                        note = "http_$code",
+                    )
                     retryRemoteTxBtn.visibility = View.VISIBLE
                     showWalletFeedback(
                         Tone.WARN,
                         "Submission failed (HTTP $code)",
-                        "Retry using the same TxID.\nTxID: $txid\nDetails: ${submitResult.second.take(140)}",
+                        "Check TxID status before retrying.\nTxID: $txid\nDetails: ${submitResult.second.take(140)}",
                     )
                 }
                 refreshWalletChain()
@@ -1535,6 +1589,7 @@ class MainActivity : Activity() {
     }.getOrElse { e -> 0 to (e.message ?: "network error") }
 
     private fun showBackupRecoveryDialog() {
+        if (walletBusy) return
         if (activeAccountId.isEmpty()) {
             showWalletFeedback(Tone.WARN, "No account", "Create a wallet account first.")
             return
@@ -1644,6 +1699,7 @@ class MainActivity : Activity() {
     }
 
     private fun showImportRecoveryDialog(prefilled: String = "") {
+        if (walletBusy) return
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(4))
@@ -1676,8 +1732,9 @@ class MainActivity : Activity() {
                     showWalletFeedback(Tone.WARN, "Invalid local password", "Use at least 8 characters for the local password.")
                     return@setPositiveButton
                 }
+                walletBusy = true
                 Thread {
-                    val tempTag = "rec_" + System.currentTimeMillis()
+                    val tempTag = WalletKeyProtector.createPendingTag()
                     val localPass = if (manualLocal.isNotEmpty()) manualLocal else {
                         runCatching { WalletKeyProtector.generateAndSealPassphrase(this@MainActivity, tempTag) }
                             .getOrElse { "" }
@@ -1690,11 +1747,16 @@ class MainActivity : Activity() {
                         }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "import error").toString() }
                     }
                     val parsed = runCatching { JSONObject(replyRaw) }.getOrNull()
-                    if (manualLocal.isEmpty() && parsed?.optBoolean("ok") == true) {
-                        val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
-                        if (cid.isNotEmpty()) runCatching { WalletKeyProtector.bindAccount(this@MainActivity, tempTag, cid) }
+                    if (manualLocal.isEmpty()) {
+                        if (parsed?.optBoolean("ok") == true) {
+                            val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
+                            if (cid.isNotEmpty()) runCatching { WalletKeyProtector.bindAccount(this@MainActivity, tempTag, cid) }
+                        } else {
+                            runCatching { WalletKeyProtector.discardPending(this@MainActivity, tempTag) }
+                        }
                     }
                     handler.post {
+                        walletBusy = false
                         if (isFinishing || isDestroyed) return@post
                         if (parsed?.optBoolean("ok") == true) {
                             applyWalletListJson(replyRaw, autoFillMining = true)
@@ -1797,13 +1859,14 @@ class MainActivity : Activity() {
             minerFeedback.setTextColor(Color.parseColor(UiKit.WARN))
             return
         }
-        if (!addr.startsWith("utn1")) {
-            minerFeedback.text = "Enter a valid reward address (utn1...)."
+        if (!addr.startsWith("ut21")) {
+            minerFeedback.text = "Enter a valid reward address (ut21...)."
             minerFeedback.setTextColor(Color.parseColor(UiKit.WARN))
             return
         }
         val duty = selectedDutyPct
         profileEditorWrap.visibility = View.GONE
+        activeMinerSessionGen = UpowNative.nativeCurrentRemoteSessionGen()
         remoteMinerActive = true
         remoteMinerAttempts = 0L
         remoteMinerFound = 0L
@@ -1815,6 +1878,7 @@ class MainActivity : Activity() {
         minerFeedback.text = "Connecting to work provider (one 128 MiB workspace, foreground)…"
         minerFeedback.setTextColor(Color.parseColor(UiKit.INFO))
 
+        val sessionGen = activeMinerSessionGen
         remoteMinerThread = Thread {
             val startedMs = System.currentTimeMillis()
             while (remoteMinerActive) {
@@ -1823,6 +1887,7 @@ class MainActivity : Activity() {
                     stopRemoteMinerInternal(guardReason)
                     break
                 }
+                val liveDuty = selectedDutyPct.coerceIn(10, 85)
                 val leaseRes = postJsonGateway("$base/api/work/lease", workTok, JSONObject().put("payout_address", addr).put("lease_secs", 30).put("nonce_span", 64).toString())
                 if (leaseRes.first in listOf(401, 403, 404)) {
                     stopRemoteMinerInternal(if (leaseRes.first == 401) "provider_access_denied" else "work_provider_unavailable")
@@ -1830,7 +1895,7 @@ class MainActivity : Activity() {
                 }
                 if (leaseRes.first !in 200..299) {
                     remoteMinerStateText = "waiting_job"
-                    Thread.sleep(1500)
+                    Thread.sleep(if (leaseRes.first == 429) 2500 else 1500)
                     continue
                 }
                 val job = runCatching { JSONObject(leaseRes.second) }.getOrNull()
@@ -1841,18 +1906,29 @@ class MainActivity : Activity() {
                     stopRemoteMinerInternal("invalid_work_source")
                     break
                 }
-                var cursor = job.optLong("nonce_start", 0L)
+                // K08: lossless BigInteger decimal string nonces (never optLong/getLong!)
+                val startBiOrNull = job.optString("nonce_start_str").ifEmpty { job.optString("nonce_start") }.toBigIntegerOrNull()
+                val countBiOrNull = job.optString("nonce_count_str").ifEmpty { job.optString("nonce_count") }.toBigIntegerOrNull()
+                if (startBiOrNull == null || countBiOrNull == null || countBiOrNull <= java.math.BigInteger.ZERO) {
+                    stopRemoteMinerInternal("invalid_nonce_range")
+                    break
+                }
+                val startBi: java.math.BigInteger = startBiOrNull
+                val countBi: java.math.BigInteger = countBiOrNull
+                var cursorBi: java.math.BigInteger = startBi
                 val jobId = job.optString("job_id", "")
-                val endNonce = cursor + job.optLong("nonce_count", 64L)
+                val endNonceBi: java.math.BigInteger = startBi.add(countBi)
                 remoteMinerStateText = "hashing_remote"
-                while (remoteMinerActive && cursor < endNonce) {
+                while (remoteMinerActive && cursorBi < endNonceBi) {
                     val g2 = checkRemoteMinerHardwareSafety()
                     if (g2 != null) {
                         stopRemoteMinerInternal(g2)
                         break
                     }
-                    job.put("cursor_nonce", cursor)
-                    val ev = runCatching { JSONObject(UpowNative.nativeEvalRemoteWorkSlice(job.toString(), 2, duty)) }.getOrNull()
+                    job.put("cursor_nonce", cursorBi.toString())
+                    val ev = runCatching {
+                        JSONObject(UpowNative.nativeEvalRemoteWorkSliceWithGen(job.toString(), 2, liveDuty, sessionGen))
+                    }.getOrNull()
                     if (ev == null || !ev.optBoolean("ok")) {
                         stopRemoteMinerInternal("pow_eval_error")
                         break
@@ -1861,11 +1937,20 @@ class MainActivity : Activity() {
                     val elapsedS = maxOf((System.currentTimeMillis() - startedMs) / 1000.0, 0.1)
                     remoteMinerHps = remoteMinerAttempts / elapsedS
                     if (ev.optBoolean("stopped") || ev.optBoolean("expired")) break
-                    cursor = ev.optLong("next_nonce", cursor + 1)
+                    val nextBi = ev.optString("next_nonce_str").ifEmpty { ev.optString("next_nonce") }.toBigIntegerOrNull()
+                    cursorBi = nextBi ?: cursorBi.add(java.math.BigInteger.ONE)
                     if (ev.optBoolean("found")) {
                         remoteMinerFound += 1
-                        val candNonce = ev.getLong("nonce")
-                        val sub = postJsonGateway("$base/api/work/submit", workTok, JSONObject().put("job_id", jobId).put("nonce", candNonce).toString())
+                        val candNonceStr = ev.optString("nonce_str").ifEmpty { ev.optString("nonce") }
+                        if (candNonceStr.isEmpty()) {
+                            stopRemoteMinerInternal("invalid_winning_nonce")
+                            break
+                        }
+                        val sub = postJsonGateway(
+                            "$base/api/work/submit",
+                            workTok,
+                            JSONObject().put("job_id", jobId).put("nonce_str", candNonceStr).put("nonce", candNonceStr).toString(),
+                        )
                         if (sub.first == 401) {
                             stopRemoteMinerInternal("provider_access_denied")
                             break
@@ -1913,12 +1998,11 @@ class MainActivity : Activity() {
         remoteMinerActive = false
         remoteMinerStopReason = reason
         remoteMinerStateText = "stopped"
-        runCatching { UpowNative.nativeStopRemoteMiner() }
+        Thread { runCatching { UpowNative.nativeStopRemoteMiner() } }.start()
     }
 
     private fun stopRemoteMiner(reason: String) {
         stopRemoteMinerInternal(reason)
-        Thread { runCatching { UpowNative.nativeStopRemoteMiner() } }.start()
         minerFeedback.text = "Remote worker stopped ($reason)"
         minerFeedback.setTextColor(Color.parseColor(UiKit.MUTED))
         renderRemoteMinerSnapshot()

@@ -101,13 +101,10 @@ fn save_registry_atomic(data_dir: &Path, reg: &WalletAccountsRegistry) -> Result
     std::fs::create_dir_all(&wdir).map_err(|e| format!("create wallets dir: {e}"))?;
     let json = serde_json::to_vec_pretty(reg).map_err(|e| e.to_string())?;
     let final_path = accounts_registry_path(data_dir);
-    let tmp_path = wdir.join("accounts.json.tmp");
-    std::fs::write(&tmp_path, &json).map_err(|e| format!("write accounts temp: {e}"))?;
-    #[cfg(windows)]
-    if final_path.exists() {
-        let _ = std::fs::remove_file(&final_path);
-    }
-    std::fs::rename(&tmp_path, &final_path).map_err(|e| format!("commit accounts registry: {e}"))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&wdir).map_err(|e| format!("create accounts temp: {e}"))?;
+    std::io::Write::write_all(&mut tmp, &json).map_err(|e| format!("write accounts temp: {e}"))?;
+    tmp.as_file().sync_all().map_err(|e| format!("sync accounts temp: {e}"))?;
+    tmp.persist(&final_path).map_err(|e| format!("commit accounts registry: {}", e.error))?;
     Ok(())
 }
 
@@ -444,7 +441,7 @@ pub fn import_portable_wallet_recovery(
     let ks = WalletKeystore::from_recovery_code(code_or_json.trim(), &rec_pass)
         .map_err(|e| format!("recovery verification failed: {e}"))?;
     if ks.network != AddressNetwork::active() {
-        return Err("network mismatch: only pilot (utn1) accounts can be imported".into());
+        return Err("network mismatch: only UPOW-TESTNET-2 (ut21) accounts can be imported".into());
     }
     let wdir = wallets_dir(data_dir);
     std::fs::create_dir_all(&wdir).map_err(|e| format!("create wallets dir: {e}"))?;
@@ -502,7 +499,10 @@ pub fn import_portable_wallet_recovery(
     let sealed_ok = if want_seal {
         match secure_store::seal_account_passphrase(&wdir, &id, &save_pass) {
             Ok(_) => true,
-            Err(_) => false,
+            Err(e) => {
+                let _ = std::fs::remove_file(&wpath);
+                return Err(format!("could not seal imported account in OS vault: {e}"));
+            }
         }
     } else {
         false
@@ -663,13 +663,10 @@ fn save_tracked_txs(data_dir: &Path, items: &[TrackedTxRecord]) -> Result<(), St
     let trimmed: Vec<&TrackedTxRecord> = items.iter().take(MAX_TRACKED_TXS).collect();
     let json = serde_json::to_vec_pretty(&trimmed).map_err(|e| e.to_string())?;
     let final_path = tracked_txs_path(data_dir);
-    let tmp_path = wdir.join("tracked_txs.json.tmp");
-    std::fs::write(&tmp_path, &json).map_err(|e| format!("write tracked txs temp: {e}"))?;
-    #[cfg(windows)]
-    if final_path.exists() {
-        let _ = std::fs::remove_file(&final_path);
-    }
-    std::fs::rename(&tmp_path, &final_path).map_err(|e| format!("commit tracked txs: {e}"))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&wdir).map_err(|e| format!("create tracked txs temp: {e}"))?;
+    std::io::Write::write_all(&mut tmp, &json).map_err(|e| format!("write tracked txs temp: {e}"))?;
+    tmp.as_file().sync_all().map_err(|e| format!("sync tracked txs temp: {e}"))?;
+    tmp.persist(&final_path).map_err(|e| format!("commit tracked txs: {}", e.error))?;
     Ok(())
 }
 

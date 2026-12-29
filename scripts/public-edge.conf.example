@@ -1,40 +1,84 @@
+# U-PoW 1.0.2 public edge NGINX configuration example.
+# Allows same-origin browser work routes (/api/browser-work/*), serves /guide and /mine/ (with
+# application/wasm), and keeps strict origin & rate-limit protections without wildcard CORS.
+
 limit_req_zone $binary_remote_addr zone=powip:1m rate=4r/s;
 limit_req_zone $server_name zone=powall:1m rate=12r/s;
 limit_req_zone $binary_remote_addr zone=txip:1m rate=10r/m;
 limit_req_zone $server_name zone=txall:1m rate=3r/s;
 limit_req_zone $server_name zone=readall:1m rate=25r/s;
 limit_req_zone $binary_remote_addr zone=upow:10m rate=10r/s;
+
 server {
- listen 443 ssl;
- server_name gateway.example.org;
- ssl_certificate /etc/letsencrypt/live/gateway.example.org/fullchain.pem;
- ssl_certificate_key /etc/letsencrypt/live/gateway.example.org/privkey.pem;
- limit_req_status 429;
- client_max_body_size 512k;
- proxy_set_header Tailscale-User-Login "";
- proxy_set_header X-Upow-User "";
-proxy_set_header X-Upow-Client $remote_addr;
-proxy_set_header Authorization "";
-location ~ ^/api/work/(lease|submit)$ {
- limit_except POST { deny all; }
- if ($http_origin != "") { return 403; }
- client_max_body_size 8k;
- limit_req zone=powip burst=6 nodelay;
- limit_req zone=powall burst=10 nodelay;
- proxy_pass http://127.0.0.1:48807;
-}
-location = /api/tx/submit-signed {
- limit_except POST { deny all; }
- if ($http_origin != "") { return 403; }
- limit_req zone=txip burst=3 nodelay;
- limit_req zone=txall burst=4 nodelay;
- proxy_pass http://127.0.0.1:48807;
-}
-location ~ "^/api/(wallet/[0-9a-f]{96}/(utxos|summary)|tx/[0-9a-f]{96}|pilot-status)$" {
- limit_except GET { deny all; }
- limit_req zone=upow burst=12 nodelay;
- limit_req zone=readall burst=20 nodelay;
- proxy_pass http://127.0.0.1:48807;
-}
- location / { return 404; }
+  listen 443 ssl;
+  server_name testnet.example.org;
+  ssl_certificate /etc/letsencrypt/live/testnet.example.org/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/testnet.example.org/privkey.pem;
+
+  limit_req_status 429;
+  client_max_body_size 512k;
+  proxy_set_header Host $host;
+  proxy_set_header Tailscale-User-Login "";
+  proxy_set_header X-Upow-User "";
+  proxy_set_header X-Upow-Client $remote_addr;
+  proxy_set_header Authorization "";
+
+  types {
+    text/html html;
+    text/css css;
+    text/javascript js;
+    application/wasm wasm;
+  }
+
+  # Same-origin browser work proxy (enforced strictly by Explorer Origin == Host + Sec-Fetch-Site)
+  location ~ ^/api/browser-work/(lease|submit|status)$ {
+    client_max_body_size 8k;
+    limit_req zone=powip burst=6 nodelay;
+    limit_req zone=powall burst=10 nodelay;
+    proxy_pass http://127.0.0.1:48800;
+  }
+
+  # Native CLI/Android/Desktop HTTPS work API (non-browser clients; no wildcard CORS)
+  location ~ ^/api/work/(lease|submit)$ {
+    limit_except POST { deny all; }
+    client_max_body_size 8k;
+    limit_req zone=powip burst=6 nodelay;
+    limit_req zone=powall burst=10 nodelay;
+    proxy_pass http://127.0.0.1:48808;
+  }
+
+  location = /api/tx/submit-signed {
+    limit_except POST { deny all; }
+    limit_req zone=txip burst=3 nodelay;
+    limit_req zone=txall burst=4 nodelay;
+    proxy_pass http://127.0.0.1:48808;
+  }
+
+  location ~ "^/api/(wallet/[0-9a-fA-F]{96}/(utxos|summary)|tx/[0-9a-fA-F]{96}|pilot-status|network/hashrate)$" {
+    limit_except GET { deny all; }
+    limit_req zone=upow burst=12 nodelay;
+    limit_req zone=readall burst=20 nodelay;
+    proxy_pass http://127.0.0.1:48808;
+  }
+
+  # Redirects for canonical paths
+  location = /mine { return 308 /mine/; }
+  location = /guide/ { return 308 /guide; }
+  location = /integration-guide { return 308 /guide; }
+  location = /integration-guide/ { return 308 /guide; }
+
+  # Explorer, Homepage, /guide, /mine/ (with COOP/COEP for isolated WASM workers)
+  location /mine/ {
+    add_header Cross-Origin-Opener-Policy "same-origin" always;
+    add_header Cross-Origin-Embedder-Policy "require-corp" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    proxy_pass http://127.0.0.1:48800;
+  }
+
+  location / {
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_pass http://127.0.0.1:48800;
+  }
 }

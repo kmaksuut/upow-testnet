@@ -16,7 +16,8 @@ use rusqlite::backup::Backup;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use upow_consensus::{
-    cumulative_subsidy_through, ChainManifest, StateFingerprintHasher, TipInfo, UtxoRecord,
+    cumulative_subsidy_through_u128, ChainManifest, DaaClockState, StateFingerprintHasher,
+    TipInfo, UtxoRecord,
 };
 use upow_crypto::block_id;
 use upow_primitives::{BlockHeader, Hash384, OutPoint, Target256, MTP_WINDOW, U512};
@@ -27,10 +28,10 @@ use crate::schema::{
     configure_connection, verify_meta_matches_manifest, DbRole, ValidationOrigin, SCHEMA_VERSION,
 };
 use crate::spool::sha3_384_file;
-use crate::store::{blob_to_52, blob_to_64, blob_to_hash384, SqliteChainStore};
+use crate::store::{blob_to_52, blob_to_64, blob_to_hash384, blob_to_u128, SqliteChainStore};
 use crate::StorageProfile;
 
-pub const BACKUP_FORMAT_VERSION: u32 = 2;
+pub const BACKUP_FORMAT_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackupManifestV2 {
@@ -43,9 +44,11 @@ pub struct BackupManifestV2 {
     pub tip_height: u64,
     pub tip_timestamp: u64,
     pub tip_work_hex: String,
+    pub tip_daa_elapsed_secs: u64,
+    pub tip_daa_mtp_secs: u64,
     pub state_version: u64,
-    pub total_minted: u64,
-    pub total_burned: u64,
+    pub total_minted_atomic: String,
+    pub total_burned_atomic: String,
     pub pruned_below_height: u64,
     pub state_fingerprint_hex: String,
     pub db_file_bytes: u64,
@@ -114,9 +117,11 @@ impl SqliteChainStore {
             tip_height: self.tip.height,
             tip_timestamp: self.tip.timestamp,
             tip_work_hex: hex::encode(self.tip.work.to_be_bytes_64()),
+            tip_daa_elapsed_secs: self.tip.daa_clock.elapsed_secs,
+            tip_daa_mtp_secs: self.tip.daa_clock.mtp_secs,
             state_version: self.state_version,
-            total_minted: self.total_minted,
-            total_burned: self.total_burned,
+            total_minted_atomic: self.total_minted.to_string(),
+            total_burned_atomic: self.total_burned.to_string(),
             pruned_below_height: self.pruned_below_height,
             state_fingerprint_hex: fp.to_hex(),
             db_file_bytes,
@@ -241,15 +246,18 @@ pub fn restore_local_backup_v2(
         }
 
         // Load tip & counters from SQLite `meta`
-        let (tip_id_b, tip_h_i, tip_ts_i, tip_w_b, minted_i, burned_i): (
+        let (tip_id_b, tip_h_i, tip_ts_i, tip_w_b, daa_e_i, daa_m_i, minted_b, burned_b): (
             Vec<u8>,
             i64,
             i64,
             Vec<u8>,
             i64,
             i64,
+            Vec<u8>,
+            Vec<u8>,
         ) = conn.query_row(
-            "SELECT active_tip_id, active_height, active_timestamp, active_work, total_minted, total_burned
+            "SELECT active_tip_id, active_height, active_timestamp, active_work,
+                    active_daa_elapsed, active_daa_mtp, total_minted_u128, total_burned_u128
              FROM meta WHERE id = 1",
             [],
             |r| {
@@ -260,6 +268,8 @@ pub fn restore_local_backup_v2(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
                 ))
             },
         )?;
@@ -268,12 +278,16 @@ pub fn restore_local_backup_v2(
             height: i64_to_u64(tip_h_i, "active_height")?,
             timestamp: i64_to_u64(tip_ts_i, "active_timestamp")?,
             work: U512::from_be_bytes_64(&blob_to_64(&tip_w_b, "active_work")?),
+            daa_clock: DaaClockState {
+                elapsed_secs: i64_to_u64(daa_e_i, "active_daa_elapsed")?,
+                mtp_secs: i64_to_u64(daa_m_i, "active_daa_mtp")?,
+            },
         };
-        let minted = i64_to_u64(minted_i, "total_minted")?;
-        let burned = i64_to_u64(burned_i, "total_burned")?;
+        let minted = blob_to_u128(&minted_b, "total_minted_u128")?;
+        let burned = blob_to_u128(&burned_b, "total_burned_u128")?;
 
         // Check emission schedule & burned <= minted
-        let exp_minted = cumulative_subsidy_through(tip.height)?;
+        let exp_minted = cumulative_subsidy_through_u128(tip.height)?;
         if minted != exp_minted {
             return Err(StorageError::BackupInvalid(format!(
                 "total_minted {minted} != expected schedule {exp_minted} at height {}",
@@ -377,6 +391,7 @@ pub fn restore_local_backup_v2(
             &tip,
             minted,
             burned,
+            tip.daa_clock,
             &recent_ts,
             utxo_count,
         )?;
@@ -406,7 +421,7 @@ pub fn restore_local_backup_v2(
                 hasher.push_utxo(&op, &rec)?;
             }
         }
-        if sum_utxo != u128::from(minted - burned) {
+        if sum_utxo != (minted - burned) {
             return Err(StorageError::BackupInvalid(
                 "UTXO sum != minted - burned".into(),
             ));

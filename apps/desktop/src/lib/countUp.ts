@@ -1,8 +1,8 @@
 /**
- * Short (~280ms) positive-increment count-up helper.
- * Used STRICTLY on verified Wallet balance and Chain active height cards.
- * Instantly snaps on initial load, reconnect, account switch, decrease/reorg,
- * or `prefers-reduced-motion: reduce`.
+ * Short (~280ms) bidirectional numeric animation helper.
+ * Smoothly animates both increases and reorg decreases from the currently displayed value.
+ * Instantly snaps on initial load, context switch, identical value, or `prefers-reduced-motion: reduce`.
+ * Never used on hashes, addresses, clipboard values, inputs, or screen-reader announcements.
  */
 export interface CountUpState {
   value: number;
@@ -11,7 +11,10 @@ export interface CountUpState {
 }
 
 export function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+  return (
+    typeof window !== "undefined" &&
+    Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+  );
 }
 
 export function animatePositiveIncrement(
@@ -31,8 +34,8 @@ export function animatePositiveIncrement(
     return () => undefined;
   }
 
-  // Snap immediately on first render, context switch, decrease/reorg, or reduced motion.
-  if (!sameContext || nextValue <= from || prefersReducedMotion()) {
+  // Snap immediately on first render, context switch, unchanged value, or reduced motion.
+  if (!sameContext || nextValue === from || prefersReducedMotion()) {
     state.initialized = true;
     state.value = nextValue;
     onFrame(nextValue);
