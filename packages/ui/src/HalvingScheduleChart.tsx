@@ -47,7 +47,8 @@ export function HalvingScheduleChart({
           paddingBottom: 2,
           marginBottom: 8,
         }}
-        role="list"
+        role="group"
+        aria-label="Halving emission eras"
       >
         {sched.eras.map((e) => {
           const hPct = Math.max(12, Math.round((Number(e.rewardUpow) / maxRate) * 100));
@@ -57,7 +58,7 @@ export function HalvingScheduleChart({
             <button
               key={e.eraIndex}
               type="button"
-              role="listitem"
+              aria-pressed={isSelected}
               onMouseEnter={() => setSelectedEra(e.eraIndex)}
               onFocus={() => setSelectedEra(e.eraIndex)}
               onClick={() => setSelectedEra(e.eraIndex)}

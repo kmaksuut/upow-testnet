@@ -192,7 +192,8 @@ export function BlockSizeChart({
                 paddingRight: 2,
                 position: "relative",
               }}
-              role="list"
+              role="group"
+              aria-label="Recent block size bars"
             >
               {ordered.map((p, idx) => {
                 const missing = p.bytes === null;
@@ -205,7 +206,7 @@ export function BlockSizeChart({
                   <button
                     key={p.height}
                     type="button"
-                    role="listitem"
+                    aria-pressed={isSelected}
                     aria-label={aria}
                     onMouseEnter={() => setActiveIdx(idx)}
                     onFocus={() => setActiveIdx(idx)}
