@@ -52,6 +52,15 @@ function safeBigInt(value: unknown): bigint {
   return 0n;
 }
 
+function formatBlockAge(secs: number | null): string {
+  if (secs === null || !Number.isFinite(secs) || secs < 0) return "—";
+  const total = Math.floor(secs);
+  if (total < 60) return `${total}s ago`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}m ${s}s ago`;
+}
+
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
   const [locked, setLocked] = useState(false);
@@ -384,15 +393,23 @@ export function App() {
                     <MetricCard
                       label="Estimated Network Hashrate"
                       value={
-                        shortHr.estimatedHps !== null
-                          ? formatHashrateAuto(shortHr.estimatedHps)
-                          : diagHr.estimatedHps !== null
-                            ? formatHashrateAuto(diagHr.estimatedHps)
-                            : shortHr.displayState === "warming_up"
-                              ? "Warming up"
-                              : "Unavailable"
+                        shortHr.displayState === "stale"
+                          ? "Quiet / Stale"
+                          : shortHr.estimatedHps !== null
+                            ? formatHashrateAuto(shortHr.estimatedHps)
+                            : diagHr.estimatedHps !== null
+                              ? formatHashrateAuto(diagHr.estimatedHps)
+                              : shortHr.displayState === "warming_up"
+                                ? "Warming up"
+                                : "Unavailable"
                       }
-                      sub={shortHr.estimatedHps !== null ? "Last 12 intervals" : diagHr.displayState}
+                      sub={
+                        shortHr.displayState === "stale"
+                          ? `No block for ${formatBlockAge(shortHr.tipAgeSecs)}`
+                          : shortHr.estimatedHps !== null
+                            ? `12-block avg · Last block ${formatBlockAge(shortHr.tipAgeSecs)}`
+                            : diagHr.displayState
+                      }
                     />
                     <MetricCard
                       label="Relative Difficulty"
@@ -409,8 +426,8 @@ export function App() {
                   {/* Interactive Mining Calculator (HOME-01) */}
                   <div style={{ marginBottom: 16 }}>
                     <MiningCalculator
-                      networkHashrateHps={shortHr.estimatedHps ?? diagHr.estimatedHps}
-                      networkState={shortHr.estimatedHps !== null ? "live" : diagHr.displayState}
+                      networkHashrateHps={shortHr.displayState === "stale" ? null : (shortHr.estimatedHps ?? diagHr.estimatedHps)}
+                      networkState={shortHr.displayState === "stale" ? "stale" : shortHr.estimatedHps !== null ? "live" : diagHr.displayState}
                       currentHeight={tipH}
                       localMinerHps={isMining && minerStatus ? minerStatus.hashes_per_sec : null}
                     />

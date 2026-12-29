@@ -1,0 +1,92 @@
+{
+  "name": "@tauri-custom-installer/client",
+  "version": "0.4.3",
+  "description": "Framework-agnostic TypeScript SDK, reactive installer store, 11-locale i18n/RTL engine, browser dev simulator, and React/Svelte/Vue/Solid adapters for Tauri v2 custom Windows installers (SFX V3/V4)",
+  "homepage": "https://github.com/kmaksuut/tauri-custom-installer#readme",
+  "bugs": {
+    "url": "https://github.com/kmaksuut/tauri-custom-installer/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/react/index.d.ts",
+      "import": "./dist/react/index.js",
+      "default": "./dist/react/index.js"
+    },
+    "./svelte": {
+      "types": "./dist/svelte/index.d.ts",
+      "import": "./dist/svelte/index.js",
+      "default": "./dist/svelte/index.js"
+    },
+    "./vue": {
+      "types": "./dist/vue/index.d.ts",
+      "import": "./dist/vue/index.js",
+      "default": "./dist/vue/index.js"
+    },
+    "./solid": {
+      "types": "./dist/solid/index.d.ts",
+      "import": "./dist/solid/index.js",
+      "default": "./dist/solid/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "bun test"
+  },
+  "peerDependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "react": ">=18.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@tauri-apps/api": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@types/react": "^19.3.4",
+    "react": "^19.3.1",
+    "typescript": "^7.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kmaksuut/tauri-custom-installer.git"
+  },
+  "keywords": [
+    "tauri",
+    "tauri-v2",
+    "installer",
+    "custom-installer",
+    "sfx",
+    "windows",
+    "sdk",
+    "typescript",
+    "i18n",
+    "rtl",
+    "react",
+    "3d",
+    "svelte",
+    "vue",
+    "solid",
+    "vanilla"
+  ],
+  "author": "kmaksuut",
+  "license": "MIT"
+}

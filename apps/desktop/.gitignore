@@ -2,3 +2,16 @@ node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
+.tci/
+dist-installer/
+installer/.payload_staging/
+installer/src-tauri/payload/
+installer/src-tauri/target/
+installer/node_modules/
+installer/dist/
+certs/
+*.pfx
+*.p12
+*.key
+*.key.pem
+*.seed.hex

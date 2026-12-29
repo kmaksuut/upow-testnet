@@ -48,7 +48,7 @@ export interface ShortWindowHashrateResult {
 }
 
 export const SHORT_WINDOW_INTERVALS = 12;
-export const SHORT_WINDOW_STALE_SECONDS = 1800; // 30 minutes without a new block
+export const SHORT_WINDOW_STALE_SECONDS = 600; // 10 minutes (5x target block spacing) without a new block
 
 export function computeShortWindowHashrate(
   samples: BlockWorkSample[],

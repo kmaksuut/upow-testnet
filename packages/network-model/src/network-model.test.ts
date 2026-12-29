@@ -92,7 +92,7 @@ describe("@upow/network-model", () => {
     expect(short.displayState).toBe("warming_up");
     expect(short.estimatedHps).toBeNull();
 
-    const stale = computeShortWindowHashrate(samples, baseTs + 12 * 120 + 2000);
+    const stale = computeShortWindowHashrate(samples, baseTs + 12 * 120 + 605);
     expect(stale.displayState).toBe("stale");
     expect(stale.estimatedHps).toBeNull();
 

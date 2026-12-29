@@ -48,7 +48,7 @@ ADDRESS_PAGE_DEFAULT = 25
 ADDRESS_PAGE_MAX = 100
 WINDOW_SECONDS = {"24h": 86_400, "7d": 604_800, "30d": 2_592_000, "all": None}
 SHORT_WINDOW_INTERVALS = 12
-SHORT_WINDOW_STALE_SECONDS = 1800
+SHORT_WINDOW_STALE_SECONDS = 600
 POW_LIMIT_INT = (1 << 252) - 1
 READ_FILES = {"/": ("home.html", "text/html"), "/explorer": ("index.html", "text/html"),
               "/orbit.js": ("orbit.js", "text/javascript"), "/legal": ("legal.html", "text/html"),

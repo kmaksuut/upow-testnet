@@ -45,6 +45,13 @@ __pycache__/
 **/.kotlin/
 **/node_modules/
 **/dist/
+**/dist-installer/
+**/.tci/
+**/certs/
+*.key.pem
+*.seed.hex
+apps/desktop/installer/.payload_staging/
+apps/desktop/installer/src-tauri/payload/
 *.apk.idsig
 *.p12
 *.wallet.json

@@ -1,0 +1,34 @@
+{
+  "template": "react",
+  "productName": "U-PoW Desktop",
+  "identifier": "local.upow.testnet1.desktop",
+  "version": "1.0.4",
+  "publisher": "U-PoW Network",
+  "mainBinaryName": "upow-desktop.exe",
+  "obfuscate": true,
+  "ui": {
+    "root": "./installer",
+    "outDir": "./installer/dist"
+  },
+  "install": {
+    "mode": "perUser",
+    "shortcuts": {
+      "desktop": true,
+      "startMenu": true,
+      "startMenuFolder": "U-PoW"
+    },
+    "autostart": "ask",
+    "runAfterInstall": true,
+    "addToPath": false
+  },
+  "compression": "zstd",
+  "output": "./dist-installer",
+  "sign": {
+    "ed25519PrivateKeyPath": "certs/tci-signing.key.pem",
+    "ed25519PrivateKeyEnv": "TCI_SIGNING_PRIVATE_KEY",
+    "ed25519PublicKeyHex": "2ea39cf4480fe142a1102f2e97a70e278fdca72786e5cf9980ddd62377af4273",
+    "mlDsa65SeedPath": "certs/tci-signing-mldsa65.seed.hex",
+    "mlDsa65SeedEnv": "TCI_SIGNING_MLDSA65_SEED",
+    "mlDsa65PublicKeySha256": "41c8ab32a403799c2f3a32337b13659569217c88aca9aa0bffb4a86d740a3161"
+  }
+}

@@ -88,6 +88,15 @@ function downloadJson(filename: string, data: unknown) {
   URL.revokeObjectURL(url);
 }
 
+function formatBlockAge(secs: number | null): string {
+  if (secs === null || !Number.isFinite(secs) || secs < 0) return "—";
+  const total = Math.floor(secs);
+  if (total < 60) return `${total}s ago`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}m ${s}s ago`;
+}
+
 export function App() {
   const [route, setRoute] = useState<Route>(() => resolveRoute(window.location.pathname));
   const [dash, setDash] = useState<DashboardResponse | null>(null);
@@ -675,15 +684,21 @@ export function App() {
               <MetricCard
                 label="Estimated Network Hashrate"
                 value={
-                  shortHr.estimated_hps !== null
-                    ? formatHashrateAuto(shortHr.estimated_hps)
-                    : shortHr.display_state === "warming_up"
-                      ? "Warming up"
-                      : shortHr.display_state === "stale"
-                        ? "Stale"
+                  shortHr.display_state === "stale"
+                    ? "Quiet / Stale"
+                    : shortHr.estimated_hps !== null
+                      ? formatHashrateAuto(shortHr.estimated_hps)
+                      : shortHr.display_state === "warming_up"
+                        ? "Warming up"
                         : "Unavailable"
                 }
-                sub={`Last 12 intervals${diagHr.estimatedHps !== null ? ` · 2h diag: ${formatHashrateAuto(diagHr.estimatedHps)}` : ""}`}
+                sub={
+                  shortHr.display_state === "stale"
+                    ? `No block for ${formatBlockAge(shortHr.tip_age_secs)}`
+                    : shortHr.estimated_hps !== null
+                      ? `12-block avg · Last block ${formatBlockAge(shortHr.tip_age_secs)}`
+                      : `Last 12 intervals${diagHr.estimatedHps !== null ? ` · 2h diag: ${formatHashrateAuto(diagHr.estimatedHps)}` : ""}`
+                }
               />
               <MetricCard
                 label="Relative Difficulty"
@@ -707,8 +722,8 @@ export function App() {
           {/* Interactive Mining Calculator (HOME-01) */}
           <section className="section">
             <MiningCalculator
-              networkHashrateHps={shortHr.estimated_hps ?? diagHr.estimatedHps}
-              networkState={shortHr.estimated_hps !== null ? "live" : diagHr.displayState}
+              networkHashrateHps={shortHr.display_state === "stale" ? null : (shortHr.estimated_hps ?? diagHr.estimatedHps)}
+              networkState={shortHr.display_state === "stale" ? "stale" : shortHr.estimated_hps !== null ? "live" : diagHr.displayState}
               currentHeight={activeHeight}
               localMinerHps={minerActive && minerStats.hps > 0 ? minerStats.hps : null}
             />
