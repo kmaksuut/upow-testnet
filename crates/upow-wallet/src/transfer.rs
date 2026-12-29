@@ -1297,4 +1297,95 @@ mod tests {
         }], true);
         assert!(csv_note.contains("'=CMD()"));
     }
+
+    #[test]
+    fn coinbase_multi_input_auto_fee_and_consolidation() {
+        let net = AddressNetwork::active();
+        let cid = Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES);
+        let alice = MlDsa44KeyPair::generate().unwrap();
+        let bob = MlDsa44KeyPair::generate().unwrap();
+        let alice_addr = encode_owner_address(net, &alice.owner()).unwrap();
+        let bob_addr = encode_owner_address(net, &bob.owner()).unwrap();
+
+        // 130 mature 1,000-UPOW coinbase UTXOs (created at height 1, tip height 200).
+        let coinbase_utxos: Vec<_> = (1..=130u64)
+            .map(|i| utxo(i, 1_000 * COIN, alice.owner(), 1, true))
+            .collect();
+
+        // 5-input send (5,000 UPOW) crosses the 4,096 B quantum -> exact fee is 2 uni.
+        let p5 = prepare_plan_v2(
+            net,
+            cid,
+            200,
+            &coinbase_utxos,
+            alice.owner(),
+            PlanIntent::Send,
+            &[(bob_addr.clone(), 5_000 * COIN)],
+            0,
+            None,
+            1,
+            FEE_QUANTUM_BYTES as u64,
+        )
+        .unwrap();
+        assert_eq!(p5.inputs.len(), 6);
+        assert_eq!(p5.fee, 2);
+        assert_eq!(p5.change_amount, 1_000 * COIN - 2);
+
+        // 50-input send (50,000 UPOW) -> exact fee is 2 uni.
+        let p50 = prepare_plan_v2(
+            net,
+            cid,
+            200,
+            &coinbase_utxos,
+            alice.owner(),
+            PlanIntent::Send,
+            &[(bob_addr, 50_000 * COIN)],
+            0,
+            None,
+            1,
+            FEE_QUANTUM_BYTES as u64,
+        )
+        .unwrap();
+        assert_eq!(p50.inputs.len(), 51);
+        assert_eq!(p50.fee, 2);
+        assert_eq!(p50.change_amount, 1_000 * COIN - 2);
+
+        // Max estimate flags consolidation_helpful and caps at 128 inputs (128,000 UPOW - 3 uni).
+        let max_est = compute_max_plan(
+            200,
+            &coinbase_utxos,
+            alice.owner(),
+            PlanIntent::Send,
+            None,
+            1,
+            FEE_QUANTUM_BYTES as u64,
+        )
+        .unwrap();
+        assert_eq!(max_est.selected_input_count, 128);
+        assert_eq!(max_est.fee_atomic, 3);
+        assert_eq!(max_est.max_amount_atomic, 128_000 * COIN - 3);
+        assert!(max_est.consolidation_helpful);
+        assert!(max_est.capped_by_tx_limit);
+
+        // 128-input self-send consolidation succeeds with 0 change and 3 uni fee.
+        let p128 = prepare_plan_v2(
+            net,
+            cid,
+            200,
+            &coinbase_utxos,
+            alice.owner(),
+            PlanIntent::Send,
+            &[(alice_addr, max_est.max_amount_atomic)],
+            0,
+            None,
+            1,
+            FEE_QUANTUM_BYTES as u64,
+        )
+        .unwrap();
+        assert_eq!(p128.inputs.len(), 128);
+        assert_eq!(p128.fee, 3);
+        assert_eq!(p128.change_amount, 0);
+        let sim = simulate_plan(&p128, &coinbase_utxos, 1, FEE_QUANTUM_BYTES as u64);
+        assert!(sim.eligible, "blockers: {:?}", sim.blockers);
+    }
 }

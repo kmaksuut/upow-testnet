@@ -75,8 +75,8 @@ impl StoredJob {
 pub(crate) struct MiningJobStore {
     pub node_session_id: String,
     pub jobs: HashMap<String, StoredJob>,
-    templates: HashMap<(u64, Vec<u8>), Arc<SharedTemplate>>,
-    template_order: VecDeque<(u64, Vec<u8>)>,
+    templates: HashMap<(u64, Vec<u8>, Hash384), Arc<SharedTemplate>>,
+    template_order: VecDeque<(u64, Vec<u8>, Hash384)>,
     total_template_bytes: usize,
     recent_commits: HashMap<Hash384, u64>,
     commit_order: VecDeque<Hash384>,
@@ -128,13 +128,14 @@ impl MiningJobStore {
             return Err("mining lease table full; retry after backoff");
         }
         let encoded_len = template.encode().map(|b| b.len()).unwrap_or(234);
-        // Share immutable template across leases with identical `(epoch, coinbase_bytes)`
+        // Share immutable template across leases with identical `(epoch, coinbase_bytes, tx_root)`
+        // so newly admitted mempool transactions never collide with a cached empty template.
         let cb_raw = template
             .transactions
             .first()
             .and_then(|tx| tx.encode_framed().ok())
             .unwrap_or_default();
-        let tpl_key = (mining_epoch, cb_raw.clone());
+        let tpl_key = (mining_epoch, cb_raw.clone(), template.header.tx_root);
         let shared = if let Some(existing) = self.templates.get(&tpl_key) {
             Arc::clone(existing)
         } else {
@@ -233,10 +234,10 @@ impl MiningJobStore {
 
     pub fn invalidate_stale_epoch(&mut self, current_epoch: u64) {
         self.jobs.retain(|_, j| j.mining_epoch == current_epoch);
-        let stale_tpls: Vec<(u64, Vec<u8>)> = self
+        let stale_tpls: Vec<(u64, Vec<u8>, Hash384)> = self
             .templates
             .iter()
-            .filter(|((ep, _), _)| *ep != current_epoch)
+            .filter(|((ep, _, _), _)| *ep != current_epoch)
             .map(|(k, _)| k.clone())
             .collect();
         for k in stale_tpls {
@@ -990,7 +991,63 @@ mod tests {
         for id in &ids {
             assert!(store.jobs.contains_key(id));
         }
-        // Only 1 shared immutable template created for identical `(epoch, coinbase)`.
+        // Only 1 shared immutable template created for identical `(epoch, coinbase, tx_root)`.
         assert_eq!(store.templates.len(), 1);
+    }
+
+    #[test]
+    fn template_cache_separates_distinct_tx_roots() {
+        let mut store = MiningJobStore::new();
+        let cb = Transaction {
+            body: TxBody::Coinbase(CoinbaseBody {
+                version: 1,
+                chain_id: Hash256::ZERO,
+                height: 1,
+                parent_id: Hash384::ZERO,
+                claimed_subsidy: 100,
+                claimed_fee: 0,
+                extra_nonce: 0,
+                outputs: vec![TxOutput {
+                    amount: 100,
+                    owner: Hash384([2; 48]),
+                }],
+            }),
+            witness: TxWitness {
+                groups: vec![],
+                extended: vec![],
+            },
+        };
+        let hdr_empty = BlockHeader {
+            version: 1,
+            chain_id: Hash256::ZERO,
+            parent_id: Hash384::ZERO,
+            height: 1,
+            timestamp: 1_800_000_000,
+            target: Target256::DAA_BASE_TARGET,
+            tx_root: Hash384::ZERO,
+            witness_root: Hash384::ZERO,
+            nonce: 0,
+        };
+        let mut hdr_with_tx = hdr_empty;
+        hdr_with_tx.tx_root = Hash384([7; 48]);
+
+        let tpl_empty = Block {
+            header: hdr_empty,
+            transactions: vec![cb.clone()],
+        };
+        let tpl_with_tx = Block {
+            header: hdr_with_tx,
+            transactions: vec![cb],
+        };
+
+        let _ = store
+            .insert_job_checked(tpl_empty, Target256::DAA_BASE_TARGET, 1, 20, 64, 1, "0".into(), 1000)
+            .unwrap();
+        let _ = store
+            .insert_job_checked(tpl_with_tx, Target256::DAA_BASE_TARGET, 1, 20, 64, 2, "1".into(), 1000)
+            .unwrap();
+
+        assert_eq!(store.templates.len(), 2);
+        assert_eq!(store.jobs.len(), 2);
     }
 }

@@ -20,6 +20,27 @@ import type {
   WalletSubTab,
 } from "../lib/types";
 
+interface MaxTransferEstimateDto {
+  max_amount_atomic: string | number;
+  fee_atomic: string | number;
+  estimated_frame_bytes: number;
+  selected_input_count: number;
+  spendable_total_atomic: string | number;
+  consolidation_helpful: boolean;
+  capped_by_tx_limit: boolean;
+}
+
+interface SimulationReportDto {
+  eligible: boolean;
+  inputs_count: number;
+  outputs_count: number;
+  estimated_frame_bytes: number;
+  min_fee_atomic: string | number;
+  fee_atomic: string | number;
+  warnings: string[];
+  blockers: string[];
+}
+
 export function WalletView({
   activeAcct,
   balance,
@@ -48,7 +69,8 @@ export function WalletView({
 
   const [previewSummary, setPreviewSummary] = useState<Record<string, unknown> | null>(null);
   const [previewJson, setPreviewJson] = useState("");
-  const [simReport, setSimReport] = useState<Record<string, unknown> | null>(null);
+  const [simReport, setSimReport] = useState<SimulationReportDto | null>(null);
+  const [maxEstimate, setMaxEstimate] = useState<MaxTransferEstimateDto | null>(null);
   const [signingBusy, setSigningBusy] = useState(false);
 
   const [contactLabel, setContactLabel] = useState("");
@@ -90,6 +112,26 @@ export function WalletView({
     void loadAccountMeta();
   }, [loadAccountMeta]);
 
+  useEffect(() => {
+    if (!activeAcct || subTab !== "send") {
+      return;
+    }
+    let cancelled = false;
+    callBackend<MaxTransferEstimateDto>("compute_max_transfer", {
+      senderAddress: activeAcct.address,
+      intent: "send",
+    })
+      .then((res) => {
+        if (!cancelled) setMaxEstimate(res);
+      })
+      .catch(() => {
+        if (!cancelled) setMaxEstimate(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAcct, subTab, balance?.utxo_count, balance?.mature_spendable_atomic]);
+
   if (!activeAcct) {
     return (
       <div className="upow-card">
@@ -106,51 +148,68 @@ export function WalletView({
 
   const handleComputeMax = async (intent: "send" | "burn") => {
     try {
-      const res = await callBackend<{ max_amount_atomic: string; fee_atomic: string }>("compute_max_transfer", {
+      const res = await callBackend<MaxTransferEstimateDto>("compute_max_transfer", {
         senderAddress: activeAcct.address,
         intent,
       });
-      const val = formatAtomic(res.max_amount_atomic, 8).replace(/,/g, "");
+      if (intent === "send") setMaxEstimate(res);
+      const val = formatAtomic(String(res.max_amount_atomic), 8).replace(/,/g, "");
       if (intent === "burn") setBurnAmount(val);
       else setSendAmount(val);
-      onNotify("info", `Max (${intent}): ${val} UPOW (fee ${res.fee_atomic} uni)`);
+      const extra = res.capped_by_tx_limit
+        ? ` — capped at ${res.selected_input_count} inputs per tx`
+        : "";
+      onNotify("info", `Max (${intent}): ${val} UPOW (fee ${String(res.fee_atomic)} uni${extra})`);
     } catch (e) {
       onNotify("bad", String(e));
     }
   };
 
-  const handlePrepareSend = async () => {
+  const handlePrepareSend = async (overrideTo?: string, overrideAmount?: string) => {
+    const recipient = (overrideTo ?? sendTo).trim();
+    const amount = (overrideAmount ?? sendAmount).trim();
     try {
-      const feeEst = await callBackend<{ fee_atomic: string }>("estimate_transfer_fee", { hasChange: true });
       const res = await callBackend<{ plan_json: string; fee_atomic: string; send_amount_atomic: string; change_amount_atomic: string; input_count: number }>(
         "prepare_unsigned_plan",
         {
           senderAddress: activeAcct.address,
-          recipientAddress: sendTo.trim(),
-          amount: sendAmount.trim(),
-          fee: formatAtomic(feeEst.fee_atomic, 8).replace(/,/g, ""),
+          recipientAddress: recipient,
+          amount,
+          fee: "auto",
           burn: "0",
           outPlanPath: null,
         }
       );
       setPreviewJson(res.plan_json);
       setPreviewSummary({
-        recipient: sendTo.trim(),
+        recipient,
         send_atomic: res.send_amount_atomic,
         fee_atomic: res.fee_atomic,
         burn_atomic: "0",
         change_atomic: res.change_amount_atomic,
         input_count: res.input_count,
       });
-      const sim = await callBackend<Record<string, unknown>>("simulate_transfer_plan", {
+      const sim = await callBackend<SimulationReportDto>("simulate_transfer_plan", {
         senderAddress: activeAcct.address,
         planJson: res.plan_json,
       });
       setSimReport(sim);
-      onNotify("ok", "Transfer draft prepared and verified locally.");
+      if (sim.eligible) {
+        onNotify("ok", `Transfer draft prepared (${res.input_count} input${res.input_count === 1 ? "" : "s"}, fee ${res.fee_atomic} uni).`);
+      } else {
+        onNotify("warn", sim.blockers.join("; ") || "Local simulation reported blockers.");
+      }
     } catch (e) {
       onNotify("bad", String(e));
     }
+  };
+
+  const handleConsolidateUtxos = async () => {
+    if (!maxEstimate || isWatchOnly) return;
+    const val = formatAtomic(String(maxEstimate.max_amount_atomic), 8).replace(/,/g, "");
+    setSendTo(activeAcct.address);
+    setSendAmount(val);
+    await handlePrepareSend(activeAcct.address, val);
   };
 
   const handlePrepareMulti = async () => {
@@ -173,7 +232,7 @@ export function WalletView({
         change_atomic: String(plan.change_amount ?? "0"),
         input_count: Array.isArray(plan.inputs) ? plan.inputs.length : 0,
       });
-      const sim = await callBackend<Record<string, unknown>>("simulate_transfer_plan", {
+      const sim = await callBackend<SimulationReportDto>("simulate_transfer_plan", {
         senderAddress: activeAcct.address,
         planJson: json,
       });
@@ -201,7 +260,7 @@ export function WalletView({
         change_atomic: String(plan.change_amount ?? "0"),
         input_count: Array.isArray(plan.inputs) ? plan.inputs.length : 0,
       });
-      const sim = await callBackend<Record<string, unknown>>("simulate_transfer_plan", {
+      const sim = await callBackend<SimulationReportDto>("simulate_transfer_plan", {
         senderAddress: activeAcct.address,
         planJson: json,
       });
@@ -430,6 +489,39 @@ export function WalletView({
         <div className="upow-card form-stack">
           {subTab === "send" && (
             <>
+              {maxEstimate?.consolidation_helpful && (
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 7,
+                    border: "1px solid var(--line-subtle)",
+                    background: "var(--surface-2)",
+                    fontSize: 12.5,
+                    display: "grid",
+                    gap: 8,
+                  }}
+                >
+                  <div>
+                    <strong>UTXO Limit (128 inputs per transaction):</strong> Your wallet has{" "}
+                    <span className="tabular">{balance?.utxo_count ?? 0}</span> UTXOs (
+                    <span className="tabular">{formatAtomic(String(maxEstimate.spendable_total_atomic), 8)} UPOW</span>{" "}
+                    spendable). A single transaction can spend at most{" "}
+                    <span className="tabular">{maxEstimate.selected_input_count}</span> inputs (
+                    <span className="tabular">{formatAtomic(String(maxEstimate.max_amount_atomic), 8)} UPOW</span>{" "}
+                    max). Merge them into 1 larger UTXO by sending to yourself, then you can spend the combined balance in a single transaction.
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      className="upow-btn sm"
+                      disabled={isWatchOnly}
+                      onClick={() => void handleConsolidateUtxos()}
+                    >
+                      Consolidate {maxEstimate.selected_input_count} UTXOs → 1
+                    </button>
+                  </div>
+                </div>
+              )}
               <div>
                 <label className="upow-label" htmlFor="desk-send-to">Recipient Address (ut21...)</label>
                 <input
@@ -549,10 +641,24 @@ export function WalletView({
                   <div className="kv-box-label">Change</div>
                   <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.change_atomic), 8)} UPOW</div>
                 </div>
+                <div className="kv-box">
+                  <div className="kv-box-label">Inputs</div>
+                  <div className="kv-box-val tabular">{String(previewSummary.input_count ?? 0)}</div>
+                </div>
               </div>
               {simReport && (
-                <div style={{ fontSize: 12, color: simReport.ok === false ? "var(--bad)" : "var(--ok)" }}>
-                  Local simulation: {simReport.ok === false ? String(simReport.reason ?? "failed") : "Valid & ready to sign"}
+                <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  <div style={{ color: simReport.eligible ? "var(--ok)" : "var(--bad)" }}>
+                    Local simulation:{" "}
+                    {simReport.eligible
+                      ? `Valid & ready to sign (${simReport.inputs_count} inputs, ${simReport.estimated_frame_bytes} B, min fee ${String(simReport.min_fee_atomic)} uni)`
+                      : simReport.blockers.join("; ") || "blocked"}
+                  </div>
+                  {simReport.warnings.length > 0 && (
+                    <div style={{ color: "var(--warn)" }}>
+                      {simReport.warnings.join(" ")}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -582,7 +688,7 @@ export function WalletView({
                   <button
                     type="button"
                     className="upow-btn primary"
-                    disabled={signingBusy || isWatchOnly}
+                    disabled={signingBusy || isWatchOnly || Boolean(simReport && !simReport.eligible)}
                     onClick={() => void handleSignSubmit()}
                   >
                     {signingBusy ? "Signing…" : "Sign & Broadcast"}

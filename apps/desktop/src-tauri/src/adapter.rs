@@ -1068,6 +1068,25 @@ pub async fn fetch_wallet_activity_with_explorer(
     Ok(activity)
 }
 
+pub async fn fetch_mempool_fee_policy(api_addr: SocketAddr) -> (u64, u64) {
+    let default_policy = (1u64, upow_primitives::FEE_QUANTUM_BYTES as u64);
+    let Ok((200, body)) =
+        http_loopback_get(api_addr, "/v1/mempool/status", Duration::from_secs(3)).await
+    else {
+        return default_policy;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return default_policy;
+    };
+    let num = v["min_fee_per_byte_num"].as_u64().unwrap_or(0);
+    let den = v["min_fee_per_byte_den"].as_u64().unwrap_or(1).max(1);
+    if num > 0 {
+        (num, den)
+    } else {
+        default_policy
+    }
+}
+
 pub async fn prepare_unsigned_plan(
     cfg: &ConnectionConfig,
     sender_address: &str,
@@ -1080,21 +1099,40 @@ pub async fn prepare_unsigned_plan(
     let sender = decode_owner_address(AddressNetwork::active(), sender_address.trim())
         .map_err(|e| e.to_string())?;
     let amount = parse_upow_atomic(amount_s).map_err(|e| e.to_string())?;
-    let fee = parse_upow_atomic(fee_s).map_err(|e| e.to_string())?;
     let burn = parse_upow_atomic(burn_s).map_err(|e| e.to_string())?;
     let (tip_id, tip_h, sv, utxos) = fetch_all_owner_utxos(cfg.api_addr, sender).await?;
-    let plan = prepare_transfer_plan(
-        AddressNetwork::active(),
-        Hash256(ACTIVE_CHAIN_ID_BYTES),
-        tip_h,
-        &utxos,
-        sender,
-        recipient_address.trim(),
-        amount,
-        fee,
-        burn,
-    )
-    .map_err(|e| e.to_string())?;
+    let fee_trimmed = fee_s.trim();
+    let plan = if burn == 0 && (fee_trimmed.is_empty() || fee_trimmed.eq_ignore_ascii_case("auto")) {
+        let (policy_num, policy_den) = fetch_mempool_fee_policy(cfg.api_addr).await;
+        upow_wallet::prepare_plan_v2(
+            AddressNetwork::active(),
+            Hash256(ACTIVE_CHAIN_ID_BYTES),
+            tip_h,
+            &utxos,
+            sender,
+            upow_wallet::PlanIntent::Send,
+            &[(recipient_address.trim().to_string(), amount)],
+            0,
+            None,
+            policy_num,
+            policy_den,
+        )
+        .map_err(|e| e.to_string())?
+    } else {
+        let fee = parse_upow_atomic(fee_s).map_err(|e| e.to_string())?;
+        prepare_transfer_plan(
+            AddressNetwork::active(),
+            Hash256(ACTIVE_CHAIN_ID_BYTES),
+            tip_h,
+            &utxos,
+            sender,
+            recipient_address.trim(),
+            amount,
+            fee,
+            burn,
+        )
+        .map_err(|e| e.to_string())?
+    };
     let json = serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?;
     if let Some(p) = out_plan_path.filter(|s| !s.trim().is_empty()) {
         let dest = PathBuf::from(p.trim());

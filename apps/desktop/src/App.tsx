@@ -9,6 +9,7 @@ import {
 import {
   BlockSizeChart,
   ConfirmDialog,
+  Copy,
   HalvingScheduleChart,
   MetricCard,
   MiningCalculator,
@@ -509,6 +510,9 @@ export function App() {
                   <h1>Policies</h1>
                   <div className="upow-card form-stack">
                     <h2 style={{ margin: 0, fontSize: 15 }}>Multisig Descriptor</h2>
+                    <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                      Derives a deterministic P2SH-style <code>ut21...</code> address offline — no transaction is written to a block until you send UPOW to that descriptor address.
+                    </div>
                     <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", gap: 8 }}>
                       <input type="number" min={1} className="upow-input tabular" value={msThreshold} onChange={(e) => setMsThreshold(Number(e.target.value))} />
                       <input className="upow-input mono" placeholder="Comma-separated ut21... member addresses" value={msMembers} onChange={(e) => setMsMembers(e.target.value)} />
@@ -529,13 +533,30 @@ export function App() {
                     {msResult && (
                       <div className="kv-box">
                         <div className="kv-box-label">Descriptor Address</div>
-                        <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(msResult.address ?? msResult.commitment_hex ?? "Created")}</div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(msResult.address ?? msResult.commitment_hex ?? "Created")}</div>
+                          {typeof msResult.address === "string" && (
+                            <button
+                              type="button"
+                              className="upow-btn sm ghost"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(String(msResult.address)).then(() => notify("ok", "Multisig address copied"));
+                              }}
+                            >
+                              <Copy size={12} />
+                              Copy
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
 
                   <div className="upow-card form-stack">
                     <h2 style={{ margin: 0, fontSize: 15 }}>Timelock Descriptor</h2>
+                    <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                      Derives a deterministic P2SH-style <code>ut21...</code> address offline — no transaction is written to a block until you send UPOW to that descriptor address.
+                    </div>
                     <div style={{ display: "grid", gridTemplateColumns: "180px 120px 1fr", gap: 8 }}>
                       <select className="upow-select" value={tlMode} onChange={(e) => setTlMode(e.target.value as typeof tlMode)}>
                         <option value="relative_blocks">Relative Blocks</option>
@@ -559,7 +580,21 @@ export function App() {
                     {tlResult && (
                       <div className="kv-box">
                         <div className="kv-box-label">Descriptor Address</div>
-                        <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(tlResult.address ?? tlResult.commitment_hex ?? "Created")}</div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(tlResult.address ?? tlResult.commitment_hex ?? "Created")}</div>
+                          {typeof tlResult.address === "string" && (
+                            <button
+                              type="button"
+                              className="upow-btn sm ghost"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(String(tlResult.address)).then(() => notify("ok", "Timelock address copied"));
+                              }}
+                            >
+                              <Copy size={12} />
+                              Copy
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>

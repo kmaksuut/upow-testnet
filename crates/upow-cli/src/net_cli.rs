@@ -973,7 +973,7 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
                     default_mode: mode,
                     default_cpu_duty_pct: duty,
                     default_threads: threads,
-                    lease_secs: 60,
+                    lease_secs: 20,
                     nonce_span: 100_000,
                 })?;
                 println!(
