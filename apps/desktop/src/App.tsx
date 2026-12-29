@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   TARGET_BLOCK_SECONDS,
   computeShortWindowHashrate,
@@ -88,6 +88,8 @@ export function App() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newAcctLabel, setNewAcctLabel] = useState("");
   const [newAcctPass, setNewAcctPass] = useState("");
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const activeAcctRef = useRef<WalletAccount | null>(null);
 
   // Policies
   const [msThreshold, setMsThreshold] = useState(2);
@@ -157,6 +159,15 @@ export function App() {
     }
   }, []);
 
+  const activeAcct = useMemo(
+    () => accounts.find((a) => a.id === activeAcctId) ?? accounts[0] ?? null,
+    [accounts, activeAcctId]
+  );
+
+  useEffect(() => {
+    activeAcctRef.current = activeAcct;
+  }, [activeAcct]);
+
   useEffect(() => {
     void callBackend("bootstrap_local_stack")
       .catch(() => {})
@@ -166,14 +177,44 @@ export function App() {
       });
     const timer = window.setInterval(() => {
       void refreshCore();
+      const cur = activeAcctRef.current;
+      if (cur?.address) {
+        callBackend<WalletBalanceDto>("fetch_wallet_balance", { address: cur.address })
+          .then((b) => {
+            if (activeAcctRef.current?.id === cur.id) {
+              setBalance(b);
+            }
+          })
+          .catch(() => {});
+      }
     }, 4000);
     return () => clearInterval(timer);
   }, [refreshCore, refreshWallet]);
 
-  const activeAcct = useMemo(
-    () => accounts.find((a) => a.id === activeAcctId) ?? accounts[0] ?? null,
-    [accounts, activeAcctId]
-  );
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("input, textarea, [contenteditable='true']")) return;
+    const sel = window.getSelection()?.toString() ?? "";
+    if (sel.trim().length > 0) return;
+    e.preventDefault();
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 180));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 60));
+    setContextMenu({ x, y });
+  };
 
   useEffect(() => {
     if (!minerPayout) {
@@ -300,7 +341,7 @@ export function App() {
   const isMining = mState === "running" || mState === "mining" || mState === "hashing";
 
   return (
-    <div className="desk-shell">
+    <div className="desk-shell" onContextMenu={handleContextMenu}>
       <TitleBar
         accounts={accounts}
         activeAccountId={activeAcct?.id ?? ""}
@@ -397,6 +438,8 @@ export function App() {
                   activeAcct={activeAcct}
                   balance={balance}
                   contacts={contacts}
+                  tipHeight={status?.active_tip?.height ?? "0"}
+                  mempoolTxCount={status?.mempool_tx_count ?? 0}
                   onRefreshWallet={() => void refreshWallet()}
                   onNotify={notify}
                 />
@@ -671,6 +714,40 @@ export function App() {
         onCancel={() => setCreateModalOpen(false)}
         onConfirm={() => void handleCreateWallet()}
       />
+
+      {contextMenu && (
+        <div
+          role="menu"
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed",
+            left: contextMenu.x,
+            top: contextMenu.y,
+            zIndex: 9999,
+            minWidth: 164,
+            padding: 4,
+            borderRadius: 8,
+            border: "1px solid var(--line-subtle)",
+            background: "var(--surface-2, #181a1f)",
+            boxShadow: "0 10px 30px rgba(0, 0, 0, 0.45)",
+          }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="upow-btn sm ghost"
+            style={{ width: "100%", justifyContent: "flex-start" }}
+            onClick={() => {
+              setContextMenu(null);
+              void refreshCore();
+              void refreshWallet();
+              notify("info", "UI refreshed");
+            }}
+          >
+            Refresh UI
+          </button>
+        </div>
+      )}
 
       <ToastHost toasts={toasts} onDismiss={dismissToast} />
     </div>

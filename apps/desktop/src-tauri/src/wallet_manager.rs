@@ -836,12 +836,28 @@ pub fn record_submitted_transfer_for_account(
         _ => "rejected",
     };
     let now_ms = unix_now_ms();
+    let (recipient_label, tracked_amount) = if !plan.outputs.is_empty() {
+        let total: u128 = plan
+            .outputs
+            .iter()
+            .fold(0u128, |acc, o| acc.saturating_add(u128::from(o.amount)));
+        let label = if plan.outputs.len() == 1 {
+            plan.outputs[0].address.clone()
+        } else {
+            format!("{} recipients", plan.outputs.len())
+        };
+        (label, total.min(u128::from(u64::MAX)) as u64)
+    } else if plan.burn > 0 && plan.send_amount == 0 {
+        ("Protocol Burn".to_string(), 0u64)
+    } else {
+        (plan.recipient_address.clone(), plan.send_amount)
+    };
     let rec = TrackedTxRecord {
         txid: txid.clone(),
         account_id: account_id.map(|s| s.to_string()),
         sender_address: Some(sender_address),
-        recipient: plan.recipient_address.clone(),
-        amount_atomic: plan.send_amount.to_string(),
+        recipient: recipient_label,
+        amount_atomic: tracked_amount.to_string(),
         fee_atomic: plan.fee.to_string(),
         burn_atomic: plan.burn.to_string(),
         submitted_at_height: Some(plan.spend_height.saturating_sub(1)),
@@ -1332,7 +1348,11 @@ pub async fn reconcile_tracked_transfers(
     let current_block1 = fetch_active_header_block_id(cfg, 1).await;
     for rec in &items {
         let diff = is_record_from_different_branch(cfg, rec, current_block1.as_deref()).await;
-        if diff || rec.branch_block1_id.is_none() {
+        if diff
+            || rec.branch_block1_id.is_none()
+            || rec.status == "pending"
+            || rec.status == "ambiguous_timeout"
+        {
             let _ = check_tx_lifecycle_inner(data_dir, cfg, &rec.txid, current_block1.clone(), diff).await;
         }
     }

@@ -45,12 +45,16 @@ export function WalletView({
   activeAcct,
   balance,
   contacts,
+  tipHeight,
+  mempoolTxCount,
   onRefreshWallet,
   onNotify,
 }: {
   activeAcct: WalletAccount | null;
   balance: WalletBalanceDto | null;
   contacts: ContactEntry[];
+  tipHeight?: string;
+  mempoolTxCount?: number;
   onRefreshWallet: () => void;
   onNotify: (tone: ToastTone, msg: string) => void;
 }) {
@@ -69,12 +73,22 @@ export function WalletView({
 
   const [previewSummary, setPreviewSummary] = useState<Record<string, unknown> | null>(null);
   const [previewJson, setPreviewJson] = useState("");
+  const [previewKind, setPreviewKind] = useState<"send" | "multi" | "burn" | null>(null);
   const [simReport, setSimReport] = useState<SimulationReportDto | null>(null);
   const [maxEstimate, setMaxEstimate] = useState<MaxTransferEstimateDto | null>(null);
   const [signingBusy, setSigningBusy] = useState(false);
 
   const [contactLabel, setContactLabel] = useState("");
   const [contactAddr, setContactAddr] = useState("");
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
+
+  const clearDraft = useCallback(() => {
+    setPreviewJson("");
+    setPreviewSummary(null);
+    setPreviewKind(null);
+    setSimReport(null);
+    setSendPass("");
+  }, []);
 
   const loadAccountMeta = useCallback(async () => {
     if (!activeAcct) {
@@ -99,16 +113,24 @@ export function WalletView({
       setHistory(h);
       setHistoryError("");
     } catch (e) {
-      setHistory(null);
       setHistoryError(String(e));
     }
-  }, [activeAcct, range, balance?.utxo_count, balance?.total_confirmed_atomic]);
+  }, [activeAcct, range, balance?.utxo_count, balance?.total_confirmed_atomic, tipHeight, mempoolTxCount]);
+
+  // Clear history only when switching wallet accounts so background polls never flicker the chart.
+  useEffect(() => {
+    setHistory(null);
+    setHistoryError("");
+    setMaxEstimate(null);
+    clearDraft();
+  }, [activeAcct?.id, clearDraft]);
+
+  // Isolate transfer drafts per sub-tab so Send / Multi-send / Burn previews never bleed across tabs.
+  useEffect(() => {
+    clearDraft();
+  }, [subTab, clearDraft]);
 
   useEffect(() => {
-    setPreviewJson("");
-    setPreviewSummary(null);
-    setSimReport(null);
-    setSendPass("");
     void loadAccountMeta();
   }, [loadAccountMeta]);
 
@@ -181,6 +203,7 @@ export function WalletView({
         }
       );
       setPreviewJson(res.plan_json);
+      setPreviewKind("send");
       setPreviewSummary({
         recipient,
         send_atomic: res.send_amount_atomic,
@@ -223,10 +246,21 @@ export function WalletView({
         locale: "en",
       });
       const json = JSON.stringify(plan, null, 2);
+      const outputs = Array.isArray(plan.outputs) ? (plan.outputs as Array<Record<string, unknown>>) : [];
+      const totalSend =
+        outputs.length > 0
+          ? outputs
+              .reduce((acc, o) => {
+                const raw = String(o.amount ?? "0").trim();
+                return /^\d+$/.test(raw) ? acc + BigInt(raw) : acc;
+              }, 0n)
+              .toString()
+          : String(plan.send_amount ?? "0");
       setPreviewJson(json);
+      setPreviewKind("multi");
       setPreviewSummary({
         recipient: `${rows.length} recipients`,
-        send_atomic: String(plan.send_amount ?? "0"),
+        send_atomic: totalSend,
         fee_atomic: String(plan.fee ?? "0"),
         burn_atomic: "0",
         change_atomic: String(plan.change_amount ?? "0"),
@@ -237,7 +271,11 @@ export function WalletView({
         planJson: json,
       });
       setSimReport(sim);
-      onNotify("ok", "Multi-send plan prepared and simulated locally.");
+      if (sim.eligible) {
+        onNotify("ok", "Multi-send plan prepared and simulated locally.");
+      } else {
+        onNotify("warn", sim.blockers.join("; ") || "Local simulation reported blockers.");
+      }
     } catch (e) {
       onNotify("bad", String(e));
     }
@@ -252,6 +290,7 @@ export function WalletView({
       });
       const json = JSON.stringify(plan, null, 2);
       setPreviewJson(json);
+      setPreviewKind("burn");
       setPreviewSummary({
         recipient: "Protocol Burn (permanent)",
         send_atomic: "0",
@@ -292,12 +331,22 @@ export function WalletView({
         passphrase: requiresPassphrase ? sendPass : null,
         accountId: activeAcct.id,
       });
-      setSendPass("");
-      setPreviewJson("");
-      setPreviewSummary(null);
-      setSimReport(null);
+      const status = String(res.status ?? "");
+      if (status === "rejected") {
+        onNotify("bad", String(res.message ?? "Transaction rejected by node."));
+        return;
+      }
+      if (status === "ambiguous_timeout") {
+        onNotify("warn", String(res.message ?? "Submission timed out — check history before retrying."));
+      } else {
+        onNotify("ok", `Broadcast to mempool: ${String(res.txid ?? status ?? "accepted")}`);
+        if (previewKind === "send" && sendTo.trim() === activeAcct.address) {
+          setSendTo("");
+          setSendAmount("");
+        }
+      }
+      clearDraft();
       setBurnConfirmOpen(false);
-      onNotify("ok", `Submitted: ${String(res.txid ?? res.status ?? "accepted")}`);
       onRefreshWallet();
       void loadAccountMeta();
     } catch (e) {
@@ -346,6 +395,7 @@ export function WalletView({
           label="Pending"
           value={history ? formatAtomic(history.pending_atomic, 8) : "0"}
           sub="Awaiting confirmation"
+          tone={history && history.pending_atomic !== "0" ? "warn" : undefined}
         />
         <MetricCard
           label="Immature"
@@ -461,11 +511,21 @@ export function WalletView({
                     {(history?.events ?? []).map((ev) => (
                       <tr key={ev.txid}>
                         <td>
-                          <StatusBadge tone={ev.kind === "reward" ? "ok" : ev.kind === "burn" ? "warn" : "default"}>
-                            {ev.is_internal_transfer ? "Internal" : ev.kind}
-                          </StatusBadge>
+                          {!ev.confirmed ? (
+                            <StatusBadge tone="warn">
+                              Pending{ev.is_internal_transfer ? " (Internal)" : ""}
+                            </StatusBadge>
+                          ) : (
+                            <StatusBadge tone={ev.kind === "reward" ? "ok" : ev.kind === "burn" ? "warn" : "default"}>
+                              {ev.is_internal_transfer ? "Internal" : ev.kind}
+                            </StatusBadge>
+                          )}
                         </td>
-                        <td className="tabular">#{ev.block_height.toLocaleString("en-US")}</td>
+                        <td className="tabular">
+                          {ev.confirmed && ev.block_height > 0
+                            ? `#${ev.block_height.toLocaleString("en-US")}`
+                            : "Mempool"}
+                        </td>
                         <td
                           className="tabular"
                           style={{ color: ev.delta_atomic.startsWith("-") ? "var(--bad)" : "var(--ok)" }}
@@ -524,6 +584,24 @@ export function WalletView({
               )}
               <div>
                 <label className="upow-label" htmlFor="desk-send-to">Recipient Address (ut21...)</label>
+                {contacts.length > 0 && (
+                  <select
+                    aria-label="Pick recipient from Address Book"
+                    className="upow-select"
+                    style={{ marginBottom: 6 }}
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) setSendTo(e.target.value);
+                    }}
+                  >
+                    <option value="">Pick from Address Book…</option>
+                    {contacts.map((c) => (
+                      <option key={c.id} value={c.address}>
+                        {c.label} — {c.address.slice(0, 14)}…{c.address.slice(-6)}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <input
                   id="desk-send-to"
                   className="upow-input mono"
@@ -558,7 +636,15 @@ export function WalletView({
           {subTab === "multi" && (
             <>
               {multiRows.map((row, idx) => (
-                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 8 }}>
+                <div
+                  key={idx}
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: multiRows.length > 1 ? "1fr 140px auto" : "1fr 140px",
+                    gap: 8,
+                    alignItems: "center",
+                  }}
+                >
                   <input
                     className="upow-input mono"
                     placeholder={`Recipient ${idx + 1} (ut21...)`}
@@ -579,9 +665,19 @@ export function WalletView({
                       setMultiRows(next);
                     }}
                   />
+                  {multiRows.length > 1 && (
+                    <button
+                      type="button"
+                      className="upow-btn sm danger"
+                      aria-label={`Remove recipient ${idx + 1}`}
+                      onClick={() => setMultiRows((rows) => rows.filter((_, i) => i !== idx))}
+                    >
+                      Remove
+                    </button>
+                  )}
                 </div>
               ))}
-              <div style={{ display: "flex", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                 <button
                   type="button"
                   className="upow-btn"
@@ -589,6 +685,34 @@ export function WalletView({
                 >
                   Add Recipient
                 </button>
+                {contacts.length > 0 && (
+                  <select
+                    aria-label="Add recipient from Address Book"
+                    className="upow-select"
+                    style={{ width: "auto", minWidth: 210 }}
+                    value=""
+                    onChange={(e) => {
+                      const addr = e.target.value;
+                      if (!addr) return;
+                      setMultiRows((rows) => {
+                        const emptyIdx = rows.findIndex((r) => !r.addr.trim());
+                        if (emptyIdx >= 0) {
+                          const next = [...rows];
+                          next[emptyIdx] = { ...next[emptyIdx], addr };
+                          return next;
+                        }
+                        return [...rows, { addr, amt: "" }];
+                      });
+                    }}
+                  >
+                    <option value="">Add from Address Book…</option>
+                    {contacts.map((c) => (
+                      <option key={c.id} value={c.address}>
+                        {c.label} — {c.address.slice(0, 12)}…{c.address.slice(-6)}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button type="button" className="upow-btn primary" disabled={isWatchOnly} onClick={() => void handlePrepareMulti()}>
                   Prepare &amp; Simulate
                 </button>
@@ -620,8 +744,8 @@ export function WalletView({
             </>
           )}
 
-          {/* Structured Human-Readable Preview (Zero Raw JSON Dumps!) */}
-          {previewSummary && (
+          {/* Structured Human-Readable Preview — strictly scoped to active sub-tab */}
+          {previewSummary && previewKind === subTab && (
             <div style={{ borderTop: "1px solid var(--line-subtle)", paddingTop: 14, display: "grid", gap: 10 }}>
               <div style={{ fontWeight: 600, fontSize: 13 }}>Transfer Summary</div>
               <div className="kv-grid">
@@ -696,12 +820,7 @@ export function WalletView({
                   <button
                     type="button"
                     className="upow-btn ghost"
-                    onClick={() => {
-                      setPreviewJson("");
-                      setPreviewSummary(null);
-                      setSimReport(null);
-                      setSendPass("");
-                    }}
+                    onClick={clearDraft}
                   >
                     Cancel
                   </button>
@@ -730,25 +849,45 @@ export function WalletView({
 
       {subTab === "contacts" && (
         <div className="upow-card form-stack">
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr auto", gap: 8 }}>
+          <div style={{ display: "grid", gridTemplateColumns: editingContactId ? "1fr 2fr auto auto" : "1fr 2fr auto", gap: 8 }}>
             <input className="upow-input" placeholder="Label" value={contactLabel} onChange={(e) => setContactLabel(e.target.value)} />
             <input className="upow-input mono" placeholder="ut21..." value={contactAddr} onChange={(e) => setContactAddr(e.target.value)} />
             <button
               type="button"
               className="upow-btn primary"
               onClick={() => {
-                void callBackend("save_contact", { id: null, label: contactLabel.trim(), address: contactAddr.trim(), note: null })
+                void callBackend("save_contact", {
+                  id: editingContactId,
+                  label: contactLabel.trim(),
+                  address: contactAddr.trim(),
+                  note: null,
+                })
                   .then(() => {
+                    const wasEdit = Boolean(editingContactId);
+                    setEditingContactId(null);
                     setContactLabel("");
                     setContactAddr("");
-                    onNotify("ok", "Contact saved");
+                    onNotify("ok", wasEdit ? "Contact updated" : "Contact saved");
                     onRefreshWallet();
                   })
                   .catch((e) => onNotify("bad", String(e)));
               }}
             >
-              Save
+              {editingContactId ? "Update" : "Save"}
             </button>
+            {editingContactId && (
+              <button
+                type="button"
+                className="upow-btn ghost"
+                onClick={() => {
+                  setEditingContactId(null);
+                  setContactLabel("");
+                  setContactAddr("");
+                }}
+              >
+                Cancel
+              </button>
+            )}
           </div>
           {contacts.length === 0 ? (
             <div style={{ color: "var(--muted)", fontSize: 13 }}>No saved contacts yet.</div>
@@ -759,7 +898,7 @@ export function WalletView({
                   <tr>
                     <th>Label</th>
                     <th>Address</th>
-                    <th></th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -768,20 +907,49 @@ export function WalletView({
                       <td>{c.label}</td>
                       <td className="mono">{c.address}</td>
                       <td>
-                        <button
-                          type="button"
-                          className="upow-btn sm danger"
-                          onClick={() => {
-                            void callBackend("delete_contact", { id: c.id })
-                              .then(() => {
-                                onNotify("info", "Contact deleted");
-                                onRefreshWallet();
-                              })
-                              .catch((e) => onNotify("bad", String(e)));
-                          }}
-                        >
-                          Remove
-                        </button>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="upow-btn sm primary"
+                            onClick={() => {
+                              setSendTo(c.address);
+                              clearDraft();
+                              setSubTab("send");
+                            }}
+                          >
+                            Send
+                          </button>
+                          <button
+                            type="button"
+                            className="upow-btn sm"
+                            onClick={() => {
+                              setEditingContactId(c.id);
+                              setContactLabel(c.label);
+                              setContactAddr(c.address);
+                            }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="upow-btn sm danger"
+                            onClick={() => {
+                              void callBackend("delete_contact", { id: c.id })
+                                .then(() => {
+                                  if (editingContactId === c.id) {
+                                    setEditingContactId(null);
+                                    setContactLabel("");
+                                    setContactAddr("");
+                                  }
+                                  onNotify("info", "Contact deleted");
+                                  onRefreshWallet();
+                                })
+                                .catch((e) => onNotify("bad", String(e)));
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}

@@ -522,6 +522,13 @@ pub fn set_desktop_role(
     Ok(cfg)
 }
 
+#[cfg(windows)]
+fn apply_no_window(cmd: &mut Command, extra_flags: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW | extra_flags);
+}
+
 /// Gracefully stops ONLY managed (desktop-spawned) processes; NEVER kills `attached_pilot`!
 pub fn stop_managed_node(data_dir: &Path) -> Result<String, String> {
     let cfg = load_or_create_profile(data_dir)?;
@@ -535,23 +542,25 @@ pub fn stop_managed_node(data_dir: &Path) -> Result<String, String> {
     {
         for pid in [rt.miner_pid, Some(rt.node_pid)].into_iter().flatten() {
             if pid > 0 {
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/T"])
+                let mut cmd = Command::new("taskkill");
+                cmd.args(["/PID", &pid.to_string(), "/T"])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                    .stderr(Stdio::null());
+                apply_no_window(&mut cmd, 0);
+                let _ = cmd.status();
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(800));
         for pid in [rt.miner_pid, Some(rt.node_pid)].into_iter().flatten() {
             if pid > 0 {
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                let mut cmd = Command::new("taskkill");
+                cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                    .stderr(Stdio::null());
+                apply_no_window(&mut cmd, 0);
+                let _ = cmd.status();
             }
         }
     }
@@ -668,11 +677,8 @@ fn spawn_detached(cli: &Path, args: &[String], log_out: &Path, log_err: &Path) -
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW);
+        apply_no_window(&mut cmd, CREATE_NEW_PROCESS_GROUP);
     }
 
     let child = cmd
@@ -919,11 +925,15 @@ pub async fn bootstrap_local_stack(
         if profile.owner_index {
             init_args.push("--owner-index".into());
         }
-        let status = Command::new(&cli)
+        let mut init_cmd = Command::new(&cli);
+        init_cmd
             .args(&init_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        apply_no_window(&mut init_cmd, 0);
+        let status = init_cmd
             .output()
             .map_err(|e| format!("upow-cli init spawn failed: {e}"))?;
         if !status.status.success() {

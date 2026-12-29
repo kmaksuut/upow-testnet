@@ -34,8 +34,7 @@ async fn bootstrap_local_stack(
     state: tauri::State<'_, AppState>,
 ) -> Result<launcher::BootstrapResultDto, String> {
     let data_dir = resolve_state_data_dir(&state).await?;
-    // Gracefully stop the previous managed node before launching the replacement.
-    let _ = launcher::stop_managed_node(&data_dir);
+    // Re-attach cleanly if a compatible managed node is already running; never kill it on UI reload.
     let (conn, dto) = launcher::bootstrap_local_stack(&data_dir).await?;
     *state.conn.write().await = conn;
     Ok(dto)
@@ -761,15 +760,24 @@ async fn fetch_wallet_balance_history(
     let mut confirmed = "0".to_string();
     let mut available = "0".to_string();
     let mut immature = "0".to_string();
+    let (mut known_confirmed_txids, mut header_ts_cache) =
+        history_store::load_cached_confirmed_index(
+            &data_dir,
+            "default",
+            "upow-testnet-2",
+            &wallet_id,
+            &address,
+        )
+        .unwrap_or_default();
+
     if let Some(cfg) = state.conn.read().await.clone() {
         if let Ok(bal) = adapter::fetch_wallet_balance(&cfg, &address).await {
             confirmed = bal.total_confirmed_atomic;
             available = bal.mature_spendable_atomic;
             immature = bal.immature_coinbase_atomic;
         }
-        // Paginate through all owner activity pages (up to 100 pages = 5,000 events)
-        let mut all_evs: Vec<history_store::BalanceHistoryEvent> = Vec::new();
-        let mut header_ts_cache: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        // Paginate newest-first and stop early as soon as a page contains only cached confirmed txids.
+        let mut raw_items: Vec<serde_json::Value> = Vec::new();
         let mut offset: u32 = 0;
         let now_fallback = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -785,7 +793,64 @@ async fn fetch_wallet_balance_history(
             if arr.is_empty() {
                 break;
             }
+            let mut page_has_new = false;
             for item in arr {
+                let txid = item["txid"].as_str().unwrap_or("");
+                if txid.is_empty() {
+                    continue;
+                }
+                if !known_confirmed_txids.contains(txid) {
+                    page_has_new = true;
+                    raw_items.push(item.clone());
+                }
+            }
+            if !page_has_new {
+                break;
+            }
+            match act["next_offset"].as_u64() {
+                Some(next) if next > u64::from(offset) && next <= u64::from(u32::MAX) => {
+                    offset = next as u32;
+                }
+                _ => break,
+            }
+        }
+
+        // Batch-fetch missing block header timestamps concurrently (16 in flight) when node lacks `timestamp`.
+        if !raw_items.is_empty() {
+            let mut missing_heights_set = std::collections::HashSet::new();
+            for item in &raw_items {
+                if item["timestamp"].as_u64().filter(|&t| t > 0).is_some() {
+                    continue;
+                }
+                let h = item["height"].as_u64().unwrap_or(0);
+                if h > 0 && !header_ts_cache.contains_key(&h) {
+                    missing_heights_set.insert(h);
+                }
+            }
+            let missing_heights: Vec<u64> = missing_heights_set.into_iter().collect();
+            for chunk in missing_heights.chunks(16) {
+                let mut set = tokio::task::JoinSet::new();
+                for &h in chunk {
+                    let cfg_c = cfg.clone();
+                    set.spawn(async move {
+                        let ts = adapter::fetch_header(&cfg_c, &h.to_string())
+                            .await
+                            .ok()
+                            .and_then(|hdr| hdr.timestamp.parse::<u64>().ok())
+                            .filter(|&t| t > 0);
+                        (h, ts)
+                    });
+                }
+                while let Some(res) = set.join_next().await {
+                    if let Ok((h, Some(ts))) = res {
+                        header_ts_cache.insert(h, ts);
+                    }
+                }
+            }
+
+            let mut all_evs: Vec<history_store::BalanceHistoryEvent> =
+                Vec::with_capacity(raw_items.len());
+            for item in raw_items {
                 let txid = item["txid"].as_str().unwrap_or("").to_string();
                 if txid.is_empty() {
                     continue;
@@ -818,24 +883,15 @@ async fn fetch_wallet_balance_history(
                     _ => (rec_u.max(net_i).max(0).to_string(), "0".to_string(), "0".to_string()),
                 };
 
-                let ts_from_item = item["timestamp"].as_u64().filter(|&t| t > 0);
-                let ts = if let Some(t) = ts_from_item {
-                    t
-                } else if let Some(&cached) = header_ts_cache.get(&h) {
-                    cached
-                } else if h > 0 {
-                    let fetched = adapter::fetch_header(&cfg, &h.to_string())
-                        .await
-                        .ok()
-                        .and_then(|hdr| hdr.timestamp.parse::<u64>().ok())
-                        .filter(|&t| t > 0)
-                        .unwrap_or(now_fallback);
-                    header_ts_cache.insert(h, fetched);
-                    fetched
-                } else {
-                    now_fallback
-                };
-
+                let ts = item["timestamp"]
+                    .as_u64()
+                    .filter(|&t| t > 0)
+                    .or_else(|| header_ts_cache.get(&h).copied())
+                    .unwrap_or(now_fallback);
+                let is_confirmed = item["confirmations"].as_u64().unwrap_or(0) > 0;
+                if is_confirmed {
+                    known_confirmed_txids.insert(txid.clone());
+                }
                 all_evs.push(history_store::BalanceHistoryEvent {
                     txid,
                     block_height: h,
@@ -850,29 +906,30 @@ async fn fetch_wallet_balance_history(
                     delta_atomic: net_i.to_string(),
                     is_internal_transfer,
                     is_change_only: false,
-                    confirmed: item["confirmations"].as_u64().unwrap_or(0) > 0,
+                    confirmed: is_confirmed,
                 });
             }
-            match act["next_offset"].as_u64() {
-                Some(next) if next > u64::from(offset) && next <= u64::from(u32::MAX) => {
-                    offset = next as u32;
-                }
-                _ => break,
+            if !all_evs.is_empty() {
+                let _ = history_store::record_balance_events(
+                    &data_dir,
+                    "default",
+                    "upow-testnet-2",
+                    &wallet_id,
+                    &address,
+                    &all_evs,
+                );
             }
         }
-        if !all_evs.is_empty() {
-            let _ = history_store::record_balance_events(
-                &data_dir,
-                "default",
-                "upow-testnet-2",
-                &wallet_id,
-                &address,
-                &all_evs,
-            );
-        }
+
+        // Reconcile pending/unverified tracked transfers against active chain.
+        let _ = wallet_manager::reconcile_tracked_transfers(&data_dir, &cfg).await;
     }
+
     let mut pending_total: u128 = 0;
     let mut reserved_total: u128 = 0;
+    let mut seen_pending_txids = std::collections::HashSet::new();
+    let mut pending_events: Vec<history_store::BalanceHistoryEvent> = Vec::new();
+
     if let Ok(journal) = upow_wallet::TxJournal::load_or_empty(&data_dir.join("tx_journal.json")) {
         for e in journal.entries {
             if e.account_id != wallet_id {
@@ -891,14 +948,69 @@ async fn fetch_wallet_balance_history(
                     + e.burn_atomic.parse::<u128>().unwrap_or(0);
                 pending_total = pending_total.saturating_add(debit);
                 reserved_total = reserved_total.saturating_add(debit);
+                if let Some(ref tid) = e.txid_hex {
+                    if !tid.is_empty() {
+                        seen_pending_txids.insert(tid.clone());
+                    }
+                }
             }
         }
     }
+
+    for rec in wallet_manager::list_tracked_transfers_for_account(&data_dir, &wallet_id) {
+        if rec.status != "pending" {
+            continue;
+        }
+        if known_confirmed_txids.contains(&rec.txid) || seen_pending_txids.contains(&rec.txid) {
+            continue;
+        }
+        seen_pending_txids.insert(rec.txid.clone());
+        let amt = rec.amount_atomic.parse::<u128>().unwrap_or(0);
+        let fee = rec.fee_atomic.parse::<u128>().unwrap_or(0);
+        let burn = rec.burn_atomic.parse::<u128>().unwrap_or(0);
+        let is_self = rec
+            .sender_address
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case(&rec.recipient))
+            .unwrap_or(false);
+        let debit = if is_self {
+            fee.saturating_add(burn)
+        } else {
+            amt.saturating_add(fee).saturating_add(burn)
+        };
+        pending_total = pending_total.saturating_add(debit);
+        reserved_total = reserved_total.saturating_add(debit);
+        let kind = if is_self {
+            "internal".to_string()
+        } else if burn > 0 && amt == 0 {
+            "burn".to_string()
+        } else {
+            "outgoing".to_string()
+        };
+        let delta_signed = -(debit as i128);
+        pending_events.push(history_store::BalanceHistoryEvent {
+            txid: rec.txid,
+            block_height: 0,
+            block_id: None,
+            timestamp_unix: rec.submitted_at_unix,
+            kind,
+            received_atomic: "0".to_string(),
+            sent_atomic: if is_self { "0".to_string() } else { amt.to_string() },
+            mining_reward_atomic: "0".to_string(),
+            fee_atomic: fee.to_string(),
+            burn_atomic: burn.to_string(),
+            delta_atomic: delta_signed.to_string(),
+            is_internal_transfer: is_self,
+            is_change_only: false,
+            confirmed: false,
+        });
+    }
+
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    history_store::query_balance_history(
+    let mut dto = history_store::query_balance_history(
         &data_dir,
         "default",
         "upow-testnet-2",
@@ -911,7 +1023,24 @@ async fn fetch_wallet_balance_history(
         &immature,
         &reserved_total.to_string(),
         now_unix,
-    )
+    )?;
+
+    if !pending_events.is_empty() {
+        let confirmed_ids: std::collections::HashSet<String> = dto
+            .events
+            .iter()
+            .filter(|e| e.confirmed)
+            .map(|e| e.txid.clone())
+            .collect();
+        let mut merged: Vec<history_store::BalanceHistoryEvent> = pending_events
+            .into_iter()
+            .filter(|e| !confirmed_ids.contains(&e.txid))
+            .collect();
+        merged.extend(dto.events);
+        dto.events = merged;
+    }
+
+    Ok(dto)
 }
 
 #[tauri::command]

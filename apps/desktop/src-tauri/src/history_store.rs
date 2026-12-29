@@ -165,6 +165,42 @@ fn open_history_db(path: &Path, isolation_key: &str) -> Result<Connection, Strin
     Ok(conn)
 }
 
+pub fn load_cached_confirmed_index(
+    data_dir: &Path,
+    profile_id: &str,
+    chain_id: &str,
+    wallet_id: &str,
+    canonical_address: &str,
+) -> Result<(std::collections::HashSet<String>, std::collections::HashMap<u64, u64>), String> {
+    let (path, isolation_key) =
+        history_db_path(data_dir, profile_id, chain_id, wallet_id, canonical_address)?;
+    let conn = open_history_db(&path, &isolation_key)?;
+    let mut stmt = conn
+        .prepare("SELECT txid, block_height, timestamp_unix FROM balance_events WHERE confirmed = 1")
+        .map_err(|e| e.to_string())?;
+    let mut txids = std::collections::HashSet::new();
+    let mut ts_by_height = std::collections::HashMap::new();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?.max(0) as u64,
+                r.get::<_, i64>(2)?.max(0) as u64,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let (txid, h, ts) = row.map_err(|e| e.to_string())?;
+        if !txid.is_empty() {
+            txids.insert(txid);
+        }
+        if h > 0 && ts > 0 {
+            ts_by_height.entry(h).or_insert(ts);
+        }
+    }
+    Ok((txids, ts_by_height))
+}
+
 pub fn record_balance_events(
     data_dir: &Path,
     profile_id: &str,
@@ -592,5 +628,18 @@ mod tests {
         assert_eq!(res.points.len(), 1);
         assert_eq!(res.points[0].balance_atomic, (400_000 * COIN).to_string());
         assert_eq!(res.last_synced_height, 400);
+
+        let (txids, ts_map) = load_cached_confirmed_index(
+            dir.path(),
+            "default",
+            chain,
+            "w1",
+            "ut21richaddr",
+        )
+        .unwrap();
+        assert_eq!(txids.len(), 400);
+        assert!(txids.contains("tx_0001"));
+        assert!(txids.contains("tx_0400"));
+        assert_eq!(ts_map.get(&400), Some(&(1_000_000 + 400 * 120)));
     }
 }
