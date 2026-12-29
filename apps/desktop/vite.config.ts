@@ -1,9 +1,18 @@
 import { defineConfig } from "vite";
-import { svelte } from "@sveltejs/vite-plugin-svelte";
+import react from "@vitejs/plugin-react";
+import path from "node:path";
 
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [react()],
   clearScreen: false,
+  resolve: {
+    dedupe: ["react", "react-dom"],
+    alias: {
+      "@upow/network-model": path.resolve(__dirname, "../../packages/network-model/src/index.ts"),
+      "@upow/ui/theme.css": path.resolve(__dirname, "../../packages/ui/src/theme.css"),
+      "@upow/ui": path.resolve(__dirname, "../../packages/ui/src/index.ts"),
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

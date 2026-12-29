@@ -27,17 +27,99 @@ BASE32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32M = 0x2BC830A3
 # UPOW-TESTNET-2 constants (smooth-6y-annual, DAA-03-6H, uncapped duration).
 NETWORK_NAME = "UPOW-TESTNET-2"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 TARGET_BLOCK_SECONDS = 120
 MEMPOOL_PAGE_SIZE = 25
 WEB_MINER_DIR = HERE.parent / "web-miner"
 WEB_WALLET_DIR = HERE.parent / "web-wallet"
 GUIDE_MD_PATH = HERE.parent.parent / "GUIDE.md"
+WHITEPAPER_PDF_PATH = HERE.parent.parent / "docs" / "whitepaper" / "upow-whitepaper-1.0.3.pdf"
+SPA_DIST_DIR = HERE / "dist"
+POW_LIMIT_INT = (1 << 252) - 1
 READ_FILES = {"/": ("home.html", "text/html"), "/explorer": ("index.html", "text/html"),
               "/orbit.js": ("orbit.js", "text/javascript"), "/legal": ("legal.html", "text/html"),
               "/addresses": ("index.html", "text/html"),
               "/mempool": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
               "/app.js": ("app.js", "text/javascript")}
+
+
+def read_meta_u128(db):
+    """Reads canonical 16-byte big-endian u128 supply counters without i64 saturation."""
+    cols = {r[1] for r in db.execute("PRAGMA table_info(meta)")}
+    if "total_minted_u128" in cols and "total_burned_u128" in cols:
+        row = db.execute("SELECT total_minted_u128, total_burned_u128, pruned_below_height FROM meta WHERE id=1").fetchone()
+        if row:
+            minted = int.from_bytes(row[0], "big") if isinstance(row[0], (bytes, bytearray)) and len(row[0]) == 16 else int(row[0] or 0)
+            burned = int.from_bytes(row[1], "big") if isinstance(row[1], (bytes, bytearray)) and len(row[1]) == 16 else int(row[1] or 0)
+            return minted, burned, int(row[2] or 0)
+    row = db.execute("SELECT total_minted, total_burned, pruned_below_height FROM meta WHERE id=1").fetchone()
+    return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
+
+
+def normalize_hashrate(raw):
+    """Canonical network hashrate envelope normalizer (fixes N1)."""
+    if not isinstance(raw, dict):
+        return {
+            "display_state": "unavailable",
+            "state": "unavailable",
+            "estimated_hps": None,
+            "hashrate_hps": None,
+            "source_health": "unavailable",
+            "window_secs": 7200,
+        }
+    m = raw.get("network_hashrate") or raw.get("hashrate") or raw
+    if not isinstance(m, dict):
+        m = {}
+    state = m.get("display_state") or m.get("state") or "unavailable"
+    health = m.get("source_health") or "unavailable"
+    est = m.get("estimated_hps") if "estimated_hps" in m else m.get("hashrate_hps")
+    if health == "poisoned":
+        state, est = "unavailable", None
+    elif state in ("no_recent_blocks", "stale"):
+        est = None
+    elif state in ("live", "estimating"):
+        if isinstance(est, bool) or not isinstance(est, (int, float)) or est < 0 or est != est or est == float("inf"):
+            state, est = ("estimating", None) if state == "estimating" and est is None else ("unavailable", None)
+    else:
+        state, est = "unavailable", None
+    out = dict(m)
+    out.update({
+        "display_state": state,
+        "state": state,
+        "estimated_hps": est,
+        "hashrate_hps": est,
+        "source_health": health,
+    })
+    return out
+
+
+def relative_difficulty_str(target_bytes):
+    if not target_bytes or len(target_bytes) != 32:
+        return None
+    t = int.from_bytes(target_bytes, "big")
+    if t <= 0 or t > POW_LIMIT_INT:
+        return None
+    scaled = (POW_LIMIT_INT * 10000) // t
+    return f"{scaled // 10000}.{scaled % 10000:04d}"
+
+
+def reward_info_for_height(h: int):
+    era = 262_980
+    rates = [1000, 700, 500, 350, 240, 160, 100]
+    steps = [i * era + 1 for i in range(1, 7)]
+    idx = sum(1 for s in steps if s <= h)
+    nxt = steps[idx] if idx < len(steps) else None
+    return {
+        "height": h,
+        "current_subsidy_upow": 0 if h == 0 else rates[idx],
+        "next_reduction_height": nxt,
+        "remaining_blocks": (nxt - h) if nxt is not None else None,
+        "next_subsidy_upow": rates[idx + 1] if nxt is not None and idx + 1 < len(rates) else None,
+        "tail_active": h >= 1_577_881,
+        "tail_start_height": 1_577_881,
+        "pre_tail_gross_upow": 775_791_000,
+        "schedule_id": "smooth-6y-annual",
+    }
 
 
 def render_guide_html() -> bytes:
@@ -557,10 +639,57 @@ class Explorer:
 
     def block_detail(self, db, index, height, tip, offset):
         row = recent_headers(db, 1, height+1)[0]
-        txs = index.blocks[height][1] or ()
-        return {"type": "block", **block_view(row, index),
-                "next_offset": offset + 100 if offset + 100 < len(txs) else None,
-                "transactions": [tx_view(tx, tip, index) for tx in txs[offset:offset+100]]}
+        raw_txs = index.blocks[height][1]
+        has_body = row["body_bytes"] is not None and raw_txs is not None
+        txs = raw_txs or ()
+        # Compute authoritative full-block totals across ALL records in the block (never one page!)
+        if has_body:
+            full_fees = sum(int(tx[6]) for tx in txs if tx[3] != 0)
+            full_burned = sum(int(tx[7]) for tx in txs if tx[3] != 0)
+            burn_ops = sum(1 for tx in txs if tx[3] != 0 and int(tx[7]) > 0)
+            payout = sum(amount for _, amount in txs[0][5]) if txs and txs[0][3] == 0 else 0
+            subsidy = max(0, payout - full_fees)
+            totals_scope = "full_block"
+            net_supply = str(subsidy - full_burned)
+            util_pct = f"{(int(row['body_bytes']) * 100.0) / 8388608:.2f}"
+        else:
+            full_fees = full_burned = burn_ops = payout = subsidy = None
+            totals_scope = "body_unavailable"
+            net_supply = None
+            util_pct = None
+        rel_diff = relative_difficulty_str(row["target"])
+        page_items = []
+        for tx in txs[offset:offset+100]:
+            tv = tx_view(tx, tip, index)
+            badges = []
+            if tx[3] == 0:
+                badges.append("Coinbase")
+            else:
+                if tx[5]:
+                    badges.append("Transfer")
+                    if len(tx[5]) > 2:
+                        badges.append("Multi-output")
+                if int(tx[7]) > 0:
+                    badges.append("Protocol Burn")
+            tv["badges"] = badges
+            tv["tx_version"] = tx[8]
+            page_items.append(tv)
+        return {
+            "type": "block",
+            **block_view(row, index),
+            "canonical": True,
+            "totals_scope": totals_scope,
+            "subsidy_atomic": str(subsidy) if subsidy is not None else None,
+            "total_fees_atomic": str(full_fees) if full_fees is not None else None,
+            "total_miner_payout_atomic": str(payout) if payout is not None else None,
+            "total_burned_atomic": str(full_burned) if full_burned is not None else None,
+            "burn_op_count": burn_ops,
+            "net_supply_change_atomic": net_supply,
+            "utilization_pct": util_pct,
+            "relative_difficulty": rel_diff,
+            "next_offset": offset + 100 if offset + 100 < len(txs) else None,
+            "transactions": page_items,
+        }
 
     def dashboard(self, db, index, source, live, other, pool, storage):
         headers = recent_headers(db, 121)
@@ -569,19 +698,18 @@ class Explorer:
         elapsed = tip["timestamp"] - old["timestamp"]
         height = tip["height"]
         span = height - old["height"]
-        work_delta = int.from_bytes(tip["cum_work"], "big") - int.from_bytes(old["cum_work"], "big")
-        meta = db.execute("SELECT total_minted,total_burned,pruned_below_height FROM meta WHERE id=1").fetchone()
+        minted_u128, burned_u128, pruned_below = read_meta_u128(db)
         candidate = live.get("candidate_header_tip")
         other_tip = other.get("active_tip")
         this_id = tip["block_id"].hex()
         transfers = (tx for tx in reversed(index.txs.values()) if tx[3] != 0)
         recent_transactions = [tx_view(tx, height, index) for tx in islice(transfers, 12)]
-        # Fetch rolling wall-clock network hashrate from the node backend (never divide stale headers).
-        hr_data = None
-        try:
-            hr_data = api_get(14202, "/v1/network/hashrate")
-        except Exception:
-            hr_data = {"state": "unavailable", "hashrate_hps": None, "window_secs": 7200}
+        # Query the SELECTED source's node port (never mix an alternate DB with hardcoded 14202!)
+        _, source_port = self.sources[source]
+        hr_raw = api_get(source_port, "/v1/network/hashrate") if live else None
+        hr_data = normalize_hashrate(hr_raw)
+        wps = hr_data["estimated_hps"] if hr_data["display_state"] in ("live", "estimating") else None
+        rel_diff = relative_difficulty_str(tip["target"])
         return {
             "version": APP_VERSION,
             "sources": list(self.sources.keys()),
@@ -591,18 +719,20 @@ class Explorer:
             "candidate": candidate, "other_active": other_tip, "same_tip": bool(other_tip and other_tip["id"] == this_id),
             "peers": live.get("peer_count"),
             "active_nodes_count": live.get("active_nodes_count", live.get("peer_count")),
-            "active_nodes_scope": live.get("active_nodes_scope", "directly_connected_to_this_node"),
+            "active_nodes_scope": live.get("active_nodes_scope", "directly_connected_excluding_self"),
             "mempool": pool.get("tx_count") if pool.get("tip_id") == this_id else None,
-            "spool_bytes": live.get("spool_used_bytes"), "pruned_below": meta["pruned_below_height"],
+            "spool_bytes": live.get("spool_used_bytes"), "pruned_below": pruned_below,
             "storage": {key: storage.get(key) for key in (
                 "db_file_bytes", "wal_file_bytes", "shm_file_bytes", "spool_bytes", "utxo_count",
                 "canonical_chain_bytes", "archive_storage_bytes", "pruned_storage_bytes",
             )} if storage.get("active_tip_id") == this_id else {},
-            "minted_atomic": str(meta["total_minted"]), "burned_atomic": str(meta["total_burned"]),
-            "supply": supply_view(meta["total_minted"], meta["total_burned"]),
+            "minted_atomic": str(minted_u128), "burned_atomic": str(burned_u128),
+            "supply": supply_view(minted_u128, burned_u128),
+            "reward_info": reward_info_for_height(height),
+            "relative_difficulty": rel_diff,
             "target_block_seconds": TARGET_BLOCK_SECONDS,
             "network_hashrate": hr_data,
-            "work_per_second": hr_data.get("hashrate_hps") if isinstance(hr_data, dict) else None,
+            "work_per_second": wps,
             "average_block_seconds": elapsed / span if elapsed > 0 and span else None,
             "sample_blocks": span, "sample_seconds": elapsed,
             "blocks": [block_view(row, index) for row in headers[:18]],
@@ -763,9 +893,13 @@ def make_handler(explorer):
                 )
                 try:
                     with _ur.urlopen(req, timeout=8) as r:
-                        self.send(r.status, r.read(), "application/json")
+                        ra = r.headers.get("Retry-After")
+                        eh = {"Retry-After": ra} if ra else None
+                        self.send(r.status, r.read(), "application/json", extra_headers=eh)
                 except _ue.HTTPError as e:
-                    self.send(e.code, e.read(), "application/json")
+                    ra = e.headers.get("Retry-After") if e.headers else None
+                    eh = {"Retry-After": ra} if ra else None
+                    self.send(e.code, e.read(), "application/json", extra_headers=eh)
                 except Exception:
                     self.send(503, b'{"error":"work_gateway_unavailable"}', "application/json")
                 return
@@ -792,7 +926,15 @@ def make_handler(explorer):
                     self.send(400, b'{"error":"bad_path"}', "application/json")
                     return
                 candidate = (WEB_MINER_DIR / rel).resolve()
-                if candidate.is_file() and str(candidate).startswith(str(WEB_MINER_DIR.resolve())):
+                if not (candidate.is_file() and str(candidate).startswith(str(WEB_MINER_DIR.resolve()))):
+                    if rel in ("create.js", "keys.js"):
+                        alt = (WEB_WALLET_DIR / rel).resolve()
+                        if alt.is_file() and str(alt).startswith(str(WEB_WALLET_DIR.resolve())):
+                            candidate = alt
+                if candidate.is_file() and (
+                    str(candidate).startswith(str(WEB_MINER_DIR.resolve()))
+                    or (rel in ("create.js", "keys.js") and str(candidate).startswith(str(WEB_WALLET_DIR.resolve())))
+                ):
                     mime = {
                         ".html": "text/html",
                         ".js": "text/javascript",
@@ -812,12 +954,127 @@ def make_handler(explorer):
             if url.path == "/api/events":
                 self.send_events()
                 return
-            if url.path in READ_FILES:
-                file, kind = READ_FILES[url.path]
-                if url.path == "/" and ("q" in parse_qs(url.query) or "view" in parse_qs(url.query)):
-                    file = "index.html"
-                self.send(200, (HERE / file).read_bytes(), kind)
+            if url.path == "/whitepaper.pdf":
+                if WHITEPAPER_PDF_PATH.is_file():
+                    self.send(200, WHITEPAPER_PDF_PATH.read_bytes(), "application/pdf")
+                else:
+                    self.send(404, b'{"error":"whitepaper_not_built"}', "application/json")
                 return
+            if url.path == "/api/supply":
+                source = parse_qs(url.query).get("view", ["pilot"])[0]
+                if source not in explorer.sources:
+                    self.send(400, b'{"error":"unknown_view"}', "application/json")
+                    return
+                fn, _ = explorer.sources[source]
+                try:
+                    with snapshot(fn) as db:
+                        minted, burned, pruned_below = read_meta_u128(db)
+                        h = int(db.execute("SELECT active_height FROM meta WHERE id=1").fetchone()[0])
+                        self.send(200, json.dumps({
+                            "version": APP_VERSION,
+                            "network": NETWORK_NAME,
+                            "height": h,
+                            "pruned_below_height": pruned_below,
+                            "max_supply": "uncapped",
+                            "zero_premine": True,
+                            "minted_atomic": str(minted),
+                            "burned_atomic": str(burned),
+                            "circulating_atomic": str(minted - burned),
+                            "reward_info": reward_info_for_height(h),
+                            "tail_annual_upow": 26_298_000,
+                            "annual_inflation_rate": None,
+                            "net_inflation_rate": None,
+                            "history_note": "Observed annual inflation rates require 365.25 days of canonical history.",
+                        }).encode(), "application/json")
+                except (sqlite3.Error, OSError):
+                    self.send(503, b'{"error":"supply_unavailable"}', "application/json")
+                return
+            if url.path == "/api/status":
+                fn, port = explorer.sources["pilot"]
+                live = api_get(port, "/v1/status")
+                hr = normalize_hashrate(api_get(port, "/v1/network/hashrate") if live else None)
+                gw_port = getattr(explorer, "gateway_port", None)
+                self.send(200, json.dumps({
+                    "version": APP_VERSION,
+                    "network": NETWORK_NAME,
+                    "observed_at_unix": int(time()),
+                    "source_count": 1,
+                    "independent_comparison": False,
+                    "components": {
+                        "explorer": "healthy",
+                        "node": "healthy" if live and live.get("ready") else "unavailable",
+                        "gateway": "configured" if gw_port else "unavailable",
+                        "job_provider": "configured" if gw_port else "unavailable",
+                        "hashrate_state": hr["display_state"],
+                    },
+                    "active_height": (live.get("active_tip") or {}).get("height") if live else None,
+                    "sync_stage": live.get("sync_stage") if live else "unavailable",
+                    "peer_count": live.get("peer_count") if live else None,
+                    "storage_health": live.get("storage_health") if live else "unavailable",
+                    "scope_note": "Single operator observation source; independent peer agreement is not established by one node.",
+                }).encode(), "application/json")
+                return
+            if url.path == "/api/charts":
+                source = parse_qs(url.query).get("view", ["pilot"])[0]
+                if source not in explorer.sources:
+                    self.send(400, b'{"error":"unknown_view"}', "application/json")
+                    return
+                fn, _ = explorer.sources[source]
+                idx = explorer.indexes[source]
+                try:
+                    with idx.lock, snapshot(fn) as db:
+                        idx.advance(db)
+                        rows = recent_headers(db, 120)
+                        rows.reverse()
+                        series = []
+                        miners = {}
+                        for r in rows:
+                            mv = miner_view(r["height"], idx)
+                            if mv:
+                                miners[mv["address"]] = miners.get(mv["address"], 0) + 1
+                            series.append({
+                                "height": r["height"],
+                                "time": r["timestamp"],
+                                "bytes": r["body_bytes"],
+                                "utilization_pct": round(r["body_bytes"] * 100.0 / 8388608, 2) if r["body_bytes"] is not None else None,
+                                "relative_difficulty": relative_difficulty_str(r["target"]),
+                                "tx_count": len(idx.blocks[r["height"]][1] or ()) if r["body_bytes"] is not None else None,
+                            })
+                        self.send(200, json.dumps({
+                            "version": APP_VERSION,
+                            "window_blocks": len(series),
+                            "series": series,
+                            "miner_distribution": [
+                                {"address": a, "blocks": c}
+                                for a, c in sorted(miners.items(), key=lambda x: -x[1])[:20]
+                            ],
+                            "note": "Payout addresses do not establish distinct individuals.",
+                        }).encode(), "application/json")
+                except (sqlite3.Error, OSError):
+                    self.send(503, b'{"error":"charts_unavailable"}', "application/json")
+                return
+            if url.path.startswith("/assets/") and SPA_DIST_DIR.is_dir():
+                rel = url.path.lstrip("/")
+                if ".." not in rel and "\\" not in rel:
+                    cand = (SPA_DIST_DIR / rel).resolve()
+                    if cand.is_file() and str(cand).startswith(str(SPA_DIST_DIR.resolve())):
+                        mime = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".wasm": "application/wasm"}.get(cand.suffix.lower(), "application/octet-stream")
+                        self.send(200, cand.read_bytes(), mime)
+                        return
+                self.send(404, b'{"error":"asset_not_found"}', "application/json")
+                return
+            if url.path in READ_FILES or url.path in ("/status", "/whitepaper"):
+                # Serve built React SPA when present (preserving /api/*, /mine/*, /guide, /whitepaper.pdf)
+                spa_index = SPA_DIST_DIR / "index.html"
+                if spa_index.is_file() and not url.path.endswith((".js", ".css")):
+                    self.send(200, spa_index.read_bytes(), "text/html")
+                    return
+                if url.path in READ_FILES:
+                    file, kind = READ_FILES[url.path]
+                    if url.path == "/" and ("q" in parse_qs(url.query) or "view" in parse_qs(url.query)):
+                        file = "index.html"
+                    self.send(200, (HERE / file).read_bytes(), kind)
+                    return
             try:
                 payload = explorer.get(url.path, parse_qs(url.query, max_num_fields=5)) if url.path in {
                     "/api/dashboard", "/api/blocks", "/api/search", "/api/addresses", "/api/mempool"

@@ -6,8 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-upow-primitives = { version = "1.0.2", path = "../upow-primitives" }
-upow-crypto = { version = "1.0.2", path = "../upow-crypto" }
+upow-primitives = { version = "1.0.3", path = "../upow-primitives" }
+upow-crypto = { version = "1.0.3", path = "../upow-crypto" }
 argon2.workspace = true
 thiserror.workspace = true
 

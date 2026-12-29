@@ -266,10 +266,10 @@ def run_tests():
                 return 200, b'{"ready":true}'
             return 502, b'{"error":"bad"}'
         rt = router_mod.Router([1001, 1002], request=fake_fetch)
-        code, _ = rt.forward("GET", f"/api/wallet/{'a'*96}/summary?tip_id={'b'*96}&state_version=3", b"", {"X-Upow-Client": "1.2.3.4"})
+        code, *_ = rt.forward("GET", f"/api/wallet/{'a'*96}/summary?tip_id={'b'*96}&state_version=3", b"", {"X-Upow-Client": "1.2.3.4"})
         assert any("state_version=3" in p for _, _, p, _ in calls)
         calls.clear()
-        code, _ = rt.forward("POST", "/api/work/submit", b"{}", {})
+        code, *_ = rt.forward("POST", "/api/work/submit", b"{}", {})
         post_calls = [c for c in calls if c[1] == "POST"]
         assert len(post_calls) == 1 and code == 502
 

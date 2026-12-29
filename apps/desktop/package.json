@@ -1,25 +1,28 @@
 {
   "name": "upow-desktop",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "svelte-check --tsconfig ./tsconfig.json && tsc --noEmit",
+    "check": "tsc --noEmit",
     "tauri": "tauri",
     "package:windows": "tauri build --no-bundle -- --locked",
     "installer:windows": "tauri build --bundles nsis --config src-tauri/installer.json -- --locked"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.5.0"
+    "@tauri-apps/api": "^2.5.0",
+    "@upow/network-model": "file:../../packages/network-model",
+    "@upow/ui": "file:../../packages/ui",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^5.0.3",
     "@tauri-apps/cli": "^2.5.0",
-    "svelte": "^5.28.0",
-    "svelte-check": "^4.1.6",
-    "tslib": "^2.8.1",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"
   }

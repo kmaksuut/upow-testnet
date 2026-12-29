@@ -307,7 +307,7 @@ pub struct MultisigSigEntry {
 
 /// Version 2 contract witness group supporting `SingleSig`, `Timelock` (CLTV/CSV),
 /// `k-of-n Multisig`, `HTLC` (SHA-256/SHA3-256 atomic swaps), and `RevocableDelay`
-/// (Lightning BOLT #3 penalty outputs).
+/// (U-PoW bilateral channel penalty outputs; incompatible with Bitcoin Lightning).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExtendedAuthGroup {
     SingleSig {
@@ -1577,5 +1577,173 @@ impl Block {
         };
         validate_block_structure(&blk)?;
         Ok(blk)
+    }
+}
+
+/// Canonical evidence-based classification decoded directly from a validated transaction body
+/// and its V1/V2 witness groups. Never infers policy from an owner commitment alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedTxEvidence {
+    pub tx_version: u16,
+    pub badges: Vec<String>,
+    pub witness_kind: String,
+    pub has_payment: bool,
+    pub has_burn: bool,
+    pub burn_atomic: u64,
+    pub fee_atomic: u64,
+    pub output_count: usize,
+    pub multisig_policy: Option<(u8, usize)>,
+    pub timelock_policy: Option<(String, u64)>,
+    pub htlc_kind: Option<String>,
+    pub channel_kind: Option<String>,
+}
+
+pub fn decode_tx_evidence(tx: &Transaction) -> DecodedTxEvidence {
+    let mut badges: Vec<String> = Vec::new();
+    let push_unique = |list: &mut Vec<String>, label: &str| {
+        if !list.iter().any(|x| x == label) {
+            list.push(label.to_string());
+        }
+    };
+    let mut multisig_policy = None;
+    let mut timelock_policy = None;
+    let mut htlc_kind = None;
+    let mut channel_kind = None;
+    let mut witness_kind = "v1_single_sig".to_string();
+
+    match &tx.body {
+        TxBody::Coinbase(cb) => {
+            push_unique(&mut badges, "Coinbase");
+            DecodedTxEvidence {
+                tx_version: cb.version,
+                badges,
+                witness_kind: "coinbase".into(),
+                has_payment: false,
+                has_burn: false,
+                burn_atomic: 0,
+                fee_atomic: 0,
+                output_count: cb.outputs.len(),
+                multisig_policy: None,
+                timelock_policy: None,
+                htlc_kind: None,
+                channel_kind: None,
+            }
+        }
+        TxBody::Normal(nb) => {
+            if nb.version == TX_VERSION_V2 && !tx.witness.extended.is_empty() {
+                witness_kind = "v2_extended".into();
+                for grp in &tx.witness.extended {
+                    match grp {
+                        ExtendedAuthGroup::SingleSig { .. } => {}
+                        ExtendedAuthGroup::Multisig { threshold, member_owners, .. } => {
+                            let label = format!("Multisig {}-of-{}", threshold, member_owners.len());
+                            push_unique(&mut badges, "Multisig");
+                            push_unique(&mut badges, &label);
+                            multisig_policy = Some((*threshold, member_owners.len()));
+                        }
+                        ExtendedAuthGroup::Timelock { lock_mode, lock_blocks, .. } => {
+                            let mode = if *lock_mode == LOCK_MODE_ABSOLUTE_HEIGHT { "absolute_height" } else { "relative_blocks" };
+                            push_unique(&mut badges, "Timelock");
+                            timelock_policy = Some((mode.into(), *lock_blocks));
+                        }
+                        ExtendedAuthGroup::HtlcClaim { .. } => {
+                            push_unique(&mut badges, "HTLC Claim");
+                            htlc_kind = Some("claim".into());
+                        }
+                        ExtendedAuthGroup::HtlcRefund { .. } => {
+                            push_unique(&mut badges, "HTLC Refund");
+                            htlc_kind = Some("refund".into());
+                        }
+                        ExtendedAuthGroup::RevocableRevoke { .. } => {
+                            push_unique(&mut badges, "Channel Settlement");
+                            channel_kind = Some("justice_revoke".into());
+                        }
+                        ExtendedAuthGroup::RevocableDelayed { .. } => {
+                            push_unique(&mut badges, "Revocable Delay");
+                            channel_kind = Some("unilateral_delayed".into());
+                        }
+                    }
+                }
+            }
+            let has_payment = !nb.outputs.is_empty();
+            let has_burn = nb.burn > 0;
+            if has_payment {
+                push_unique(&mut badges, "Transfer");
+                if nb.outputs.len() > 2 {
+                    push_unique(&mut badges, "Multi-output");
+                }
+            }
+            if has_burn {
+                push_unique(&mut badges, "Protocol Burn");
+            }
+            DecodedTxEvidence {
+                tx_version: nb.version,
+                badges,
+                witness_kind,
+                has_payment,
+                has_burn,
+                burn_atomic: nb.burn,
+                fee_atomic: nb.fee,
+                output_count: nb.outputs.len(),
+                multisig_policy,
+                timelock_policy,
+                htlc_kind,
+                channel_kind,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_v2_multisig_transfer_and_burn_badges_and_output_free_burn() {
+        let m_owners = vec![Hash384([1; 48]), Hash384([2; 48]), Hash384([3; 48])];
+        let tx = Transaction {
+            body: TxBody::Normal(NormalTxBody {
+                version: TX_VERSION_V2,
+                chain_id: Hash256::ZERO,
+                inputs: vec![TxInput {
+                    outpoint: OutPoint { txid: Hash384([9; 48]), output_index: 0 },
+                    auth_group_index: 0,
+                }],
+                outputs: vec![TxOutput { amount: 500, owner: Hash384([4; 48]) }],
+                fee: 2,
+                burn: 7,
+            }),
+            witness: TxWitness {
+                groups: Vec::new(),
+                extended: vec![ExtendedAuthGroup::Multisig {
+                    threshold: 2,
+                    member_owners: m_owners,
+                    signatures: Vec::new(),
+                }],
+            },
+        };
+        let ev = decode_tx_evidence(&tx);
+        assert_eq!(ev.tx_version, TX_VERSION_V2);
+        assert!(ev.has_payment && ev.has_burn);
+        assert_eq!(ev.multisig_policy, Some((2, 3)));
+        assert_eq!(ev.badges, vec!["Multisig", "Multisig 2-of-3", "Transfer", "Protocol Burn"]);
+
+        let burn_only = Transaction {
+            body: TxBody::Normal(NormalTxBody {
+                version: PROTOCOL_VERSION,
+                chain_id: Hash256::ZERO,
+                inputs: vec![TxInput {
+                    outpoint: OutPoint { txid: Hash384([8; 48]), output_index: 0 },
+                    auth_group_index: 0,
+                }],
+                outputs: Vec::new(),
+                fee: 1,
+                burn: 99_999_999,
+            }),
+            witness: TxWitness::empty(),
+        };
+        let bev = decode_tx_evidence(&burn_only);
+        assert!(!bev.has_payment && bev.has_burn);
+        assert_eq!(bev.badges, vec!["Protocol Burn"]);
     }
 }

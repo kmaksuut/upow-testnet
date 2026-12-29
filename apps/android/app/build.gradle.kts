@@ -12,6 +12,19 @@ android {
     ndkVersion = "27.1.12297006"
 
     buildFeatures { buildConfig = true }
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("directTestnet") {
+            dimension = "distribution"
+            buildConfigField("boolean", "MINING_ENABLED", "true")
+            buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"direct-testnet\"")
+        }
+        create("playStore") {
+            dimension = "distribution"
+            buildConfigField("boolean", "MINING_ENABLED", "false")
+            buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"play-store\"")
+        }
+    }
     defaultConfig {
         val gateway = providers.gradleProperty("gatewayHost").orElse("193.35.154.178").get()
         require(gateway.matches(Regex("[a-z0-9.-]+")))
@@ -24,8 +37,8 @@ android {
         applicationId = "local.upow.testnet1"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10002
-        versionName = "1.0.2"
+        versionCode = 10003
+        versionName = "1.0.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

@@ -27,7 +27,11 @@ def fetch(port, method, path, data=None, headers=None):
         body = response.read(LIMIT + 1)
         if len(body) > LIMIT or 300 <= response.status < 400:
             raise ValueError("invalid gateway response")
-        return response.status, body
+        resp_headers = {}
+        ra = response.getheader("Retry-After")
+        if ra:
+            resp_headers["Retry-After"] = ra
+        return response.status, body, resp_headers
     finally:
         conn.close()
 
@@ -46,7 +50,8 @@ class Router:
                 live = []
                 for port in self.ports:
                     try:
-                        status, body = self.request(port, "GET", "/readyz")
+                        res = self.request(port, "GET", "/readyz")
+                        status, body = res[0], res[1]
                         if status == 200 and json.loads(body).get("ready") is True:
                             live.append(port)
                     except (OSError, ValueError, AttributeError, http.client.HTTPException):
@@ -57,20 +62,22 @@ class Router:
 
     def forward(self, method, path, data, headers):
         if not ((method == "GET" and READ.fullmatch(path)) or (method == "POST" and path in WRITE)):
-            return 404, b'{"error":"route"}'
+            return 404, b'{"error":"route"}', {}
         for port in self.candidates():
             try:
-                status, body = self.request(port, method, path, data, headers)
+                res = self.request(port, method, path, data, headers)
+                status, body = res[0], res[1]
+                rheaders = res[2] if len(res) > 2 and isinstance(res[2], dict) else {}
                 if status < 500:
-                    return status, body
+                    return status, body, rheaders
             except (OSError, ValueError, http.client.HTTPException):
                 pass
             with self.lock:
                 self.expires = 0.0
             # Never auto-replay POST requests (avoid ambiguous duplicate commits).
             if method != "GET":
-                return 502, b'{"error":"outcome_unknown_check_status"}'
-        return 503, b'{"error":"no_ready_gateway"}'
+                return 502, b'{"error":"outcome_unknown_check_status"}', {}
+        return 503, b'{"error":"no_ready_gateway"}', {}
 
 
 def serve(ports, listen, public_edge=False):
@@ -103,12 +110,15 @@ def serve(ports, listen, public_edge=False):
             client_ip = self.headers.get("X-Upow-Client", "").strip()
             if client_ip:
                 headers["X-Upow-Client"] = client_ip
-            status, body = router.forward(self.command, self.path, data, headers)
+            status, body, rheaders = router.forward(self.command, self.path, data, headers)
             self.send_response(status)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            for hk, hv in rheaders.items():
+                if hk.lower() == "retry-after":
+                    self.send_header("Retry-After", str(hv))
             self.end_headers()
             self.wfile.write(body)
 

@@ -443,6 +443,12 @@ pub struct BlockDetailTxItem {
     pub transferred_atomic: String,
     pub fee_atomic: String,
     pub burn_atomic: String,
+    #[serde(default)]
+    pub tx_version: u16,
+    #[serde(default)]
+    pub witness_kind: String,
+    #[serde(default)]
+    pub badges: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -459,6 +465,27 @@ pub struct BlockDetailView {
     pub confirmations: u64,
     pub miner_owner_hex: Option<String>,
     pub reward_atomic: Option<String>,
+    /// Authoritative full-block totals independent of the returned transaction page.
+    #[serde(default)]
+    pub canonical: bool,
+    #[serde(default)]
+    pub totals_scope: String, // "full_block" | "indexed_metadata" | "body_unavailable"
+    #[serde(default)]
+    pub subsidy_atomic: Option<String>,
+    #[serde(default)]
+    pub total_fees_atomic: Option<String>,
+    #[serde(default)]
+    pub total_miner_payout_atomic: Option<String>,
+    #[serde(default)]
+    pub total_burned_atomic: Option<String>,
+    #[serde(default)]
+    pub burn_op_count: Option<usize>,
+    #[serde(default)]
+    pub net_supply_change_atomic: Option<String>,
+    #[serde(default)]
+    pub utilization_pct: Option<String>,
+    #[serde(default)]
+    pub relative_difficulty: Option<String>,
     pub transactions: Vec<BlockDetailTxItem>,
     pub next_offset: Option<usize>,
 }
@@ -2820,21 +2847,42 @@ fn store_actor_loop(
                     let pruned = store.is_block_pruned(&bid)?
                         || (raw_opt.is_none() && hi.header.height > 0 && hi.header.height <= store.pruned_below_height());
                     let cap = limit.clamp(1, 50);
+                    let rel_diff = hi.header.target.relative_difficulty().map(|(_, s)| s);
                     if let Some(raw) = raw_opt {
                         let raw_len = raw.len();
                         let blk = Block::decode(&raw)
                             .map_err(|e| NodeError::Network(format!("block decode: {e}")))?;
                         let spent_by_ord = store.get_block_spent_by_tx_ord(&bid).ok();
                         let tx_total = blk.transactions.len();
+                        // Compute authoritative full-block totals across ALL transactions (never one page!)
+                        let mut full_fees = 0u128;
+                        let mut full_burned = 0u128;
+                        let mut full_burn_ops = 0usize;
+                        let mut claimed_subsidy = 0u128;
+                        for (i, tx) in blk.transactions.iter().enumerate() {
+                            match &tx.body {
+                                TxBody::Coinbase(cb) if i == 0 => {
+                                    claimed_subsidy = u128::from(cb.claimed_subsidy);
+                                }
+                                TxBody::Normal(nb) => {
+                                    full_fees = full_fees.saturating_add(u128::from(nb.fee));
+                                    full_burned = full_burned.saturating_add(u128::from(nb.burn));
+                                    if nb.burn > 0 {
+                                        full_burn_ops += 1;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         let (miner_owner_hex, reward_atomic) = blk
                             .transactions
                             .first()
                             .and_then(|tx| match &tx.body {
                                 TxBody::Coinbase(cb) => {
-                                    let total: u64 = cb
+                                    let total: u128 = cb
                                         .outputs
                                         .iter()
-                                        .fold(0u64, |acc, o| acc.saturating_add(o.amount));
+                                        .fold(0u128, |acc, o| acc.saturating_add(u128::from(o.amount)));
                                     cb.outputs
                                         .first()
                                         .map(|o| (Some(o.owner.to_hex()), Some(total.to_string())))
@@ -2842,12 +2890,18 @@ fn store_actor_loop(
                                 _ => None,
                             })
                             .unwrap_or((None, None));
+                        let net_supply = (claimed_subsidy as i128).saturating_sub(full_burned as i128);
+                        let util_pct = format!(
+                            "{:.2}",
+                            (raw_len as f64) * 100.0 / (upow_primitives::MAX_BLOCK_BYTES as f64)
+                        );
                         let mut transactions = Vec::new();
                         for (ord, tx) in blk.transactions.iter().enumerate().skip(offset).take(cap) {
                             let Ok(body_bytes) = tx.body.encode() else {
                                 continue;
                             };
                             let tid = tx_id(&body_bytes).to_hex();
+                            let ev = upow_primitives::decode_tx_evidence(tx);
                             match &tx.body {
                                 TxBody::Coinbase(cb) => {
                                     let outs: Vec<(String, String)> = cb
@@ -2855,10 +2909,10 @@ fn store_actor_loop(
                                         .iter()
                                         .map(|o| (o.owner.to_hex(), o.amount.to_string()))
                                         .collect();
-                                    let amt: u64 = cb
+                                    let amt: u128 = cb
                                         .outputs
                                         .iter()
-                                        .fold(0u64, |acc, o| acc.saturating_add(o.amount));
+                                        .fold(0u128, |acc, o| acc.saturating_add(u128::from(o.amount)));
                                     transactions.push(BlockDetailTxItem {
                                         txid: tid,
                                         kind: "reward".into(),
@@ -2867,6 +2921,9 @@ fn store_actor_loop(
                                         transferred_atomic: amt.to_string(),
                                         fee_atomic: "0".into(),
                                         burn_atomic: "0".into(),
+                                        tx_version: ev.tx_version,
+                                        witness_kind: ev.witness_kind,
+                                        badges: ev.badges,
                                     });
                                 }
                                 TxBody::Normal(nb) => {
@@ -2898,20 +2955,28 @@ fn store_actor_loop(
                                         .iter()
                                         .map(|o| (o.owner.to_hex(), o.amount.to_string()))
                                         .collect();
-                                    let transferred: u64 = nb
+                                    let transferred: u128 = nb
                                         .outputs
                                         .iter()
                                         .filter(|o| !sender_owners.contains(&o.owner.to_hex()))
-                                        .map(|o| o.amount)
+                                        .map(|o| u128::from(o.amount))
                                         .sum();
+                                    let tx_kind = if nb.outputs.is_empty() && nb.burn > 0 {
+                                        "burn"
+                                    } else {
+                                        "transfer"
+                                    };
                                     transactions.push(BlockDetailTxItem {
                                         txid: tid,
-                                        kind: "transfer".into(),
+                                        kind: tx_kind.into(),
                                         sender_owners_hex: sender_owners,
                                         outputs,
                                         transferred_atomic: transferred.to_string(),
                                         fee_atomic: nb.fee.to_string(),
                                         burn_atomic: nb.burn.to_string(),
+                                        tx_version: ev.tx_version,
+                                        witness_kind: ev.witness_kind,
+                                        badges: ev.badges,
                                     });
                                 }
                             }
@@ -2933,9 +2998,55 @@ fn store_actor_loop(
                             tx_count: Some(tx_total),
                             confirmations,
                             miner_owner_hex,
-                            reward_atomic,
+                            reward_atomic: reward_atomic.clone(),
+                            canonical: on_active,
+                            totals_scope: "full_block".into(),
+                            subsidy_atomic: Some(claimed_subsidy.to_string()),
+                            total_fees_atomic: Some(full_fees.to_string()),
+                            total_miner_payout_atomic: reward_atomic,
+                            total_burned_atomic: Some(full_burned.to_string()),
+                            burn_op_count: Some(full_burn_ops),
+                            net_supply_change_atomic: Some(net_supply.to_string()),
+                            utilization_pct: Some(util_pct),
+                            relative_difficulty: rel_diff,
                             transactions,
                             next_offset,
+                        })
+                    } else if let Some(bm) = store.get_block_meta(&bid)? {
+                        let payout = u128::from(bm.reward_atomic);
+                        let fees = u128::from(bm.total_fees);
+                        let burned = u128::from(bm.total_burn);
+                        let subsidy = payout.saturating_sub(fees);
+                        let net = (subsidy as i128).saturating_sub(burned as i128);
+                        let util_pct = format!(
+                            "{:.2}",
+                            (bm.raw_bytes as f64) * 100.0 / (upow_primitives::MAX_BLOCK_BYTES as f64)
+                        );
+                        Ok(BlockDetailView {
+                            height: hi.header.height,
+                            block_id: bid.to_hex(),
+                            parent_id: hi.header.parent_id.to_hex(),
+                            timestamp: hi.header.timestamp,
+                            cum_work_hex: hex::encode(hi.cum_work.to_be_bytes_64()),
+                            target_hex: hex::encode(hi.header.target.0),
+                            pruned,
+                            raw_bytes: Some(bm.raw_bytes as usize),
+                            tx_count: Some(bm.tx_count as usize),
+                            confirmations,
+                            miner_owner_hex: bm.miner_owner.map(|o| o.to_hex()),
+                            reward_atomic: Some(payout.to_string()),
+                            canonical: on_active,
+                            totals_scope: "indexed_metadata".into(),
+                            subsidy_atomic: Some(subsidy.to_string()),
+                            total_fees_atomic: Some(fees.to_string()),
+                            total_miner_payout_atomic: Some(payout.to_string()),
+                            total_burned_atomic: Some(burned.to_string()),
+                            burn_op_count: None,
+                            net_supply_change_atomic: Some(net.to_string()),
+                            utilization_pct: Some(util_pct),
+                            relative_difficulty: rel_diff,
+                            transactions: Vec::new(),
+                            next_offset: None,
                         })
                     } else {
                         Ok(BlockDetailView {
@@ -2951,6 +3062,16 @@ fn store_actor_loop(
                             confirmations,
                             miner_owner_hex: None,
                             reward_atomic: None,
+                            canonical: on_active,
+                            totals_scope: "body_unavailable".into(),
+                            subsidy_atomic: None,
+                            total_fees_atomic: None,
+                            total_miner_payout_atomic: None,
+                            total_burned_atomic: None,
+                            burn_op_count: None,
+                            net_supply_change_atomic: None,
+                            utilization_pct: None,
+                            relative_difficulty: rel_diff,
                             transactions: Vec::new(),
                             next_offset: None,
                         })

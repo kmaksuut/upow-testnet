@@ -1,4 +1,4 @@
-# U-PoW 1.0.2 · Testnet (`UPOW-TESTNET-2`)
+# U-PoW 1.0.3 · Testnet Pre-Release (`UPOW-TESTNET-2`)
 
 **U-PoW** is an experimental, CPU-oriented Proof-of-Work blockchain using **Argon2d** (`128 MiB` scratchpad per worker) and **ML-DSA-44** (NIST FIPS 204 post-quantum signatures).
 
@@ -8,7 +8,7 @@
 
 | Parameter | Value |
 | --- | --- |
-| Release version | `1.0.2` |
+| Release version | `1.0.3` (local pre-release branch `release/1.0.3`; live VPS currently `1.0.2`) |
 | Network name | `UPOW-TESTNET-2` |
 | Chain ID (SHA3-256) | `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf` |
 | Genesis ID | `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6` |
@@ -28,6 +28,16 @@ upow-solo --payout-address ut21... --cpu-duty 25
 ```
 
 `upow-cli miner remote` supports the same `--gateway` / `UPOW_GATEWAY` default. No login, payment, or work token is required on public solo gateways.
+
+## Key Changes in 1.0.3
+
+- **Shared wallet planner v2**: `PlanIntent::{Send, MultiSend, Burn}`, locale-safe EN/TR decimals, exact framed v1 ceiling fees, 128-input fallback, manual Coin Control, `compute_max_plan`, zero-broadcast `simulate_plan`, address-free protocol `Burn`, formula-safe CSV export (`include_notes=false`), durable `TxJournal`, and network-scoped `AddressBook`.
+- **CLI v2 subcommands**: added `wallet prepare-multi-send`, `wallet prepare-burn`, and `wallet simulate`.
+- **Full-block accounting & V2 decoder**: authoritative block totals on `upow-node`, Desktop, and Explorer plus `Target256::relative_difficulty()` and `decode_tx_evidence`.
+- **Gateway & explorer hardening**: fixed TOCTOU lease-slot race in `pilot-gateway.py`, preserved `Retry-After` in `gateway_router.py`, fixed live defect `N1` (`work_per_second` parity), 128-bit supply counters, snapshot UTXO pagination, and React 19 UI packages (`packages/network-model`, `packages/ui`, `apps/explorer/ui`).
+- **Desktop Node Studio**: migrated off Svelte to React 19 + `packages/ui`, added 11 new 1.0.3 Tauri commands, and added `updater_policy.rs`.
+- **Android**: bumped to `1.0.3` (`versionCode = 10003`) and split `directTestnet` / `playStore` product flavors (`MINING_ENABLED=false` in `playStore`).
+- **Documentation & governance**: monochrome whitepaper PDF (`docs/whitepaper/upow-whitepaper-1.0.3.pdf`), `RELEASE-NOTES-1.0.3.md`, `LIVE-HEALTH.md`, `DEFENSIVE-CHECKS.md`, and `RELEASE-READINESS.md`. Mainnet verdict remains **No-go**.
 
 ## Key Changes in 1.0.2
 

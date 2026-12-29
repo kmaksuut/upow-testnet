@@ -1,10 +1,10 @@
-# U-PoW 1.0.2 Integration & Operator Guide
+# U-PoW 1.0.3 Integration & Operator Guide
 
 ## 1. Network Identity (`UPOW-TESTNET-2`)
 
 - **Network**: `UPOW-TESTNET-2` (Testnet only; no real-money value; Mainnet is not launched)
 - **Downloads**: [U-PoW 1.0.2 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.2) (always use the explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` downloads are incompatible with `UPOW-TESTNET-2`)
-- **Version**: `1.0.2` (wire protocol version remains `1`; P2P magic changed to `UPT2`)
+- **Version**: `1.0.3` pre-release on local branch `release/1.0.3` (wire protocol version remains `1`; P2P magic `UPT2`; consensus compatible with `1.0.2`)
 - **Chain ID**: `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf`
 - **Genesis ID**: `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6`
 - **Genesis timestamp**: `1798502400` (`2026-12-29T00:00:00Z`)
@@ -49,6 +49,8 @@ Only user-authorized foreground CPU mining is supported. Never enable automatic 
 
 ## 4. Public vs Loopback Endpoints
 
+- **Standalone CLI v2 wallet commands** (`1.0.3`): `upow-cli wallet prepare-multi-send --wallet-file wallet.json --api http://127.0.0.1:14202 --recipient ut21...:1.5 --out-plan plan.json`, `upow-cli wallet prepare-burn --wallet-file wallet.json --api http://127.0.0.1:14202 --amount 0.5 --out-plan burn.json`, and `upow-cli wallet simulate --wallet-file wallet.json --api http://127.0.0.1:14202 --plan plan.json`.
+- **Monochrome whitepaper & reports**: `docs/whitepaper/upow-whitepaper-1.0.3.pdf` (rebuilt via `python docs/whitepaper/build_whitepaper.py`), `LIVE-HEALTH.md`, `DEFENSIVE-CHECKS.md`, and `RELEASE-READINESS.md`.
 - **Public gateway routes** (behind TLS reverse proxy): `GET /api/pilot-status`, `GET /api/network/hashrate`, `GET /api/wallet/{owner}/summary`, `GET /api/wallet/{owner}/utxos`, `GET /api/tx/{txid}`, `POST /api/tx/submit-signed`, `POST /api/work/lease`, `POST /api/work/submit`.
 - **Browser work routes** (Explorer same-origin only, no wildcard CORS): `POST /api/browser-work/lease`, `POST /api/browser-work/submit`, `GET /api/browser-work/status`.
 - **Loopback node API** (`127.0.0.1:14202` only — never expose directly to the internet): `/v1/status`, `/v1/network/hashrate`, `/v1/blocks/recent`, `/v1/owners/{owner}/utxos`, `/v1/owners/{owner}/activity`, `/v1/tx/{txid}/status`, `/v1/tx/submit`.

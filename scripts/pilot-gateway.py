@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-GATEWAY_VERSION = "1.0.2"
+GATEWAY_VERSION = "1.0.3"
 EXPECTED_NETWORK = "UPOW-TESTNET-2"
 EXPECTED_CHAIN_ID = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf"
 EXPECTED_GENESIS_ID = "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6"
@@ -582,6 +582,12 @@ def make_handler(
                         self._send_json(400, {"error": "invalid_state_version"})
                         return
                 try:
+                    req_offset = max(0, int(qs.get("offset", ["0"])[0]))
+                    req_limit = max(1, min(256, int(qs.get("limit", ["128"])[0])))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_pagination"})
+                    return
+                try:
                     snap = self._fetch_owner_utxos(owner_hex, req_tip, req_sv)
                     if snap is None:
                         self._send_json(409, {"error": "pinned_state_moved", "fetched_at_utc": now_utc})
@@ -591,6 +597,8 @@ def make_handler(
                     _, mp = self._fetch_node("/v1/mempool/status")
                     if mp.get("tip_id") != pinned_tip:
                         mp = {}
+                    page_utxos = utxos[req_offset:req_offset + req_limit]
+                    next_off = req_offset + len(page_utxos) if req_offset + len(page_utxos) < len(utxos) else None
                     self._send_json(200, {
                         "schema": "upow-remote-utxos-v2",
                         "source_node_id": node_id,
@@ -609,7 +617,12 @@ def make_handler(
                         "min_fee_per_byte_num": mp.get("min_fee_per_byte_num", 0),
                         "min_fee_per_byte_den": mp.get("min_fee_per_byte_den", 1),
                         "owner_hex": owner_hex,
-                        "utxos": utxos,
+                        "utxos": page_utxos,
+                        "offset": req_offset,
+                        "limit": req_limit,
+                        "next_offset": next_off,
+                        "total_confirmed_atomic": str(total_atomic),
+                        "immature_atomic": str(immature_atomic),
                         "candidate_subset": count > len(utxos),
                         "utxo_count": count,
                     })
@@ -800,7 +813,8 @@ def make_handler(
                         return
                     lease_secs = max(5, min(60, int(body.get("lease_secs", 30))))
                     nonce_span = max(1, min(1024, int(body.get("nonce_span", 64))))
-                    # Enforce fair per-client & global lease limits (NO silent FIFO eviction, K09-K12)
+                    # Reserve a placeholder slot atomically under state_lock BEFORE IPC (prevents TOCTOU race!)
+                    placeholder = f"__pending__{secrets.token_hex(12)}"
                     with state_lock:
                         if len(leases) >= max_global_leases:
                             self._send_json(
@@ -817,16 +831,23 @@ def make_handler(
                                 extra_headers={"Retry-After": "2"},
                             )
                             return
+                        leases[placeholder] = (client, now + 15.0, "")
+                    promoted = False
                     try:
                         ms = self._call_work_ipc({"type": "get_node_mining_status"})
                         if ms.get("type") != "node_mining_status":
                             self._send_json(503, {"error": "node_status_unavailable"})
                             return
-                        if ms.get("syncing") or not ms.get("ready"):
-                            self._send_json(503, {"error": "node_syncing"})
+                        ready_reason = str(ms.get("ready_reason") or "").strip()
+                        if int(ms.get("peer_count", 1)) <= 0 or ready_reason == "no_connected_peers":
+                            self._send_json(503, {"error": "no_connected_peers", "reason": "no_connected_peers"})
                             return
-                        if int(ms.get("peer_count", 1)) <= 0:
-                            self._send_json(503, {"error": "no_peers"})
+                        if ready_reason == "storage_not_ready":
+                            self._send_json(503, {"error": "storage_not_ready", "reason": "storage_not_ready"})
+                            return
+                        if ms.get("syncing") or not ms.get("ready"):
+                            reason = ready_reason if ready_reason and ready_reason != "ready" else "syncing_candidate_branch"
+                            self._send_json(503, {"error": reason, "reason": reason})
                             return
                         job_resp = self._call_work_ipc({
                             "type": "get_mining_job",
@@ -879,10 +900,16 @@ def make_handler(
                             "token_expires_at_unix": tok_exp,
                         })
                         with state_lock:
-                            leases[opaque_handle] = (client, now + lease_secs, real_job_id)
+                            leases.pop(placeholder, None)
+                            leases[opaque_handle] = (client, time.monotonic() + lease_secs, real_job_id)
+                            promoted = True
                         self._send_json(200, out_job)
                     except Exception:
                         self._send_json(503, {"error": "work_provider_unavailable"})
+                    finally:
+                        if not promoted:
+                            with state_lock:
+                                leases.pop(placeholder, None)
                     return
 
                 # /api/work/submit

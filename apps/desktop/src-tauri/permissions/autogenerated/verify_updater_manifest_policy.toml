@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-verify-updater-manifest-policy"
+description = "Enables the verify_updater_manifest_policy command without any pre-configured scope."
+commands.allow = ["verify_updater_manifest_policy"]
+
+[[permission]]
+identifier = "deny-verify-updater-manifest-policy"
+description = "Denies the verify_updater_manifest_policy command without any pre-configured scope."
+commands.deny = ["verify_updater_manifest_policy"]

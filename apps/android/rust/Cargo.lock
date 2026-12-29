@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "upow-android"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "hex",
  "serde",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "upow-consensus"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "sha3",
  "thiserror",
@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "upow-crypto"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "fips204",
  "sha3",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "upow-ipc"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "hex",
  "rand",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "upow-miner"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "hex",
  "serde",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "upow-pow"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "argon2",
  "thiserror",
@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "upow-primitives"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "hex",
  "thiserror",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "upow-wallet"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "aes-gcm",
  "argon2",

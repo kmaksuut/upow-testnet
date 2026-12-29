@@ -1,122 +1,319 @@
-"use strict";
+// U-PoW 1.0.3 Resilient Solo Mining Web Worker (UPOW-TESTNET-2).
+// - Preserves lossless u64 decimal string nonces (K08).
+// - Distinguishes 429 (honoring Retry-After), 409 (tip changed), 5xx/offline/timeout (bounded backoff 1,2,4,8,16,30s + jitter).
+// - Never auto-repeats POST /submit on ambiguous timeout (records uncertain outcome).
+// - Immediate hard stop on wrong network/chain_id/payout, invalid PoW header, OOM, or explicit Stop message.
 const CHAIN_ID = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf";
-const GENESIS_ID = "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6";
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let abortCtrl = null;
+let stopped = true;
+let sessionGen = 0;
 
-async function request(route, body) {
-  const response = await fetch("/api/browser-work/" + route, {
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function backoffMs(attempt, retryAfterHeader) {
+  const ra = Number.parseInt(retryAfterHeader || "", 10);
+  const baseTable = [1000, 2000, 4000, 8000, 16000, 30000];
+  const base = baseTable[Math.min(attempt, baseTable.length - 1)];
+  const jitter = Math.floor(Math.random() * 400);
+  const minServer = Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 60000) : 0;
+  return Math.max(base + jitter, minServer);
+}
+
+async function postWork(path, body, signal) {
+  const r = await fetch(`/api/browser-work/${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15000),
-    redirect: "error",
+    signal,
     cache: "no-store",
   });
-  if (response.status === 409) return null;
-  if (!response.ok) {
-    const msgs = {
-      400: "Invalid address or candidate.",
-      403: "Cross-origin or unauthorized browser work request.",
-      429: "Provider busy. Backing off — try again shortly.",
-    };
-    throw Error(msgs[response.status] || "Work provider unavailable. Check node synchronization.");
+  const retryAfter = r.headers.get("Retry-After");
+  let data = {};
+  try {
+    data = await r.json();
+  } catch {
+    data = {};
   }
-  return response.json();
+  return { status: r.status, ok: r.ok, data, retryAfter };
+}
+
+function hexBytes(hex) {
+  if (typeof hex !== "string" || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error("invalid_hex");
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
 }
 
 function parseLosslessU64(val) {
-  const s = String(val ?? "");
-  if (!/^(0|[1-9][0-9]{0,19})$/.test(s)) throw Error("Invalid unsigned decimal nonce.");
+  const s = String(val ?? "").trim();
+  if (!/^\d+$/.test(s)) throw new Error("invalid_nonce_str");
   const n = BigInt(s);
-  if (n < 0n || n >= 2n ** 64n) throw Error("Nonce out of uint64 range.");
+  if (n < 0n || n > 18446744073709551615n) throw new Error("nonce_out_of_range");
   return n;
 }
 
-function check(job, address) {
-  const h = job.header_hex;
-  const ns = parseLosslessU64(job.nonce_start_str ?? job.nonce_start);
-  const nc = parseLosslessU64(job.nonce_count_str ?? job.nonce_count);
-  if (
-    job.chain_id_hex !== CHAIN_ID ||
-    job.genesis_id_hex !== GENESIS_ID ||
-    job.payout_address !== address ||
-    !/^[a-f0-9]{468}$/.test(h) ||
-    h.slice(4, 68) !== CHAIN_ID ||
-    h.slice(100, 196) !== job.parent_id_hex ||
-    h.slice(388, 452) !== job.expected_target_hex ||
-    !Number.isSafeInteger(job.height) ||
-    nc < 1n || nc > 1024n ||
-    ns + nc > 2n ** 64n ||
-    !Number.isSafeInteger(job.expires_at_unix) ||
-    job.expires_at_unix * 1000 <= Date.now() ||
-    job.expires_at_unix * 1000 > Date.now() + 125000
-  ) {
-    throw Error("Invalid or expired work lease. Verify your clock and provider.");
-  }
-  const bytes = Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
-  if (new DataView(bytes.buffer).getBigUint64(34, true) !== BigInt(job.height)) {
-    throw Error("Inconsistent block height in leased header.");
-  }
-  return { bytes, nonceStart: ns, nonceCount: Number(nc) };
-}
-
-async function loadWasm() {
-  const url = "/mine/miner.wasm";
-  if (typeof WebAssembly.instantiateStreaming === "function") {
+async function loadMinerWasm() {
+  const resp = await fetch("/mine/miner.wasm", { cache: "no-store" });
+  if (!resp.ok) throw new Error(`wasm_http_${resp.status}`);
+  if (WebAssembly.instantiateStreaming) {
     try {
-      return await WebAssembly.instantiateStreaming(fetch(url), {});
+      return (await WebAssembly.instantiateStreaming(resp.clone(), {})).instance.exports;
     } catch {
-      // Fall back to arrayBuffer() when MIME or streaming fails
+      // Fallback for proxies omitting application/wasm
     }
   }
-  const resp = await fetch(url);
-  if (!resp.ok) throw Error("Failed to download miner WASM module.");
-  const buf = await resp.arrayBuffer();
-  return WebAssembly.instantiate(buf, {});
+  return (await WebAssembly.instantiate(await resp.arrayBuffer(), {})).instance.exports;
 }
 
-async function mine({ address, duty }) {
-  if (![25, 50, 75].includes(duty)) throw Error("Invalid duty setting.");
-  const result = await loadWasm();
-  const wasm = result.instance.exports;
-  const start = performance.now();
+self.onmessage = async ({ data }) => {
+  if (data.type === "stop") {
+    stopped = true;
+    sessionGen++;
+    abortCtrl?.abort();
+    return;
+  }
+  if (data.type === "freeze") {
+    abortCtrl?.abort();
+    return;
+  }
+  if (data.type !== "start") return;
+
+  stopped = false;
+  const myGen = ++sessionGen;
+  abortCtrl = new AbortController();
+  const duty = Math.min(85, Math.max(10, Number(data.duty) || 50));
+  const address = String(data.address || "").trim();
+
+  let wasm;
+  try {
+    wasm = await loadMinerWasm();
+  } catch (e) {
+    if (myGen === sessionGen) {
+      postMessage({ type: "fatal", error: "Failed to load Argon2d WebAssembly worker.", detail: String(e) });
+    }
+    return;
+  }
+
   let attempts = 0;
   let wins = 0;
-  while (true) {
-    const job = await request("lease", { payout_address: address, nonce_span: 64, lease_secs: 30 });
-    if (!job) {
-      await wait(1000);
+  let staleCount = 0;
+  let expiredCount = 0;
+  let rejectedCount = 0;
+  let uncertainCount = 0;
+  let retryAttempt = 0;
+  const startedAt = performance.now();
+
+  while (!stopped && myGen === sessionGen) {
+    if (abortCtrl.signal.aborted) {
+      abortCtrl = new AbortController();
+    }
+    const reqStart = performance.now();
+    let res;
+    try {
+      res = await postWork(
+        "lease",
+        { payout_address: address, nonce_span: 64, lease_secs: 30 },
+        abortCtrl.signal
+      );
+    } catch (e) {
+      if (stopped || myGen !== sessionGen) break;
+      const delay = backoffMs(retryAttempt++, null);
+      postMessage({
+        type: "status",
+        state: "reconnecting",
+        lastError: "Network timeout or offline",
+        nextRetryMs: delay,
+        attempts, wins, staleCount, expiredCount, rejectedCount, uncertainCount,
+      });
+      await sleepAbortable(delay, abortCtrl.signal);
       continue;
     }
-    const { bytes, nonceStart, nonceCount } = check(job, address);
-    new Uint8Array(wasm.memory.buffer, wasm.header_ptr(), 234).set(bytes);
-    postMessage({ height: job.height, status: "Mining · " + duty + "% duty · One worker" });
-    for (let i = 0; i < nonceCount && Date.now() < job.expires_at_unix * 1000; i++) {
-      const nonce = nonceStart + BigInt(i);
-      const before = performance.now();
-      const found = wasm.attempt(nonce);
-      const elapsed = performance.now() - before;
-      if (found === -2) throw Error("Could not allocate 128 MiB Argon2d workspace.");
-      if (found === -3) throw Error("Chain ID mismatch (expected UPOW-TESTNET-2).");
-      if (found < 0) throw Error("Proof engine rejected the header or target.");
-      attempts++;
-      postMessage({ attempts, rate: ((attempts * 1000) / (performance.now() - start)).toFixed(2) });
-      if (found === 1 && Date.now() < job.expires_at_unix * 1000) {
-        const reply = await request("submit", { job_id: job.job_id, nonce_str: String(nonce), nonce: String(nonce) });
-        if (reply?.status === "committed") wins++;
-        postMessage({
-          wins,
-          receipt: "Block height " + job.height + " · " + (reply?.status || "expired") + " · Check the explorer for inclusion.",
-        });
-        await wait(Math.max(500, elapsed * (100 / duty - 1)));
+
+    if (stopped || myGen !== sessionGen) break;
+    const latencyMs = Math.round(performance.now() - reqStart);
+
+    if (res.status === 429) {
+      const delay = backoffMs(retryAttempt++, res.retryAfter);
+      postMessage({
+        type: "status",
+        state: "reconnecting",
+        lastError: res.data?.error || "Rate limited (429)",
+        nextRetryMs: delay,
+        latencyMs,
+        attempts, wins, staleCount, expiredCount, rejectedCount, uncertainCount,
+      });
+      await sleepAbortable(delay, abortCtrl.signal);
+      continue;
+    }
+    if (res.status === 409) {
+      expiredCount++;
+      postMessage({
+        type: "status",
+        state: "waiting_work",
+        lastError: res.data?.error || "Tip changed (409)",
+        nextRetryMs: 400,
+        latencyMs,
+        attempts, wins, staleCount, expiredCount, rejectedCount, uncertainCount,
+      });
+      await sleepAbortable(400, abortCtrl.signal);
+      continue;
+    }
+    if (res.status >= 500) {
+      const delay = backoffMs(retryAttempt++, res.retryAfter);
+      const reason = res.data?.reason || res.data?.error || `Provider busy (${res.status})`;
+      const uiState = reason === "no_connected_peers" ? "waiting_peers"
+        : reason === "syncing_candidate_branch" ? "syncing"
+        : "reconnecting";
+      postMessage({
+        type: "status",
+        state: uiState,
+        lastError: reason,
+        nextRetryMs: delay,
+        latencyMs,
+        attempts, wins, staleCount, expiredCount, rejectedCount, uncertainCount,
+      });
+      await sleepAbortable(delay, abortCtrl.signal);
+      continue;
+    }
+    if (!res.ok) {
+      postMessage({
+        type: "fatal",
+        error: res.data?.error || `Rejected (${res.status})`,
+        detail: res.data?.detail || "",
+      });
+      break;
+    }
+
+    retryAttempt = 0;
+    const job = res.data;
+    if (job.chain_id_hex !== CHAIN_ID) {
+      postMessage({ type: "fatal", error: "Wrong network chain_id from work provider." });
+      break;
+    }
+    if (job.payout_address && job.payout_address !== address) {
+      postMessage({ type: "fatal", error: "Provider returned mismatched payout address." });
+      break;
+    }
+
+    let hdr, startNonce, nonceCount;
+    try {
+      hdr = hexBytes(job.header_hex);
+      if (hdr.length !== 234) throw new Error("header_len");
+      startNonce = parseLosslessU64(job.nonce_start_str ?? job.nonce_start);
+      nonceCount = parseLosslessU64(job.nonce_count_str ?? job.nonce_count);
+    } catch {
+      postMessage({ type: "fatal", error: "Malformed mining job payload." });
+      break;
+    }
+
+    const mem = new Uint8Array(wasm.memory.buffer);
+    mem.set(hdr, wasm.header_ptr());
+    const expiresMs = (Number(job.expires_at_unix) || 0) * 1000;
+    const nowUnixMs = Date.now();
+    const leaseLeftMs = expiresMs > nowUnixMs ? expiresMs - nowUnixMs : 28000;
+    const deadline = performance.now() + Math.min(leaseLeftMs, 28000);
+
+    postMessage({
+      type: "job",
+      height: job.height,
+      jobId: job.job_id,
+      leaseExpiresAtMs: Date.now() + Math.min(leaseLeftMs, 28000),
+      latencyMs,
+      provider: job.source_node_id || "default",
+    });
+
+    let foundNonce = null;
+    for (let i = 0n; i < nonceCount && !stopped && myGen === sessionGen && !abortCtrl.signal.aborted; i++) {
+      if (performance.now() >= deadline) {
+        expiredCount++;
         break;
       }
-      await wait(Math.max(15, elapsed * (100 / duty - 1)));
+      const nonce = startNonce + i;
+      const t0 = performance.now();
+      const code = wasm.attempt(nonce);
+      const elapsed = Math.max(1, performance.now() - t0);
+      attempts++;
+
+      if (code === -2) {
+        postMessage({ type: "fatal", error: "Insufficient memory for 128 MiB Argon2d workspace." });
+        stopped = true;
+        break;
+      }
+      if (code === -3) {
+        postMessage({ type: "fatal", error: "Wrong network chain_id inside WASM worker." });
+        stopped = true;
+        break;
+      }
+      if (code < 0) {
+        postMessage({ type: "fatal", error: "Invalid header inside WASM worker." });
+        stopped = true;
+        break;
+      }
+      if (code === 1) {
+        foundNonce = nonce;
+        break;
+      }
+
+      const hps = attempts / Math.max(0.001, (performance.now() - startedAt) / 1000);
+      postMessage({
+        type: "progress",
+        state: "mining",
+        attempts,
+        hps,
+        wins,
+        staleCount,
+        expiredCount,
+        rejectedCount,
+        uncertainCount,
+        height: job.height,
+        latencyMs,
+      });
+
+      const restMs = Math.max(10, Math.round(elapsed * ((100 - duty) / duty)));
+      await sleepAbortable(restMs, abortCtrl.signal);
+    }
+
+    if (stopped || myGen !== sessionGen) break;
+    if (foundNonce !== null) {
+      // NEVER auto-repeat submit POST on timeout (records uncertain outcome).
+      try {
+        const sub = await postWork(
+          "submit",
+          { job_id: job.job_id, nonce_str: foundNonce.toString() },
+          abortCtrl.signal
+        );
+        const st = sub.data?.status || "";
+        if (sub.ok && (st === "committed" || st === "already_committed")) {
+          if (st === "committed") wins++;
+          postMessage({ type: "candidate", outcome: st, height: job.height, nonceStr: foundNonce.toString(), wins });
+        } else if (st === "stale_job" || st === "lease_expired" || st === "expired_or_unknown_job") {
+          staleCount++;
+          postMessage({ type: "candidate", outcome: st, height: job.height, nonceStr: foundNonce.toString(), staleCount });
+        } else {
+          rejectedCount++;
+          postMessage({ type: "candidate", outcome: st || `http_${sub.status}`, height: job.height, nonceStr: foundNonce.toString(), rejectedCount });
+        }
+      } catch {
+        uncertainCount++;
+        postMessage({ type: "candidate", outcome: "outcome_unknown", height: job.height, nonceStr: foundNonce.toString(), uncertainCount });
+      }
     }
   }
-}
 
-self.onmessage = ({ data }) => {
-  self.onmessage = null;
-  mine(data).catch((err) => postMessage({ error: "Stopped · " + err.message }));
+  postMessage({ type: "stopped", attempts, wins, staleCount, expiredCount, rejectedCount, uncertainCount });
 };

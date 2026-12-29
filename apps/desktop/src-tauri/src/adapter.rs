@@ -724,7 +724,7 @@ pub async fn fetch_chain_block_detail(
     let (code, body) = http_loopback_raw(
         cfg.api_addr,
         "GET",
-        &format!("/v1/blocks/{q}/detail"),
+        &format!("/v1/blocks/{q}/detail?offset=0&limit=50"),
         None,
         None,
         b"",
@@ -735,8 +735,8 @@ pub async fn fetch_chain_block_detail(
         return Err(format_http_error(code, &body));
     }
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let mut sum_fees = 0u128;
-    let mut sum_burn = 0u128;
+    let mut page_fees = 0u128;
+    let mut page_burn = 0u128;
     let transactions = v["transactions"]
         .as_array()
         .map(|arr| {
@@ -758,11 +758,11 @@ pub async fn fetch_chain_block_detail(
                     let in_count = sender_addresses.len();
                     let fee_s = tx["fee_atomic"].as_str().unwrap_or("0").to_string();
                     let burn_s = tx["burn_atomic"].as_str().unwrap_or("0").to_string();
-                    sum_fees = sum_fees.saturating_add(fee_s.parse::<u128>().unwrap_or(0));
-                    sum_burn = sum_burn.saturating_add(burn_s.parse::<u128>().unwrap_or(0));
+                    page_fees = page_fees.saturating_add(fee_s.parse::<u128>().unwrap_or(0));
+                    page_burn = page_burn.saturating_add(burn_s.parse::<u128>().unwrap_or(0));
                     BlockDetailTxItemDto {
                         txid: tx["txid"].as_str().unwrap_or("").into(),
-                        is_coinbase: tx["kind"].as_str() == Some("coinbase"),
+                        is_coinbase: tx["kind"].as_str() == Some("coinbase") || tx["kind"].as_str() == Some("reward"),
                         fee_atomic: fee_s,
                         burn_atomic: burn_s,
                         input_count: in_count,
@@ -775,6 +775,15 @@ pub async fn fetch_chain_block_detail(
                 .collect()
         })
         .unwrap_or_default();
+    // Always prefer authoritative full-block totals from the node; never report a partial page as a full block!
+    let total_fees_atomic = v["total_fees_atomic"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| if v["next_offset"].is_null() { page_fees.to_string() } else { "unavailable".into() });
+    let total_burn_atomic = v["total_burned_atomic"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| if v["next_offset"].is_null() { page_burn.to_string() } else { "unavailable".into() });
     Ok(BlockDetailDto {
         height: v["height"].as_u64().unwrap_or(0),
         block_id: v["block_id"].as_str().unwrap_or("").into(),
@@ -785,8 +794,8 @@ pub async fn fetch_chain_block_detail(
         target_hex: v["target_hex"].as_str().unwrap_or("").into(),
         work_hex: v["cum_work_hex"].as_str().unwrap_or("").into(),
         tx_count: v["tx_count"].as_u64().unwrap_or(0) as usize,
-        total_fees_atomic: sum_fees.to_string(),
-        total_burn_atomic: sum_burn.to_string(),
+        total_fees_atomic,
+        total_burn_atomic,
         transactions,
     })
 }
@@ -1130,12 +1139,17 @@ pub fn verify_signed_packet_against_plan(
     if plan.chain_id_hex != expected_chain.to_hex() {
         return Err("plan chain_id does not match UPOW-TESTNET-2".into());
     }
-    let recipient_owner = decode_owner_address(AddressNetwork::active(), &plan.recipient_address)
-        .map_err(|e| format!("invalid plan recipient address: {e}"))?;
-    let plan_recipient_hex = Hash384::from_hex(&plan.recipient_owner_hex)
-        .map_err(|e| format!("invalid plan recipient_owner_hex: {e}"))?;
-    if recipient_owner != plan_recipient_hex {
-        return Err("plan recipient address does not match recipient_owner_hex".into());
+    let recs = plan.effective_recipients().map_err(|e| e.to_string())?;
+    let mut expected_outputs: Vec<(Hash384, u64)> = Vec::with_capacity(recs.len() + 1);
+    for r in &recs {
+        let ro = decode_owner_address(AddressNetwork::active(), &r.address)
+            .map_err(|e| format!("invalid plan recipient address: {e}"))?;
+        let rh = Hash384::from_hex(&r.owner_hex)
+            .map_err(|e| format!("invalid plan recipient_owner_hex: {e}"))?;
+        if ro != rh {
+            return Err("plan recipient address does not match recipient_owner_hex".into());
+        }
+        expected_outputs.push((ro, r.amount));
     }
     let sender_owner = Hash384::from_hex(&plan.change_owner_hex)
         .map_err(|e| format!("invalid plan change_owner_hex: {e}"))?;
@@ -1190,8 +1204,7 @@ pub fn verify_signed_packet_against_plan(
         });
     }
 
-    // Exact outputs binding (recipient + optional change; NO extra or missing outputs!)
-    let mut expected_outputs = vec![(recipient_owner, plan.send_amount)];
+    // Exact outputs binding (all recipients + optional change; 0 outputs for full Burn!)
     if plan.change_amount > 0 {
         expected_outputs.push((sender_owner, plan.change_amount));
     }

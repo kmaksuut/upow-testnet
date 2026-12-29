@@ -484,6 +484,9 @@ class MainActivity : Activity() {
                         setPadding(0, dp(2), 0, 0)
                     },
                 )
+                if (idx == 1 && !BuildConfig.MINING_ENABLED) {
+                    visibility = View.GONE
+                }
                 setOnClickListener { selectTab(idx) }
             }
             tabButtons.add(btn)
@@ -493,6 +496,11 @@ class MainActivity : Activity() {
     }
 
     private fun selectTab(index: Int) {
+        if (index == 1 && !BuildConfig.MINING_ENABLED) {
+            Toast.makeText(this, "On-device mining is excluded from the Play Store build.", Toast.LENGTH_SHORT).show()
+            activeTab = 0
+            return
+        }
         activeTab = index
         tabPages.forEachIndexed { i, page ->
             page.visibility = if (i == index) View.VISIBLE else View.GONE
@@ -1845,6 +1853,10 @@ class MainActivity : Activity() {
     // Mining Actions
     // -------------------------------------------------------------------------
     private fun startRemoteMiner() {
+        if (!BuildConfig.MINING_ENABLED) {
+            minerFeedback.text = "On-device mining is disabled in this distribution flavor."
+            return
+        }
         if (remoteMinerActive || remoteMinerThread?.isAlive == true) return
         if (!singleMinerCheck.isChecked) {
             minerFeedback.text = "Confirm only one miner is active before starting."

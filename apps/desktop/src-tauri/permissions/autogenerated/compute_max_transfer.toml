@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-compute-max-transfer"
+description = "Enables the compute_max_transfer command without any pre-configured scope."
+commands.allow = ["compute_max_transfer"]
+
+[[permission]]
+identifier = "deny-compute-max-transfer"
+description = "Denies the compute_max_transfer command without any pre-configured scope."
+commands.deny = ["compute_max_transfer"]

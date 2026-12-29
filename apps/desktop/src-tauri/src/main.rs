@@ -3,6 +3,7 @@
 mod adapter;
 mod launcher;
 mod secure_store;
+mod updater_policy;
 mod wallet_manager;
 
 use std::path::PathBuf;
@@ -577,6 +578,166 @@ fn check_timelock_eligibility(
     descriptor.eligibility(created_height, current_tip_height, current_tip_unix)
 }
 
+#[tauri::command]
+async fn list_contacts(state: tauri::State<'_, AppState>) -> Result<Vec<upow_wallet::ContactEntry>, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let book = upow_wallet::AddressBook::load_or_empty(&data_dir.join("contacts.json")).map_err(|e| e.to_string())?;
+    Ok(book.contacts)
+}
+
+#[tauri::command]
+async fn save_contact(
+    state: tauri::State<'_, AppState>,
+    id: Option<String>,
+    label: String,
+    address: String,
+    note: Option<String>,
+) -> Result<upow_wallet::ContactEntry, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let path = data_dir.join("contacts.json");
+    let mut book = upow_wallet::AddressBook::load_or_empty(&path).map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let entry = book.upsert(upow_wallet::AddressNetwork::active(), id, &label, &address, note, now).map_err(|e| e.to_string())?;
+    book.save_atomic(&path).map_err(|e| e.to_string())?;
+    Ok(entry)
+}
+
+#[tauri::command]
+async fn delete_contact(state: tauri::State<'_, AppState>, id: String) -> Result<bool, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let path = data_dir.join("contacts.json");
+    let mut book = upow_wallet::AddressBook::load_or_empty(&path).map_err(|e| e.to_string())?;
+    let removed = book.remove(&id);
+    book.save_atomic(&path).map_err(|e| e.to_string())?;
+    Ok(removed)
+}
+
+#[tauri::command]
+async fn list_tx_journal(state: tauri::State<'_, AppState>) -> Result<Vec<upow_wallet::JournalEntry>, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let j = upow_wallet::TxJournal::load_or_empty(&data_dir.join("tx_journal.json")).map_err(|e| e.to_string())?;
+    Ok(j.entries)
+}
+
+#[tauri::command]
+async fn abandon_draft_tx(state: tauri::State<'_, AppState>, approval_key: String) -> Result<(), String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let path = data_dir.join("tx_journal.json");
+    let mut j = upow_wallet::TxJournal::load_or_empty(&path).map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    j.abandon_draft(&approval_key, now).map_err(|e| e.to_string())?;
+    j.save_atomic(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn compute_max_transfer(
+    state: tauri::State<'_, AppState>,
+    sender_address: String,
+    intent: String,
+) -> Result<upow_wallet::MaxTransferEstimate, String> {
+    let cfg = current_cfg(&state).await?;
+    let sender = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim()).map_err(|e| e.to_string())?;
+    let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_all_owner_utxos(cfg.api_addr, sender).await?;
+    let plan_intent = if intent == "burn" { upow_wallet::PlanIntent::Burn } else { upow_wallet::PlanIntent::Send };
+    upow_wallet::compute_max_plan(tip_h, &utxos, sender, plan_intent, None, 1, upow_primitives::FEE_QUANTUM_BYTES as u64).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn prepare_multi_send_plan(
+    state: tauri::State<'_, AppState>,
+    sender_address: String,
+    recipients: Vec<(String, String)>,
+    locale: Option<String>,
+) -> Result<upow_wallet::UnsignedTransferPlan, String> {
+    let cfg = current_cfg(&state).await?;
+    let sender = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim()).map_err(|e| e.to_string())?;
+    let loc = if locale.as_deref() == Some("tr") { upow_wallet::AmountLocale::Tr } else { upow_wallet::AmountLocale::En };
+    let mut parsed = Vec::with_capacity(recipients.len());
+    for (addr, amt_s) in recipients {
+        let amt = upow_wallet::parse_upow_atomic_locale(&amt_s, loc).map_err(|e| e.to_string())?;
+        parsed.push((addr, amt));
+    }
+    let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_all_owner_utxos(cfg.api_addr, sender).await?;
+    let plan = upow_wallet::prepare_plan_v2(
+        upow_wallet::AddressNetwork::active(),
+        upow_primitives::Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES),
+        tip_h,
+        &utxos,
+        sender,
+        upow_wallet::PlanIntent::MultiSend,
+        &parsed,
+        0,
+        None,
+        1,
+        upow_primitives::FEE_QUANTUM_BYTES as u64,
+    ).map_err(|e| e.to_string())?;
+    *state.last_plan.write().await = Some(plan.clone());
+    Ok(plan)
+}
+
+#[tauri::command]
+async fn prepare_burn_plan(
+    state: tauri::State<'_, AppState>,
+    sender_address: String,
+    burn_amount: String,
+    locale: Option<String>,
+) -> Result<upow_wallet::UnsignedTransferPlan, String> {
+    let cfg = current_cfg(&state).await?;
+    let sender = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim()).map_err(|e| e.to_string())?;
+    let loc = if locale.as_deref() == Some("tr") { upow_wallet::AmountLocale::Tr } else { upow_wallet::AmountLocale::En };
+    let burn_u = upow_wallet::parse_upow_atomic_locale(&burn_amount, loc).map_err(|e| e.to_string())?;
+    let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_all_owner_utxos(cfg.api_addr, sender).await?;
+    let plan = upow_wallet::prepare_plan_v2(
+        upow_wallet::AddressNetwork::active(),
+        upow_primitives::Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES),
+        tip_h,
+        &utxos,
+        sender,
+        upow_wallet::PlanIntent::Burn,
+        &[],
+        burn_u,
+        None,
+        1,
+        upow_primitives::FEE_QUANTUM_BYTES as u64,
+    ).map_err(|e| e.to_string())?;
+    *state.last_plan.write().await = Some(plan.clone());
+    Ok(plan)
+}
+
+#[tauri::command]
+async fn simulate_transfer_plan(
+    state: tauri::State<'_, AppState>,
+    sender_address: String,
+    plan_json: String,
+) -> Result<upow_wallet::SimulationReport, String> {
+    let cfg = current_cfg(&state).await?;
+    let sender = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim()).map_err(|e| e.to_string())?;
+    let plan: upow_wallet::UnsignedTransferPlan = serde_json::from_str(&plan_json).map_err(|e| e.to_string())?;
+    let (_tip_id, _tip_h, _sv, utxos) = adapter::fetch_all_owner_utxos(cfg.api_addr, sender).await?;
+    Ok(upow_wallet::simulate_plan(&plan, &utxos, 1, upow_primitives::FEE_QUANTUM_BYTES as u64))
+}
+
+#[tauri::command]
+fn export_history_csv_cmd(rows: Vec<upow_wallet::HistoryCsvRow>, include_notes: bool) -> String {
+    upow_wallet::export_history_csv(&rows, include_notes)
+}
+
+#[tauri::command]
+fn verify_updater_manifest_policy(
+    candidate: updater_policy::UpdateManifestCandidate,
+    active_channel: updater_policy::UpdateChannel,
+    active_operations_busy: bool,
+) -> updater_policy::UpdateCheckOutcome {
+    updater_policy::evaluate_update_candidate(
+        env!("CARGO_PKG_VERSION"),
+        active_channel,
+        "UPOW-TESTNET-2",
+        "windows-x86_64",
+        &candidate,
+        active_operations_busy,
+    )
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState {
@@ -591,6 +752,17 @@ fn main() {
             create_multisig_descriptor,
             create_timelock_descriptor,
             check_timelock_eligibility,
+            list_contacts,
+            save_contact,
+            delete_contact,
+            list_tx_journal,
+            abandon_draft_tx,
+            compute_max_transfer,
+            prepare_multi_send_plan,
+            prepare_burn_plan,
+            simulate_transfer_plan,
+            export_history_csv_cmd,
+            verify_updater_manifest_policy,
             bootstrap_local_stack,
             restart_managed_node,
             set_desktop_role,

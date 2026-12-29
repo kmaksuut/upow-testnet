@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-tx-journal"
+description = "Enables the list_tx_journal command without any pre-configured scope."
+commands.allow = ["list_tx_journal"]
+
+[[permission]]
+identifier = "deny-list-tx-journal"
+description = "Denies the list_tx_journal command without any pre-configured scope."
+commands.deny = ["list_tx_journal"]

@@ -121,10 +121,41 @@ impl Target256 {
         let two_256 = U512::one_shl(256);
         Some(two_256.div_exact_floor(denom))
     }
+
+    /// Relative difficulty against `POW_LIMIT` (`floor(POW_LIMIT * 10_000 / target)`).
+    /// Returns `(integer_difficulty, exact_4_decimal_string)` using full-width `U512` arithmetic.
+    /// Returns `None` for zero target or values exceeding `POW_LIMIT`.
+    pub fn relative_difficulty(&self) -> Option<(u128, String)> {
+        if !self.is_valid_within(&Self::POW_LIMIT) {
+            return None;
+        }
+        let num = Self::POW_LIMIT.to_u512();
+        let den = self.to_u512();
+        let scaled = num.checked_mul_u64(10_000)?.div_exact_floor(den);
+        let scaled_bytes = scaled.to_be_bytes_64();
+        let scaled_u128 = u128::from_be_bytes(scaled_bytes[48..64].try_into().ok()?);
+        let whole = scaled_u128 / 10_000;
+        let frac = scaled_u128 % 10_000;
+        Some((whole, format!("{whole}.{frac:04}")))
+    }
 }
 
 impl fmt::Debug for Target256 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Target256({})", hex::encode(self.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_difficulty_reference_and_half() {
+        assert_eq!(Target256::POW_LIMIT.relative_difficulty(), Some((1, "1.0000".into())));
+        let half = Target256::POW_LIMIT.to_u512().shr_bits(1).to_be_bytes_32_checked().unwrap();
+        let half_d = Target256(half).relative_difficulty().unwrap();
+        assert_eq!(half_d.0, 2);
+        assert_eq!(Target256::ZERO.relative_difficulty(), None);
     }
 }

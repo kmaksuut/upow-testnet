@@ -24,8 +24,8 @@ use upow_primitives::{Hash256, Hash384, OutPoint, ACTIVE_CHAIN_ID_BYTES};
 use upow_storage::StorageProfile;
 use upow_wallet::{
     backup_keystore_noclobber, compute_balance, format_upow_atomic, parse_upow_atomic,
-    prepare_transfer_plan, restore_keystore_noclobber, sign_transfer_plan, AddressNetwork,
-    UnsignedTransferPlan, WalletKeystore,
+    prepare_plan_v2, prepare_transfer_plan, restore_keystore_noclobber, sign_transfer_plan,
+    simulate_plan, AddressNetwork, PlanIntent, UnsignedTransferPlan, WalletKeystore,
 };
 
 fn get_flag(args: &[String], name: &str) -> Option<String> {
@@ -555,6 +555,121 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
+        "prepare-multi-send" => {
+            let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
+            let api_addr = parse_addr(&require_flag(sub, "--api")?)?;
+            let out_plan = PathBuf::from(require_flag(sub, "--out-plan")?);
+            let to_specs = get_all_flags(sub, "--recipient");
+            if to_specs.is_empty() {
+                return Err("expected at least one --recipient <ut21addr>:<amount>".into());
+            }
+            let mut recipients: Vec<(String, u64)> = Vec::with_capacity(to_specs.len());
+            for spec in to_specs {
+                let (addr, amt_s) = spec
+                    .split_once(':')
+                    .ok_or_else(|| format!("invalid --recipient '{spec}', expected <addr>:<amount>"))?;
+                let amt = parse_upow_atomic(amt_s.trim()).map_err(|e| e.to_string())?;
+                recipients.push((addr.trim().to_string(), amt));
+            }
+            let raw = std::fs::read_to_string(&wpath).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let net = AddressNetwork::parse_name(v["network"].as_str().unwrap_or("pilot"))
+                .map_err(|e| e.to_string())?;
+            if upow_primitives::PUBLIC_TESTNET
+                && v["network"].as_str() != Some(AddressNetwork::active().hrp_str())
+            {
+                return Err("wrong wallet network".into());
+            }
+            let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
+            let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
+            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
+            let plan = prepare_plan_v2(
+                net,
+                Hash256(ACTIVE_CHAIN_ID_BYTES),
+                snap.tip_height,
+                &snap.utxos,
+                owner,
+                PlanIntent::MultiSend,
+                &recipients,
+                0,
+                None,
+                1,
+                4096,
+            )
+            .map_err(|e| e.to_string())?;
+            let json = serde_json::to_vec_pretty(&plan).map_err(|e| e.to_string())?;
+            write_noclobber(&out_plan, &json)?;
+            println!(
+                "MULTI_PLAN_SAVED file={} recipients={} send={} fee={} change={} inputs={}",
+                out_plan.display(),
+                recipients.len(),
+                format_upow_atomic(plan.send_amount),
+                format_upow_atomic(plan.fee),
+                format_upow_atomic(plan.change_amount),
+                plan.inputs.len()
+            );
+            Ok(())
+        }
+        "prepare-burn" => {
+            let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
+            let api_addr = parse_addr(&require_flag(sub, "--api")?)?;
+            let burn_amount =
+                parse_upow_atomic(&require_flag(sub, "--amount")?).map_err(|e| e.to_string())?;
+            let out_plan = PathBuf::from(require_flag(sub, "--out-plan")?);
+            let raw = std::fs::read_to_string(&wpath).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let net = AddressNetwork::parse_name(v["network"].as_str().unwrap_or("pilot"))
+                .map_err(|e| e.to_string())?;
+            if upow_primitives::PUBLIC_TESTNET
+                && v["network"].as_str() != Some(AddressNetwork::active().hrp_str())
+            {
+                return Err("wrong wallet network".into());
+            }
+            let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
+            let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
+            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
+            let plan = prepare_plan_v2(
+                net,
+                Hash256(ACTIVE_CHAIN_ID_BYTES),
+                snap.tip_height,
+                &snap.utxos,
+                owner,
+                PlanIntent::Burn,
+                &[],
+                burn_amount,
+                None,
+                1,
+                4096,
+            )
+            .map_err(|e| e.to_string())?;
+            let json = serde_json::to_vec_pretty(&plan).map_err(|e| e.to_string())?;
+            write_noclobber(&out_plan, &json)?;
+            println!(
+                "BURN_PLAN_SAVED file={} burn={} fee={} change={} inputs={}",
+                out_plan.display(),
+                format_upow_atomic(plan.burn),
+                format_upow_atomic(plan.fee),
+                format_upow_atomic(plan.change_amount),
+                plan.inputs.len()
+            );
+            Ok(())
+        }
+        "simulate" => {
+            let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
+            let api_addr = parse_addr(&require_flag(sub, "--api")?)?;
+            let plan_path = PathBuf::from(require_flag(sub, "--plan")?);
+            let raw = std::fs::read_to_string(&wpath).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
+            let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
+            let plan_bytes = std::fs::read(&plan_path).map_err(|e| e.to_string())?;
+            let plan: UnsignedTransferPlan =
+                serde_json::from_slice(&plan_bytes).map_err(|e| e.to_string())?;
+            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
+            let report = simulate_plan(&plan, &snap.utxos, 1, 4096);
+            println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+            Ok(())
+        }
         "sign" => {
             let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
             let plan_path = PathBuf::from(require_flag(sub, "--plan")?);
@@ -946,7 +1061,7 @@ fn verify_api_network(addr: SocketAddr) -> Result<(), String> {
         let (code, body) = http_request_loopback(addr, "GET", "/v1/status", None, None, b"")?;
         let status: serde_json::Value = serde_json::from_str(&body).map_err(|e|e.to_string())?;
         if code != 200 || status["chain_id"] != Hash256(ACTIVE_CHAIN_ID_BYTES).to_hex() {
-            return Err("API is not on UPOW-TESTNET-1".into());
+            return Err("API is not on UPOW-TESTNET-2".into());
         }
     }
     Ok(())

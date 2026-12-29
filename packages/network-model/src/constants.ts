@@ -1,0 +1,31 @@
+// Authoritative UPOW-TESTNET-2 network invariants matching crates/upow-primitives & crates/upow-consensus/src/next.rs.
+export const APP_VERSION = "1.0.3";
+export const NETWORK_NAME = "UPOW-TESTNET-2";
+export const WIRE_MAGIC = "UPT2";
+export const WIRE_PROTOCOL_VERSION = 1;
+export const CHAIN_ID = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf";
+export const GENESIS_ID = "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6";
+export const GENESIS_TIMESTAMP = 1798502400;
+export const DEFAULT_P2P_PORT = 14102;
+export const DEFAULT_API_PORT = 14202;
+export const DEFAULT_DATA_DIR = "upow-testnet-2";
+export const DEFAULT_BOOTSTRAP_PEER = "193.35.154.178:14102";
+export const DEFAULT_GATEWAY_URL = "https://193.35.154.178";
+export const ADDRESS_HRP = "ut2";
+export const ADDRESS_PREFIX = "ut21";
+export const ADDRESS_LENGTH = 89;
+export const RETIRED_PREFIX = "utn1";
+
+export const COIN = 100_000_000n;
+export const MAX_AMOUNT_UNI = 9_223_372_036_854_775_807n;
+export const TARGET_BLOCK_SECONDS = 120;
+export const COINBASE_MATURITY = 100n;
+export const MAX_BLOCK_BYTES = 8_388_608;
+export const MAX_TX_FRAME_BYTES = 524_288;
+export const MAX_TX_ITEMS = 128;
+export const FEE_QUANTUM_BYTES = 4096n;
+export const POW_LIMIT_INT = (1n << 252n) - 1n;
+export const REPO_URL = "https://github.com/kmaksuut/upow-testnet";
+export const RELEASE_TAG_URL = "https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.3";
+export const PREV_RELEASE_TAG_URL = "https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.2";
+export const VCREDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe";

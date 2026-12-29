@@ -7,7 +7,7 @@ mod remote;
 use std::collections::HashMap;
 use std::process::ExitCode;
 
-const USAGE: &str = "upow-solo (U-PoW 1.0.2 · UPOW-TESTNET-2)\n\
+const USAGE: &str = "upow-solo (U-PoW 1.0.3 · UPOW-TESTNET-2)\n\
 Usage: upow-solo [--gateway https://HOST[,https://HOST2]] --payout-address ut21... [--work-token-file PATH] [--cpu-duty 10..85] [--once]";
 
 fn run() -> Result<(), String> {

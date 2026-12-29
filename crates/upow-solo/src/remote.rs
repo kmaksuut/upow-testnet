@@ -201,13 +201,30 @@ pub fn run(base_list: &str, address: &str, file: &str, duty: &str, once: bool) -
         };
 
         if lease_reply.status == 429 || lease_reply.status == 503 {
+            let reason = serde_json::from_str::<Value>(&lease_reply.body)
+                .ok()
+                .and_then(|v| {
+                    v["reason"]
+                        .as_str()
+                        .or_else(|| v["error"].as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| format!("http_{}", lease_reply.status));
             let wait_s = lease_reply.retry_after_secs.max(1);
-            eprintln!("provider busy (HTTP {}), backing off {wait_s}s", lease_reply.status);
+            eprintln!("provider busy (HTTP {}, reason={reason}), backing off {wait_s}s", lease_reply.status);
             if once {
-                return Err(format!("work provider HTTP {}", lease_reply.status));
+                return Err(format!("work provider HTTP {} ({reason})", lease_reply.status));
             }
             gw_idx = gw_idx.wrapping_add(1);
             std::thread::sleep(Duration::from_secs(wait_s));
+            continue;
+        }
+        if lease_reply.status == 409 {
+            eprintln!("tip changed ({base}), requesting fresh work");
+            if once {
+                return Err("work tip changed (409)".into());
+            }
+            std::thread::sleep(Duration::from_millis(400));
             continue;
         }
         if lease_reply.status != 200 {
