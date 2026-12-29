@@ -73,6 +73,28 @@ interface RecentBlocksPageDto {
   items: RecentBlockSummary[];
 }
 
+interface MinerTelemetryDto {
+  state: string;
+  pause_reason?: string | null;
+  mode: string;
+  payout_address?: string | null;
+  scratch_count_total: number;
+  scratch_count_miner: number;
+  worker_threads: number;
+  attempts_total: string;
+  hashes_per_sec: number;
+  job_id?: string | null;
+  job_age_ms: string;
+  found_blocks: string;
+  accepted_blocks: string;
+  rejected_candidates: string;
+  stale_jobs: string;
+  cpu_duty_pct: number;
+  node_connected: boolean;
+  active_height: string;
+  last_error?: string | null;
+}
+
 function safeBigInt(value: unknown): bigint {
   if (typeof value === "bigint") return value >= 0n ? value : 0n;
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
@@ -116,8 +138,13 @@ export function App() {
   const [searchRef, setSearchRef] = useState("");
 
   // Miner state
-  const [minerStatus, setMinerStatus] = useState<Record<string, unknown> | null>(null);
+  const [minerStatus, setMinerStatus] = useState<MinerTelemetryDto | null>(null);
+  const [minerPayout, setMinerPayout] = useState("");
+  const [minerMode, setMinerMode] = useState<"multi-scratch" | "two-scratch" | "single-scratch">("multi-scratch");
   const [minerDuty, setMinerDuty] = useState(50);
+  const [minerThreads, setMinerThreads] = useState(0);
+  const [minerBusy, setMinerBusy] = useState(false);
+  const [minerError, setMinerError] = useState("");
 
   // Wallet & accounts
   const [accounts, setAccounts] = useState<WalletAccount[]>([]);
@@ -165,7 +192,12 @@ export function App() {
       setStatus(st);
       setErrorMsg("");
       invoke<unknown>("fetch_network_hashrate").then(setHashrateRaw).catch(() => {});
-      invoke<Record<string, unknown>>("fetch_miner_status").then(setMinerStatus).catch(() => {});
+      invoke<MinerTelemetryDto>("fetch_miner_status")
+        .then((ms) => {
+          setMinerStatus(ms);
+          setMinerError("");
+        })
+        .catch((e) => setMinerError(String(e)));
       invoke<RecentBlocksPageDto>("fetch_chain_blocks", { fromHeight: null, limit: 24 })
         .then((page) => setBlocks(Array.isArray(page?.items) ? page.items : []))
         .catch(() => {});
@@ -200,6 +232,57 @@ export function App() {
     const timer = window.setInterval(() => { void refreshCore(); }, 4000);
     return () => clearInterval(timer);
   }, [refreshCore, refreshWallet]);
+
+  useEffect(() => {
+    if (!minerPayout) {
+      const candidate = activeAcct?.address || minerStatus?.payout_address || "";
+      if (candidate) setMinerPayout(candidate);
+    }
+  }, [activeAcct, minerStatus, minerPayout]);
+
+  useEffect(() => {
+    if (tab !== "miner") return;
+    const poll = () => {
+      invoke<MinerTelemetryDto>("fetch_miner_status")
+        .then((ms) => {
+          setMinerStatus(ms);
+          setMinerError("");
+        })
+        .catch((e) => setMinerError(String(e)));
+    };
+    poll();
+    const tmr = window.setInterval(poll, 1500);
+    return () => clearInterval(tmr);
+  }, [tab]);
+
+  const handleMinerAction = async (action: "start" | "pause" | "resume" | "stop") => {
+    if (action === "start") {
+      const payout = minerPayout.trim();
+      if (!payout.startsWith("ut21") || payout.length < 40) {
+        setMinerError("Enter a valid UPOW-TESTNET-2 payout address (ut21...) before starting.");
+        return;
+      }
+    }
+    setMinerBusy(true);
+    setMinerError("");
+    try {
+      const dutyClamped = Math.min(100, Math.max(10, Math.round(Number(minerDuty) || 50)));
+      const threadsArg = minerThreads > 0 ? Math.min(64, Math.round(minerThreads)) : null;
+      const res = await invoke<MinerTelemetryDto>("control_miner", {
+        action,
+        payoutAddress: action === "start" ? minerPayout.trim() : null,
+        mode: action === "start" ? minerMode : null,
+        cpuDutyPct: action === "start" ? dutyClamped : null,
+        threads: action === "start" ? threadsArg : null,
+      });
+      setMinerStatus(res);
+      setNotice(`Miner ${action}: ${res.state}`);
+    } catch (e) {
+      setMinerError(String(e));
+    } finally {
+      setMinerBusy(false);
+    }
+  };
 
   const hr = useMemo(() => normalizeHashrate(hashrateRaw), [hashrateRaw]);
   const tipH = safeBigInt(status?.active_tip?.height);
@@ -633,17 +716,94 @@ export function App() {
             <>
               <h1>{t(locale, "navMiner")}</h1>
               <div className="upow-card">
-                <div className="upow-metric-grid">
-                  <MetricCard label="State" value={String(minerStatus?.state ?? "stopped")} sub={String(minerStatus?.pause_reason ?? "")} />
-                  <MetricCard label="Local H/s" value={String(minerStatus?.hashrate_hps ?? "0")} />
-                  <MetricCard label="Active height" value={String(minerStatus?.active_height ?? "—")} />
-                  <MetricCard label="Candidates" value={String(minerStatus?.accepted_blocks ?? 0)} />
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+                  <StatusBadge tone={minerStatus?.state === "running" ? "ok" : minerStatus?.state === "paused" ? "warn" : "default"}>
+                    {minerStatus?.state ?? "stopped"}
+                  </StatusBadge>
+                  <span style={{ fontSize: 13, color: "var(--muted)" }}>
+                    {minerStatus?.node_connected ? "Node IPC connected" : "Waiting for node IPC"}
+                    {minerStatus?.pause_reason ? ` · ${minerStatus.pause_reason}` : ""}
+                  </span>
                 </div>
-                <label className="upow-label" style={{ marginTop: 12 }}>CPU duty (%)</label>
-                <input className="upow-input" type="number" min={10} max={85} value={minerDuty} onChange={(e) => setMinerDuty(Number(e.target.value))} style={{ maxWidth: 160 }} />
-                <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                  <button type="button" className="upow-btn primary" onClick={() => void invoke("control_miner", { action: "start", payoutAddress: activeAcct?.address ?? null, mode: null, cpuDutyPct: minerDuty, threads: null }).then(() => void refreshCore()).catch((e) => setErrorMsg(String(e)))}>{t(locale, "startMining")}</button>
-                  <button type="button" className="upow-btn danger" onClick={() => void invoke("control_miner", { action: "stop", payoutAddress: null, mode: null, cpuDutyPct: minerDuty, threads: null }).then(() => void refreshCore()).catch((e) => setErrorMsg(String(e)))}>{t(locale, "stopMining")}</button>
+                {(minerError || minerStatus?.last_error) && (
+                  <div className="upow-card" style={{ borderColor: "var(--bad)", marginBottom: 12, fontSize: 13 }}>
+                    {minerError || minerStatus?.last_error}
+                  </div>
+                )}
+                <div className="upow-metric-grid">
+                  <MetricCard
+                    label="Local H/s"
+                    value={minerStatus ? `${Number(minerStatus.hashes_per_sec ?? 0).toFixed(2)} H/s` : "0.00 H/s"}
+                    sub={minerStatus ? `${minerStatus.worker_threads} threads · ${minerStatus.mode}` : "Idle"}
+                  />
+                  <MetricCard
+                    label="Attempts"
+                    value={minerStatus?.attempts_total ?? "0"}
+                    sub={`CPU duty: ${minerStatus?.cpu_duty_pct ?? minerDuty}%`}
+                  />
+                  <MetricCard
+                    label="Blocks (accepted / found)"
+                    value={`${minerStatus?.accepted_blocks ?? "0"} / ${minerStatus?.found_blocks ?? "0"}`}
+                    sub={`Stale: ${minerStatus?.stale_jobs ?? "0"} · Rejected: ${minerStatus?.rejected_candidates ?? "0"}`}
+                  />
+                  <MetricCard
+                    label="Active height"
+                    value={minerStatus?.active_height ?? "—"}
+                    sub={minerStatus?.job_id ? `Job ${minerStatus.job_id.slice(0, 12)}…` : "No active job"}
+                  />
+                </div>
+
+                <div className="form-grid" style={{ marginTop: 16 }}>
+                  <div style={{ gridColumn: "1 / -1" }}>
+                    <label className="upow-label">Payout address (ut21...)</label>
+                    <input
+                      className="upow-input mono"
+                      value={minerPayout}
+                      onChange={(e) => setMinerPayout(e.target.value)}
+                      placeholder="ut21..."
+                    />
+                  </div>
+                  <div>
+                    <label className="upow-label">Mining mode</label>
+                    <select
+                      className="upow-select"
+                      value={minerMode}
+                      onChange={(e) => setMinerMode(e.target.value as "multi-scratch" | "two-scratch" | "single-scratch")}
+                    >
+                      <option value="multi-scratch">Multi-scratch (desktop)</option>
+                      <option value="two-scratch">Two-scratch</option>
+                      <option value="single-scratch">Single-scratch (low RAM)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="upow-label">CPU duty (%)</label>
+                    <input
+                      className="upow-input"
+                      type="number"
+                      min={10}
+                      max={100}
+                      value={minerDuty}
+                      onChange={(e) => setMinerDuty(Number(e.target.value))}
+                    />
+                  </div>
+                  <div>
+                    <label className="upow-label">Threads (0 = Auto)</label>
+                    <input
+                      className="upow-input"
+                      type="number"
+                      min={0}
+                      max={64}
+                      value={minerThreads}
+                      onChange={(e) => setMinerThreads(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
+                  <button type="button" className="upow-btn primary" disabled={minerBusy} onClick={() => void handleMinerAction("start")}>{t(locale, "startMining")}</button>
+                  <button type="button" className="upow-btn" disabled={minerBusy || minerStatus?.state !== "running"} onClick={() => void handleMinerAction("pause")}>Pause</button>
+                  <button type="button" className="upow-btn" disabled={minerBusy || minerStatus?.state !== "paused"} onClick={() => void handleMinerAction("resume")}>Resume</button>
+                  <button type="button" className="upow-btn danger" disabled={minerBusy} onClick={() => void handleMinerAction("stop")}>{t(locale, "stopMining")}</button>
                 </div>
               </div>
             </>
