@@ -179,7 +179,8 @@ export function BlockSizeChart({
             <span>0 B</span>
           </div>
 
-          <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ flex: 1, minWidth: 0, overflowX: "auto", scrollbarWidth: "thin" }}>
+            <div style={{ width: "100%", minWidth: ordered.length * 27 + 6 }}>
             <div
               style={{
                 display: "flex",
@@ -215,8 +216,8 @@ export function BlockSizeChart({
                       onSelectHeight?.(p.height);
                     }}
                     style={{
-                      flex: 1,
-                      minWidth: 6,
+                      flex: "1 0 24px",
+                      minWidth: 24,
                       height: "100%",
                       display: "flex",
                       alignItems: "flex-end",
@@ -261,6 +262,7 @@ export function BlockSizeChart({
               <span>#{ordered[0].height.toLocaleString("en-US")}</span>
               <span>#{ordered[Math.floor(ordered.length / 2)].height.toLocaleString("en-US")}</span>
               <span>#{ordered[ordered.length - 1].height.toLocaleString("en-US")}</span>
+            </div>
             </div>
           </div>
         </div>
