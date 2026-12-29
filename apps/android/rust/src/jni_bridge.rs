@@ -318,3 +318,72 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeStopRemoteMin
     let out = run_jni_safe(crate::remote_miner::stop_remote_miner);
     rust_to_jstring(env, &out)
 }
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativePrepareRemotePlanV2(
+    env: JniEnvPtr,
+    _cls: JObject,
+    dir: JString,
+    id: JString,
+    remote_utxos: JString,
+    intent: JString,
+    recipients_json: JString,
+    burn_amount: JString,
+    reserved_json: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, dir);
+    let id = jstring_to_rust(env, id);
+    let ru = jstring_to_rust(env, remote_utxos);
+    let intent = jstring_to_rust(env, intent);
+    let rlist = jstring_to_rust(env, recipients_json);
+    let burn = jstring_to_rust(env, burn_amount);
+    let rj = jstring_to_rust(env, reserved_json);
+    let out = run_jni_safe(|| {
+        crate::wallet_chain::prepare_remote_plan_v2(&dir, &id, &ru, &intent, &rlist, &burn, &rj)
+            .unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeComputeRemoteMax(
+    env: JniEnvPtr,
+    _cls: JObject,
+    dir: JString,
+    id: JString,
+    remote_utxos: JString,
+    intent: JString,
+    recipient_count: JInt,
+    reserved_json: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, dir);
+    let id = jstring_to_rust(env, id);
+    let ru = jstring_to_rust(env, remote_utxos);
+    let intent = jstring_to_rust(env, intent);
+    let rc = recipient_count.max(0) as usize;
+    let rj = jstring_to_rust(env, reserved_json);
+    let out = run_jni_safe(|| {
+        crate::wallet_chain::compute_remote_max(&dir, &id, &ru, &intent, rc, &rj)
+            .unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeValidateAddress(
+    env: JniEnvPtr,
+    _cls: JObject,
+    address: JString,
+) -> JString {
+    let addr = jstring_to_rust(env, address);
+    let out = run_jni_safe(|| {
+        crate::wallet_chain::validate_address_owner(&addr).unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}

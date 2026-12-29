@@ -7,8 +7,6 @@ param(
     [string]$JavaHome = "C:\Program Files\Java\jdk-21",
     [string]$GatewayHost,
     [string]$PilotProfilePath,
-    [ValidateSet("directTestnet", "playStore")]
-    [string]$Flavor = "directTestnet",
     [switch]$SkipDesktopCopy
 )
 
@@ -26,7 +24,7 @@ if ($gradleCandidates.Count -eq 0) { throw "Cached Gradle 8.11.1 not found under
 $GradleBat = $gradleCandidates[0].FullName
 
 New-Item -ItemType Directory -Force -Path $OutDir, $KeystoreDir | Out-Null
-$GradleTask = if ($Flavor -eq "playStore") { "assemblePlayStoreRelease" } else { "assembleDirectTestnetRelease" }
+$GradleTask = "assembleRelease"
 $GradleArgs = @($GradleTask, '--no-daemon')
 if ($GatewayHost) { $GradleArgs += "-PgatewayHost=$GatewayHost" }
 if ($PilotProfilePath) {
@@ -71,7 +69,7 @@ try {
 } finally {
     Pop-Location
 }
-$UnsignedApk = Join-Path $AndroidDir "app\build\outputs\apk\$Flavor\release\app-$Flavor-release-unsigned.apk"
+$UnsignedApk = Join-Path $AndroidDir "app\build\outputs\apk\release\app-release-unsigned.apk"
 if (-not (Test-Path $UnsignedApk)) { throw "Missing unsigned APK at $UnsignedApk" }
 
 # 3. Align & sign with owner-controlled repo-external testnet keystore
@@ -91,7 +89,7 @@ if (-not (Test-Path $KsPath)) {
 $GradleText = Get-Content -LiteralPath (Join-Path $AndroidDir "app\build.gradle.kts") -Raw
 $VersionName = if ($GradleText -match 'versionName\s*=\s*"([^"]+)"') { $matches[1] } else { "1.0.0" }
 $VersionCode = if ($GradleText -match 'versionCode\s*=\s*(\d+)') { [int]$matches[1] } else { 10000 }
-$ApkStem = if ($Flavor -eq "playStore") { "upow-android-$VersionName-play-arm64-v8a" } else { "upow-android-$VersionName-arm64-v8a" }
+$ApkStem = "upow-android-$VersionName-arm64-v8a"
 $AlignedApk = Join-Path $OutDir "$ApkStem-aligned.apk"
 $SignedApk = Join-Path $OutDir "$ApkStem.apk"
 if (Test-Path $AlignedApk) { Remove-Item -Force $AlignedApk }
@@ -145,8 +143,8 @@ $manifest = [ordered]@{
     schema_version           = "upow-android-apk-manifest-v1"
     generated_at_utc         = (Get-Date).ToUniversalTime().ToString("o")
     network_profile          = "UPOW-TESTNET-2"
-    flavor                   = $Flavor
-    mining_enabled           = ($Flavor -eq "directTestnet")
+    flavor                   = "unified"
+    mining_enabled           = $true
     signing_status           = "testnet_signature"
     git_commit               = $Commit
     git_dirty                = $true

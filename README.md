@@ -41,7 +41,7 @@ upow-solo --payout-address ut21... --cpu-duty 25
 - **Full-block accounting & V2 decoder**: authoritative block totals on `upow-node`, Desktop, and Explorer plus `Target256::relative_difficulty()` and `decode_tx_evidence`.
 - **Gateway & explorer hardening**: fixed TOCTOU lease-slot race in `pilot-gateway.py`, preserved `Retry-After` in `gateway_router.py`, fixed live defect `N1` (`work_per_second` parity), 128-bit supply counters, snapshot UTXO pagination, and React 19 UI packages (`packages/network-model`, `packages/ui`, `apps/explorer/ui`).
 - **Desktop Node Studio**: migrated off Svelte to React 19 + `packages/ui`, added 11 new 1.0.3 Tauri commands, and added `updater_policy.rs`.
-- **Android**: bumped to `1.0.3` (`versionCode = 10003`) and split `directTestnet` (`upow-android-1.0.3-arm64-v8a.apk`, `MINING_ENABLED=true`) and `playStore` (`upow-android-1.0.3-play-arm64-v8a.apk`, `MINING_ENABLED=false`) product flavors.
+- **Android**: redesigned in Jetpack Compose + Material 3 as a **single unified APK** (`upow-android-1.0.4-arm64-v8a.apk`, `applicationId = local.upow.testnet1`, `versionCode = 10005`, `MINING_ENABLED = true`) with Overview, Wallet (Send, Multi-Send, Burn, Max, Receive QR, Watch-Only), Miner (consent-gated opt-in foreground service + safety stops), Activity (filters, search, grouped receipts), and Settings.
 - **Documentation & governance**: monochrome whitepaper PDF (`docs/whitepaper/upow-whitepaper-1.0.3.pdf`), `RELEASE-NOTES-1.0.3.md`, `LIVE-HEALTH.md`, `DEFENSIVE-CHECKS.md`, and `RELEASE-READINESS.md`. Mainnet verdict remains **No-go**.
 
 ## Key Changes in 1.0.2

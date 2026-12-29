@@ -21,6 +21,24 @@ object UpowNative {
         amount: String,
         reservedOutpointsJson: String,
     ): String
+    external fun nativePrepareRemotePlanV2(
+        walletsDir: String,
+        accountId: String,
+        remoteUtxosJson: String,
+        intent: String,
+        recipientsJson: String,
+        burnAmount: String,
+        reservedOutpointsJson: String,
+    ): String
+    external fun nativeComputeRemoteMax(
+        walletsDir: String,
+        accountId: String,
+        remoteUtxosJson: String,
+        intent: String,
+        recipientCount: Int,
+        reservedOutpointsJson: String,
+    ): String
+    external fun nativeValidateAddress(address: String): String
     external fun nativeSignPreparedTransfer(walletsDir: String, accountId: String, previewJson: String, passphrase: String): String
     external fun nativeCurrentRemoteSessionGen(): Long
     external fun nativeEvalRemoteWorkSlice(jobJson: String, maxNonces: Int, cpuDutyPct: Int): String

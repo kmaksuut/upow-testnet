@@ -1,0 +1,1119 @@
+package local.upow.testnet1.ui
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import local.upow.testnet1.BuildConfig
+import local.upow.testnet1.TxJournalStore
+import local.upow.testnet1.UpowNative
+import local.upow.testnet1.WalletKeyProtector
+import local.upow.testnet1.data.ActivityFilter
+import local.upow.testnet1.data.ActivityItem
+import local.upow.testnet1.data.ActivityKind
+import local.upow.testnet1.data.BalanceBreakdown
+import local.upow.testnet1.data.EXPECTED_CHAIN_ID
+import local.upow.testnet1.data.EXPECTED_GENESIS_ID
+import local.upow.testnet1.data.GatewayClient
+import local.upow.testnet1.data.MultiSendRow
+import local.upow.testnet1.data.NETWORK_LABEL
+import local.upow.testnet1.data.NetworkProfileInfo
+import local.upow.testnet1.data.PreparedOutputRow
+import local.upow.testnet1.data.PreparedTransferDraft
+import local.upow.testnet1.data.TransferMode
+import local.upow.testnet1.data.TransferReceiptState
+import local.upow.testnet1.data.WalletAccountItem
+import local.upow.testnet1.data.WatchOnlyStore
+import local.upow.testnet1.data.formatUpowAtomic
+import local.upow.testnet1.data.isAllowedGatewayUrl
+import local.upow.testnet1.data.mergeAndDeduplicateActivity
+import local.upow.testnet1.miner.MinerController
+import local.upow.testnet1.notifications.UpowNotifier
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.math.BigInteger
+
+enum class AppDest(val label: String) {
+    OVERVIEW("Overview"),
+    WALLET("Wallet"),
+    MINER("Miner"),
+    ACTIVITY("Activity"),
+}
+
+data class AppUiState(
+    val activeDest: AppDest = AppDest.OVERVIEW,
+    val showSettings: Boolean = false,
+    val hideBalances: Boolean = false,
+    val accounts: List<WalletAccountItem> = emptyList(),
+    val activeAccountId: String = "",
+    val balance: BalanceBreakdown = BalanceBreakdown(),
+    val activity: List<ActivityItem> = emptyList(),
+    val activityFilter: ActivityFilter = ActivityFilter.ALL,
+    val activityQuery: String = "",
+    val historyComplete: Boolean = true,
+    val historyLoading: Boolean = false,
+    val gatewayUrl: String = "https://${BuildConfig.GATEWAY_HOST}",
+    val gatewayReadToken: String = "",
+    val gatewaySubmitToken: String = "",
+    val gatewayWorkToken: String = "",
+    val profile: NetworkProfileInfo = NetworkProfileInfo(),
+    val transferMode: TransferMode = TransferMode.SEND,
+    val sendRecipient: String = "",
+    val sendAmount: String = "",
+    val burnAmount: String = "",
+    val multiSendRows: List<MultiSendRow> = listOf(MultiSendRow(1), MultiSendRow(2)),
+    val walletBusy: Boolean = false,
+    val pendingDraft: PreparedTransferDraft? = null,
+    val latestReceipt: TransferReceiptState? = null,
+    val backupExportCode: String? = null,
+    val backupExportPath: String? = null,
+    val selectedActivity: ActivityItem? = null,
+    val snackbarMessage: String? = null,
+    val isRefreshing: Boolean = false,
+    val hasNewActivityCue: Boolean = false,
+    val watchOnlyCount: Int = 0,
+) {
+    val activeAccount: WalletAccountItem?
+        get() = accounts.firstOrNull { it.id == activeAccountId }
+}
+
+/**
+ * Central state holder bridging Jetpack Compose UI with Rust JNI (`UpowNative`),
+ * AndroidKeyStore (`WalletKeyProtector`), durable K14 journal (`TxJournalStore`),
+ * and the strict HTTPS gateway (`GatewayClient`).
+ */
+class UpowAppState(private val appContext: Context) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val _ui = MutableStateFlow(AppUiState())
+    val ui: StateFlow<AppUiState> = _ui.asStateFlow()
+
+    private var readEpoch = 0
+    private var readInFlight = false
+    private var readQueued = false
+    private val baselineNotifiedAccounts = HashSet<String>()
+    private val knownIncomingTxids = HashMap<String, MutableSet<String>>()
+    private var nextMultiId = 3
+
+    private fun walletsDir(): File = File(appContext.filesDir, "wallets")
+
+    private fun activePrefs() = appContext.getSharedPreferences("upow_ui_prefs", Context.MODE_PRIVATE)
+
+    fun bootstrap() {
+        runCatching { WalletKeyProtector.reconcileOrphanedPending(appContext) }
+        val prefs = activePrefs()
+        val savedHide = prefs.getBoolean("hide_balances", false)
+        val savedGw = prefs.getString("gateway_url", null)
+        val gw = if (savedGw != null && isAllowedGatewayUrl(savedGw, BuildConfig.GATEWAY_HOSTS)) {
+            savedGw
+        } else {
+            "https://${BuildConfig.GATEWAY_HOST}"
+        }
+        _ui.update { it.copy(hideBalances = savedHide, gatewayUrl = gw) }
+        restorePilotProfile()
+        loadAccounts(autoFillMining = true)
+    }
+
+    fun consumeSnackbar() {
+        _ui.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun postMessage(msg: String) {
+        _ui.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun navigate(dest: AppDest) {
+        _ui.update { it.copy(activeDest = dest, showSettings = false) }
+        if (dest == AppDest.OVERVIEW || dest == AppDest.ACTIVITY || dest == AppDest.WALLET) {
+            if (_ui.value.activeAccountId.isNotEmpty() && !readInFlight) {
+                refreshActiveAccount()
+            }
+        }
+    }
+
+    fun openSettings(open: Boolean) {
+        _ui.update { it.copy(showSettings = open) }
+    }
+
+    fun toggleHideBalances() {
+        val next = !_ui.value.hideBalances
+        activePrefs().edit().putBoolean("hide_balances", next).apply()
+        _ui.update { it.copy(hideBalances = next) }
+    }
+
+    fun setActivityFilter(filter: ActivityFilter) {
+        _ui.update { it.copy(activityFilter = filter) }
+    }
+
+    fun setActivityQuery(q: String) {
+        _ui.update { it.copy(activityQuery = q) }
+    }
+
+    fun clearNewActivityCue() {
+        _ui.update { it.copy(hasNewActivityCue = false) }
+    }
+
+    fun selectActivity(item: ActivityItem?) {
+        _ui.update { it.copy(selectedActivity = item) }
+    }
+
+    fun setTransferMode(mode: TransferMode) {
+        _ui.update { it.copy(transferMode = mode) }
+    }
+
+    fun setSendRecipient(v: String) = _ui.update { it.copy(sendRecipient = v) }
+    fun setSendAmount(v: String) = _ui.update { it.copy(sendAmount = v) }
+    fun setBurnAmount(v: String) = _ui.update { it.copy(burnAmount = v) }
+
+    fun updateMultiRow(id: Int, address: String? = null, amount: String? = null) {
+        _ui.update { s ->
+            s.copy(
+                multiSendRows = s.multiSendRows.map { row ->
+                    if (row.id == id) {
+                        row.copy(
+                            address = address ?: row.address,
+                            amount = amount ?: row.amount,
+                        )
+                    } else {
+                        row
+                    }
+                },
+            )
+        }
+    }
+
+    fun addMultiRow() {
+        val id = nextMultiId++
+        _ui.update { it.copy(multiSendRows = it.multiSendRows + MultiSendRow(id)) }
+    }
+
+    fun removeMultiRow(id: Int) {
+        _ui.update { s ->
+            if (s.multiSendRows.size <= 1) s
+            else s.copy(multiSendRows = s.multiSendRows.filterNot { it.id == id })
+        }
+    }
+
+    fun dismissDraft() = _ui.update { it.copy(pendingDraft = null) }
+    fun dismissReceipt() = _ui.update { it.copy(latestReceipt = null) }
+    fun dismissBackupExport() = _ui.update { it.copy(backupExportCode = null, backupExportPath = null) }
+
+    fun updateGatewayConfig(url: String, readTok: String, submitTok: String, workTok: String) {
+        val trimmed = url.trim().trimEnd('/')
+        if (!isAllowedGatewayUrl(trimmed, BuildConfig.GATEWAY_HOSTS)) {
+            postMessage("Gateway URL rejected. Use an authorized testnet HTTPS host.")
+            return
+        }
+        readEpoch++
+        activePrefs().edit().putString("gateway_url", trimmed).apply()
+        _ui.update {
+            it.copy(
+                gatewayUrl = trimmed,
+                gatewayReadToken = readTok.trim(),
+                gatewaySubmitToken = submitTok.trim(),
+                gatewayWorkToken = workTok.trim(),
+                balance = BalanceBreakdown(),
+            )
+        }
+        postMessage("Gateway updated.")
+        refreshActiveAccount()
+    }
+
+    private fun restorePilotProfile() {
+        val localFile = File(appContext.filesDir, "pilot-profile.json")
+        val saved = if (localFile.isFile) runCatching { localFile.readText() }.getOrNull() else null
+        val bundled = runCatching {
+            appContext.assets.open("pilot-profile.json").bufferedReader().use { it.readText() }
+        }.getOrNull()
+        val chosen = when {
+            saved == null -> bundled
+            bundled != null && isNewerPilotProfile(bundled, saved) -> bundled
+            else -> saved
+        } ?: return
+        importProfileJson(chosen, silent = true)
+    }
+
+    private fun isNewerPilotProfile(bundled: String, saved: String): Boolean = runCatching {
+        val next = JSONObject(bundled.trimStart('\uFEFF'))
+        val cur = JSONObject(saved.trimStart('\uFEFF'))
+        if (cur.optString("expected_chain_id_hex") != EXPECTED_CHAIN_ID &&
+            next.optString("expected_chain_id_hex") == EXPECTED_CHAIN_ID
+        ) {
+            return true
+        }
+        listOf("pilot_name", "network_profile", "expected_chain_id_hex", "expected_genesis_id_hex")
+            .all { next.getString(it) == cur.getString(it) } &&
+            next.getInt("profile_version") > cur.getInt("profile_version")
+    }.getOrDefault(false)
+
+    fun importProfileJson(rawInput: String, silent: Boolean = false) {
+        val raw = rawInput.trimStart('\uFEFF').trim()
+        if (raw.isEmpty()) {
+            _ui.update { it.copy(profile = it.profile.copy(feedback = "Paste upow-pilot-profile-v1 JSON.", isError = true)) }
+            return
+        }
+        val obj = runCatching { JSONObject(UpowNative.nativeValidatePilotProfile(raw)) }.getOrNull()
+        if (obj == null || !obj.optBoolean("ok")) {
+            _ui.update {
+                it.copy(
+                    profile = it.profile.copy(
+                        feedback = obj?.optString("error") ?: "Profile validation failed.",
+                        isError = true,
+                    ),
+                )
+            }
+            return
+        }
+        val prof = obj.getJSONObject("profile")
+        val peers = prof.optJSONArray("archive_peers") ?: JSONArray()
+        val peerCount = peers.length().coerceAtLeast(if (prof.optString("archive_peer").isNotBlank()) 1 else 0)
+        val sha = obj.optString("profile_sha3_384", "")
+        val gwUrl = prof.optString("gateway_https_url", "").trim().trimEnd('/')
+        File(appContext.filesDir, "pilot-profile.json").writeText(raw)
+        _ui.update { s ->
+            val nextGw = if (gwUrl.isNotEmpty() && isAllowedGatewayUrl(gwUrl, BuildConfig.GATEWAY_HOSTS)) gwUrl else s.gatewayUrl
+            if (nextGw != s.gatewayUrl) readEpoch++
+            s.copy(
+                gatewayUrl = nextGw,
+                profile = NetworkProfileInfo(
+                    ownerLabel = prof.optString("owner_label", "testnet"),
+                    version = prof.optInt("profile_version", 1),
+                    vpnMode = prof.optString("vpn_mode", "https"),
+                    peerCount = peerCount,
+                    shaPrefix = sha.take(16),
+                    rawJson = raw,
+                    feedback = if (silent) "" else "Profile loaded.",
+                    isError = false,
+                ),
+            )
+        }
+        if (!silent) {
+            postMessage("Network profile imported.")
+            refreshActiveAccount()
+        }
+    }
+
+    fun loadAccounts(autoFillMining: Boolean = false) {
+        val dir = walletsDir().absolutePath
+        Thread {
+            val raw = runCatching { UpowNative.nativeListWalletAccounts(dir) }
+                .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "wallet error").toString() }
+            mainHandler.post {
+                applyAccountListJson(raw, autoFillMining)
+            }
+        }.start()
+    }
+
+    private fun applyAccountListJson(raw: String, autoFillMining: Boolean) {
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (!obj.optBoolean("ok")) {
+            postMessage(obj.optString("error", "Could not read wallets."))
+            return
+        }
+        val nativeActive = obj.optString("active_account_id", "")
+        val nativeArr = obj.optJSONArray("accounts") ?: JSONArray()
+        val nativeItems = buildList {
+            for (i in 0 until nativeArr.length()) {
+                val a = nativeArr.getJSONObject(i)
+                add(
+                    WalletAccountItem(
+                        id = a.optString("id"),
+                        label = a.optString("label", "Account ${i + 1}"),
+                        address = a.optString("address"),
+                        ownerHex = a.optString("owner_hex"),
+                        isWatchOnly = false,
+                        createdAtUnix = a.optLong("created_at_unix", 0L),
+                    ),
+                )
+            }
+        }
+        val watchItems = WatchOnlyStore.list(appContext)
+        val combined = nativeItems + watchItems
+        val savedActive = activePrefs().getString("selected_account_id", null)
+        val nextActiveId = when {
+            combined.any { it.id == savedActive } && savedActive != null -> savedActive
+            nativeItems.any { it.id == nativeActive } -> nativeActive
+            else -> combined.firstOrNull()?.id.orEmpty()
+        }
+        val withActive = combined.map { it.copy(isActive = it.id == nextActiveId) }
+        val activeChanged = nextActiveId != _ui.value.activeAccountId
+        if (activeChanged) {
+            readEpoch++
+            readInFlight = false
+            readQueued = false
+        }
+        _ui.update {
+            it.copy(
+                accounts = withActive,
+                activeAccountId = nextActiveId,
+                watchOnlyCount = watchItems.size,
+                balance = if (activeChanged) BalanceBreakdown() else it.balance,
+                activity = if (activeChanged) emptyList() else it.activity,
+                pendingDraft = if (activeChanged) null else it.pendingDraft,
+                latestReceipt = if (activeChanged) null else it.latestReceipt,
+            )
+        }
+        val activeAddr = withActive.firstOrNull { it.id == nextActiveId }?.address.orEmpty()
+        if (autoFillMining && MinerController.state.value.payoutAddress.isBlank() && activeAddr.isNotEmpty()) {
+            MinerController.setPayoutAddress(activeAddr)
+        }
+        if (nextActiveId.isNotEmpty()) refreshActiveAccount()
+    }
+
+    fun selectAccount(id: String) {
+        val target = _ui.value.accounts.firstOrNull { it.id == id } ?: return
+        activePrefs().edit().putString("selected_account_id", id).apply()
+        readEpoch++
+        readInFlight = false
+        readQueued = false
+        _ui.update { s ->
+            s.copy(
+                activeAccountId = id,
+                accounts = s.accounts.map { it.copy(isActive = it.id == id) },
+                balance = BalanceBreakdown(),
+                activity = emptyList(),
+                pendingDraft = null,
+                latestReceipt = null,
+                sendRecipient = "",
+                sendAmount = "",
+                burnAmount = "",
+            )
+        }
+        if (!target.isWatchOnly) {
+            val dir = walletsDir().absolutePath
+            Thread { runCatching { UpowNative.nativeSetActiveWalletAccount(dir, id) } }.start()
+        }
+        refreshActiveAccount()
+    }
+
+    fun createAccount(label: String, manualPass: String, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        if (_ui.value.walletBusy) return
+        if (manualPass.isNotEmpty() && manualPass.length < 8) {
+            onDone(false, "Use at least 8 characters or leave blank for Android Keystore.")
+            return
+        }
+        _ui.update { it.copy(walletBusy = true) }
+        val dir = walletsDir().absolutePath
+        Thread {
+            val resRaw = runCatching {
+                val tag = WalletKeyProtector.createPendingTag()
+                val pass = manualPass.ifEmpty {
+                    WalletKeyProtector.generateAndSealPassphrase(appContext, tag)
+                }
+                val out = UpowNative.nativeCreateWalletAccount(dir, label.trim(), pass)
+                val parsed = JSONObject(out)
+                if (manualPass.isEmpty()) {
+                    if (parsed.optBoolean("ok")) {
+                        val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
+                        if (cid.isNotEmpty()) WalletKeyProtector.bindAccount(appContext, tag, cid)
+                    } else {
+                        WalletKeyProtector.discardPending(appContext, tag)
+                    }
+                }
+                out
+            }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "create failed").toString() }
+            mainHandler.post {
+                _ui.update { it.copy(walletBusy = false) }
+                val parsed = runCatching { JSONObject(resRaw) }.getOrNull()
+                if (parsed?.optBoolean("ok") == true) {
+                    val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
+                    if (cid.isNotEmpty()) activePrefs().edit().putString("selected_account_id", cid).apply()
+                    applyAccountListJson(resRaw, autoFillMining = true)
+                    postMessage("Encrypted ML-DSA-44 account created.")
+                    onDone(true, "Account created.")
+                } else {
+                    val err = parsed?.optString("error") ?: resRaw
+                    postMessage(err)
+                    onDone(false, err)
+                }
+            }
+        }.start()
+    }
+
+    fun addWatchOnlyAccount(label: String, rawAddress: String, onDone: (Boolean, String) -> Unit) {
+        Thread {
+            val validated = runCatching { JSONObject(UpowNative.nativeValidateAddress(rawAddress.trim())) }
+                .getOrNull()
+            if (validated == null || !validated.optBoolean("ok")) {
+                mainHandler.post { onDone(false, validated?.optString("error") ?: "Invalid ut21 address.") }
+                return@Thread
+            }
+            val addr = validated.getString("address")
+            val ownerHex = validated.getString("owner_hex")
+            val addRes = runCatching { WatchOnlyStore.add(appContext, label, addr, ownerHex) }
+            mainHandler.post {
+                addRes.onSuccess { item ->
+                    activePrefs().edit().putString("selected_account_id", item.id).apply()
+                    loadAccounts(autoFillMining = false)
+                    postMessage("Watch-only address added.")
+                    onDone(true, "Watch-only address added.")
+                }.onFailure { e ->
+                    onDone(false, e.message ?: "Could not add watch-only address.")
+                }
+            }
+        }.start()
+    }
+
+    fun removeWatchOnlyAccount(id: String) {
+        WatchOnlyStore.remove(appContext, id)
+        if (_ui.value.activeAccountId == id) {
+            activePrefs().edit().remove("selected_account_id").apply()
+        }
+        loadAccounts(autoFillMining = false)
+        postMessage("Watch-only address removed.")
+    }
+
+    fun refreshActiveAccount() {
+        val snap = _ui.value
+        val acct = snap.activeAccount ?: return
+        if (readInFlight) {
+            readQueued = true
+            return
+        }
+        val base = snap.gatewayUrl.trim().trimEnd('/')
+        if (!isAllowedGatewayUrl(base, BuildConfig.GATEWAY_HOSTS)) {
+            _ui.update { it.copy(balance = it.balance.copy(error = "Invalid gateway URL.", isStale = true)) }
+            return
+        }
+        readInFlight = true
+        val epoch = readEpoch
+        val tok = snap.gatewayReadToken
+        _ui.update { it.copy(isRefreshing = true, historyLoading = it.activity.isEmpty()) }
+
+        Thread {
+            val res = runCatching {
+                GatewayClient.get("$base/api/wallet/${acct.ownerHex}/summary", tok, connectMs = 4500, readMs = 5500)
+            }
+            mainHandler.post {
+                readInFlight = false
+                val queued = readQueued
+                readQueued = false
+                if (queued) refreshActiveAccount()
+                if (epoch != readEpoch || acct.id != _ui.value.activeAccountId) {
+                    _ui.update { it.copy(isRefreshing = false, historyLoading = false) }
+                    return@post
+                }
+                val pair = res.getOrNull()
+                if (pair == null || pair.first !in 200..299) {
+                    val msg = when {
+                        pair?.first == 401 || pair?.first == 403 -> "Gateway read access denied."
+                        pair?.first == 404 -> "Wallet API unavailable on gateway."
+                        pair != null -> "Gateway returned HTTP ${pair.first}."
+                        else -> "Gateway unreachable. Check internet connection."
+                    }
+                    _ui.update {
+                        it.copy(
+                            isRefreshing = false,
+                            historyLoading = false,
+                            balance = it.balance.copy(isStale = true, error = msg),
+                        )
+                    }
+                    return@post
+                }
+                val body = runCatching { JSONObject(pair.second) }.getOrNull()
+                val bal = body?.optJSONObject("balance")
+                val totalBi = bal?.optString("total_atomic", "")?.toBigIntegerOrNull()
+                val spendBi = bal?.optString("spendable_atomic", "")?.toBigIntegerOrNull()
+                val immBi = bal?.optString("immature_atomic", "")?.toBigIntegerOrNull()
+                val tipObj = body?.optJSONObject("active_tip")
+                val tipH = tipObj?.optLong("height", -1L) ?: -1L
+                val tipId = tipObj?.optString("id", "").orEmpty()
+                if (body == null || bal == null || body.optBoolean("stale", true) ||
+                    body.optString("owner_hex") != acct.ownerHex ||
+                    body.optString("chain_id") != EXPECTED_CHAIN_ID ||
+                    body.optString("genesis_id") != EXPECTED_GENESIS_ID ||
+                    totalBi == null || spendBi == null || immBi == null ||
+                    tipH < 0 || !tipId.matches(Regex("[0-9a-fA-F]{96}")) ||
+                    spendBi > totalBi || totalBi.subtract(spendBi) != immBi
+                ) {
+                    _ui.update {
+                        it.copy(
+                            isRefreshing = false,
+                            historyLoading = false,
+                            balance = it.balance.copy(isStale = true, error = "Invalid gateway balance response."),
+                        )
+                    }
+                    return@post
+                }
+                val lockedBi = if (acct.isWatchOnly) {
+                    BigInteger.ZERO
+                } else {
+                    TxJournalStore.pendingOutgoingTotal(appContext, EXPECTED_CHAIN_ID, acct.id).min(spendBi)
+                }
+                val availBi = spendBi.subtract(lockedBi)
+                val breakdown = BalanceBreakdown(
+                    availableAtomic = availBi,
+                    spendableAtomic = spendBi,
+                    immatureAtomic = immBi,
+                    lockedAtomic = lockedBi,
+                    totalAtomic = totalBi,
+                    tipHeight = tipH,
+                    tipId = tipId,
+                    sourceNodeId = body.optString("source_node_id", "gateway"),
+                    sourceRole = body.optString("source_role", "remote"),
+                    fetchedAtUtc = body.optString("fetched_at_utc", "—"),
+                    isLoaded = true,
+                    isStale = false,
+                    error = null,
+                )
+
+                val page = body.optJSONObject("recent_activity")?.takeIf {
+                    it.optString("owner") == acct.ownerHex &&
+                        it.optString("tip_id") == tipId &&
+                        it.optLong("tip_height", -1L) == tipH
+                }
+                val actArr = page?.optJSONArray("activity")
+                val complete = page != null && page.optBoolean("history_complete", false) && page.isNull("next_offset")
+                val remoteItems = buildList {
+                    if (actArr != null) {
+                        for (i in 0 until actArr.length()) {
+                            val r = actArr.optJSONObject(i) ?: continue
+                            val rawKind = r.optString("kind")
+                            val txid = r.optString("txid")
+                            if (txid.isBlank()) continue
+                            val net = r.optString("net_atomic", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
+                            val burn = r.optString("burn_atomic", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
+                            val fee = r.optString("fee_atomic", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
+                            val h = if (r.has("height") && !r.isNull("height")) r.optLong("height") else null
+                            val ts = r.optLong("timestamp", r.optLong("time", 0L))
+                            val kind = when {
+                                rawKind == "reward" -> ActivityKind.MINING
+                                rawKind == "incoming" -> ActivityKind.RECEIVED
+                                rawKind == "outgoing" && burn > BigInteger.ZERO -> ActivityKind.BURN
+                                rawKind == "outgoing" -> ActivityKind.SENT
+                                rawKind == "burn" -> ActivityKind.BURN
+                                else -> ActivityKind.INTERNAL
+                            }
+                            val confs = if (h != null && tipH >= h) (tipH - h + 1L) else 0L
+                            val status = when {
+                                h == null -> "Pending"
+                                kind == ActivityKind.MINING && confs < 100L -> "Immature"
+                                else -> "Confirmed"
+                            }
+                            add(
+                                ActivityItem(
+                                    txid = txid,
+                                    kind = kind,
+                                    status = status,
+                                    netAtomic = net,
+                                    feeAtomic = fee,
+                                    burnAtomic = burn,
+                                    blockHeight = h,
+                                    confirmations = confs,
+                                    timestampUnix = ts,
+                                    summary = r.optString("summary", ""),
+                                    source = "gateway",
+                                ),
+                            )
+                        }
+                    }
+                }
+                val journalItems = if (acct.isWatchOnly) {
+                    emptyList()
+                } else {
+                    TxJournalStore.listForAccount(appContext, EXPECTED_CHAIN_ID, acct.id).map { j ->
+                        val isBurn = j.burnAtomic > BigInteger.ZERO
+                        val kind = when {
+                            isBurn -> ActivityKind.BURN
+                            j.status in setOf("queued", "submitted", "pending", "unknown") -> ActivityKind.PENDING
+                            else -> ActivityKind.SENT
+                        }
+                        val totalOut = j.amountAtomic.add(j.feeAtomic).add(j.burnAtomic)
+                        ActivityItem(
+                            txid = j.txid,
+                            kind = kind,
+                            status = j.status.replaceFirstChar { it.uppercase() },
+                            netAtomic = totalOut.negate(),
+                            feeAtomic = j.feeAtomic,
+                            burnAtomic = j.burnAtomic,
+                            blockHeight = j.blockHeight,
+                            confirmations = j.confirmations,
+                            timestampUnix = j.updatedAtUnix,
+                            summary = j.recipient.ifBlank { if (isBurn) "Protocol Burn" else "" },
+                            source = "journal",
+                            isFirstObservation = true,
+                        )
+                    }
+                }
+                // Reconcile confirmed journal entries automatically.
+                if (!acct.isWatchOnly) {
+                    val confirmedMap = remoteItems.filter { it.blockHeight != null }.associateBy { it.txid.lowercase() }
+                    for (j in journalItems) {
+                        val match = confirmedMap[j.txid.lowercase()]
+                        if (match != null && j.status.lowercase() in setOf("queued", "submitted", "pending", "unknown")) {
+                            TxJournalStore.updateStatus(
+                                appContext,
+                                EXPECTED_CHAIN_ID,
+                                acct.id,
+                                j.txid,
+                                "confirmed",
+                                confirmations = match.confirmations,
+                                blockHeight = match.blockHeight,
+                                note = "confirmed_on_chain",
+                            )
+                        }
+                    }
+                }
+                // Deduplicated incoming transfer alerts (never replay historical items on startup!).
+                val knownSet = knownIncomingTxids.getOrPut(acct.id) { HashSet() }
+                val incomingNow = remoteItems.filter { it.kind == ActivityKind.RECEIVED && it.netAtomic > BigInteger.ZERO }
+                if (!baselineNotifiedAccounts.contains(acct.id)) {
+                    incomingNow.forEach { knownSet.add(it.txid.lowercase()) }
+                    baselineNotifiedAccounts.add(acct.id)
+                } else {
+                    for (inc in incomingNow) {
+                        if (knownSet.add(inc.txid.lowercase())) {
+                            UpowNotifier.notifyIncomingTransfer(
+                                appContext,
+                                NETWORK_LABEL,
+                                acct.id,
+                                inc.txid,
+                                formatUpowAtomic(inc.netAtomic),
+                                confirmed = inc.blockHeight != null,
+                            )
+                        }
+                    }
+                }
+                val merged = mergeAndDeduplicateActivity(remoteItems, journalItems)
+                val hadItems = _ui.value.activity.size
+                val grew = hadItems > 0 && merged.size > hadItems
+                _ui.update {
+                    it.copy(
+                        balance = breakdown,
+                        activity = merged,
+                        historyComplete = complete,
+                        historyLoading = false,
+                        isRefreshing = false,
+                        hasNewActivityCue = grew || it.hasNewActivityCue,
+                    )
+                }
+            }
+        }.start()
+    }
+
+    fun fillMaxAmount() {
+        val snap = _ui.value
+        val acct = snap.activeAccount ?: return
+        if (acct.isWatchOnly) return
+        val base = snap.gatewayUrl.trim().trimEnd('/')
+        if (!isAllowedGatewayUrl(base, BuildConfig.GATEWAY_HOSTS)) {
+            postMessage("Invalid gateway URL.")
+            return
+        }
+        val intent = when (snap.transferMode) {
+            TransferMode.SEND -> "send"
+            TransferMode.MULTI_SEND -> "send"
+            TransferMode.BURN -> "burn"
+        }
+        _ui.update { it.copy(walletBusy = true) }
+        Thread {
+            val out = runCatching {
+                val (code, raw) = GatewayClient.get("$base/api/wallet/${acct.ownerHex}/utxos", snap.gatewayReadToken)
+                if (code !in 200..299) error("Remote UTXO HTTP $code")
+                val reserved = TxJournalStore.reservedOutpointsJson(appContext, EXPECTED_CHAIN_ID, acct.id)
+                JSONObject(
+                    UpowNative.nativeComputeRemoteMax(
+                        walletsDir().absolutePath,
+                        acct.id,
+                        raw,
+                        intent,
+                        1,
+                        reserved,
+                    ),
+                )
+            }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "Max failed") }
+            mainHandler.post {
+                _ui.update { it.copy(walletBusy = false) }
+                if (!out.optBoolean("ok")) {
+                    postMessage(out.optString("error", "Could not calculate max."))
+                    return@post
+                }
+                val maxStr = out.optString("max_amount", "")
+                _ui.update {
+                    if (it.transferMode == TransferMode.BURN) it.copy(burnAmount = maxStr)
+                    else it.copy(sendAmount = maxStr)
+                }
+                postMessage("Max set (fee ${out.optString("fee")} UPOW).")
+            }
+        }.start()
+    }
+
+    fun prepareTransfer() {
+        val snap = _ui.value
+        val acct = snap.activeAccount ?: return
+        if (acct.isWatchOnly) {
+            postMessage("Watch-only accounts cannot prepare signed transfers.")
+            return
+        }
+        val base = snap.gatewayUrl.trim().trimEnd('/')
+        if (!isAllowedGatewayUrl(base, BuildConfig.GATEWAY_HOSTS)) {
+            postMessage("Invalid gateway URL.")
+            return
+        }
+        val intentStr: String
+        val recipientsJson: String
+        val burnStr: String
+        when (snap.transferMode) {
+            TransferMode.SEND -> {
+                intentStr = "send"
+                val rec = snap.sendRecipient.trim()
+                val amt = snap.sendAmount.trim().replace(',', '.')
+                if (rec.isEmpty() || amt.isEmpty()) {
+                    postMessage("Enter recipient address and amount.")
+                    return
+                }
+                recipientsJson = JSONArray().put(JSONObject().put("address", rec).put("amount", amt)).toString()
+                burnStr = "0"
+            }
+            TransferMode.MULTI_SEND -> {
+                intentStr = "multi_send"
+                val validRows = snap.multiSendRows.filter { it.address.isNotBlank() || it.amount.isNotBlank() }
+                if (validRows.isEmpty() || validRows.any { it.address.isBlank() || it.amount.isBlank() }) {
+                    postMessage("Complete every recipient row or remove blank rows.")
+                    return
+                }
+                val arr = JSONArray()
+                validRows.forEach { r ->
+                    arr.put(JSONObject().put("address", r.address.trim()).put("amount", r.amount.trim().replace(',', '.')))
+                }
+                recipientsJson = arr.toString()
+                burnStr = "0"
+            }
+            TransferMode.BURN -> {
+                intentStr = "burn"
+                val amt = snap.burnAmount.trim().replace(',', '.')
+                if (amt.isEmpty()) {
+                    postMessage("Enter the burn amount.")
+                    return
+                }
+                recipientsJson = "[]"
+                burnStr = amt
+            }
+        }
+        _ui.update { it.copy(walletBusy = true) }
+        Thread {
+            val reply = runCatching {
+                val (code, raw) = GatewayClient.get("$base/api/wallet/${acct.ownerHex}/utxos", snap.gatewayReadToken)
+                if (code !in 200..299) error("Remote UTXO HTTP $code")
+                val reserved = TxJournalStore.reservedOutpointsJson(appContext, EXPECTED_CHAIN_ID, acct.id)
+                JSONObject(
+                    UpowNative.nativePrepareRemotePlanV2(
+                        walletsDir().absolutePath,
+                        acct.id,
+                        raw,
+                        intentStr,
+                        recipientsJson,
+                        burnStr,
+                        reserved,
+                    ),
+                )
+            }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "Prepare failed") }
+            mainHandler.post {
+                _ui.update { it.copy(walletBusy = false) }
+                if (acct.id != _ui.value.activeAccountId) return@post
+                if (!reply.optBoolean("ok")) {
+                    postMessage(reply.optString("error", "Could not prepare transfer."))
+                    return@post
+                }
+                val outArr = reply.optJSONArray("outputs") ?: JSONArray()
+                val outputs = buildList {
+                    for (i in 0 until outArr.length()) {
+                        val o = outArr.getJSONObject(i)
+                        add(
+                            PreparedOutputRow(
+                                address = o.optString("address"),
+                                amount = o.optString("amount"),
+                                amountAtomic = o.optString("amount_atomic"),
+                            ),
+                        )
+                    }
+                }
+                _ui.update {
+                    it.copy(
+                        pendingDraft = PreparedTransferDraft(
+                            accountId = acct.id,
+                            intent = reply.optString("intent", intentStr),
+                            rawPreviewJson = reply.toString(),
+                            outputs = outputs,
+                            recipientSummary = reply.optString("recipient", ""),
+                            amount = reply.optString("amount", "0.00000000"),
+                            amountAtomic = reply.optString("amount_atomic", "0"),
+                            fee = reply.optString("fee", "0.00000000"),
+                            feeAtomic = reply.optString("fee_atomic", "0"),
+                            burn = reply.optString("burn", "0.00000000"),
+                            burnAtomic = reply.optString("burn_atomic", "0"),
+                            change = reply.optString("change", "0.00000000"),
+                            totalDebited = reply.optString("total_debited", "0.00000000"),
+                            totalDebitedAtomic = reply.optString("total_debited_atomic", "0"),
+                            inputCount = reply.optInt("input_count", 0),
+                            tipHeight = reply.optLong("tip_height", 0L),
+                            sourceNodeId = reply.optString("source_node_id", "gateway"),
+                        ),
+                    )
+                }
+            }
+        }.start()
+    }
+
+    fun isAccountKeystoreSealed(acct: WalletAccountItem): Boolean {
+        if (acct.isWatchOnly) return false
+        return runCatching {
+            WalletKeyProtector.openAccount(appContext, acct.id, acct.createdAtUnix) != null
+        }.getOrDefault(false)
+    }
+
+    fun signAndBroadcastDraft(manualPass: String) {
+        val snap = _ui.value
+        val draft = snap.pendingDraft ?: return
+        val acct = snap.activeAccount ?: return
+        if (acct.id != draft.accountId || acct.isWatchOnly) {
+            postMessage("Active account changed; review cancelled.")
+            dismissDraft()
+            return
+        }
+        val base = snap.gatewayUrl.trim().trimEnd('/')
+        if (!isAllowedGatewayUrl(base, BuildConfig.GATEWAY_HOSTS)) {
+            postMessage("Invalid gateway URL.")
+            return
+        }
+        val sealed = runCatching { WalletKeyProtector.openAccount(appContext, acct.id, acct.createdAtUnix) }.getOrNull()
+        val pass = manualPass.ifEmpty { sealed.orEmpty() }
+        if (pass.isEmpty()) {
+            postMessage("Enter your wallet password to sign.")
+            return
+        }
+        _ui.update { it.copy(walletBusy = true, pendingDraft = null) }
+        Thread {
+            val signed = runCatching {
+                JSONObject(
+                    UpowNative.nativeSignPreparedTransfer(
+                        walletsDir().absolutePath,
+                        acct.id,
+                        draft.rawPreviewJson,
+                        pass,
+                    ),
+                )
+            }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "Signing failed") }
+            if (!signed.optBoolean("ok")) {
+                mainHandler.post {
+                    _ui.update { it.copy(walletBusy = false) }
+                    postMessage(signed.optString("error", "Signing failed."))
+                }
+                return@Thread
+            }
+            val txid = signed.getString("txid")
+            val rawHex = signed.getString("raw_tx_hex")
+            val rawBytes = hexToBytes(rawHex)
+
+            val previewObj = JSONObject(draft.rawPreviewJson)
+            val planInputs = previewObj.optJSONObject("plan")?.optJSONArray("inputs")
+            val reservedList = mutableListOf<String>()
+            if (planInputs != null) {
+                for (i in 0 until planInputs.length()) {
+                    val pi = planInputs.optJSONObject(i) ?: continue
+                    val pt = pi.optString("txid_hex", "")
+                    val pv = pi.optInt("output_index", -1)
+                    if (pt.length == 96 && pv >= 0) reservedList.add("$pt:$pv")
+                }
+            }
+            val nowSec = System.currentTimeMillis() / 1000L
+            TxJournalStore.record(
+                appContext,
+                TxJournalStore.JournalEntry(
+                    chainId = EXPECTED_CHAIN_ID,
+                    accountId = acct.id,
+                    txid = txid,
+                    recipient = draft.recipientSummary,
+                    amountAtomic = draft.amountAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO,
+                    feeAtomic = draft.feeAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO,
+                    burnAtomic = draft.burnAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO,
+                    reservedOutpoints = reservedList,
+                    status = "queued",
+                    createdAtUnix = nowSec,
+                    updatedAtUnix = nowSec,
+                    confirmations = 0L,
+                    blockHeight = null,
+                    note = "signed_locally",
+                ),
+            )
+            val (code, respBody) = GatewayClient.postRawBytes(
+                "$base/api/tx/submit-signed",
+                rawBytes,
+                snap.gatewaySubmitToken,
+            )
+            if (code in 200..299) {
+                TxJournalStore.updateStatus(appContext, EXPECTED_CHAIN_ID, acct.id, txid, "pending", note = "mempool_accepted")
+            } else {
+                TxJournalStore.updateStatus(
+                    appContext,
+                    EXPECTED_CHAIN_ID,
+                    acct.id,
+                    txid,
+                    if (code in 400..499) "dropped" else "unknown",
+                    note = "http_$code",
+                )
+            }
+            mainHandler.post {
+                _ui.update { s ->
+                    val accepted = code in 200..299
+                    s.copy(
+                        walletBusy = false,
+                        sendAmount = if (accepted) "" else s.sendAmount,
+                        burnAmount = if (accepted) "" else s.burnAmount,
+                        multiSendRows = if (accepted && draft.intent == "multi_send") listOf(MultiSendRow(nextMultiId++), MultiSendRow(nextMultiId++)) else s.multiSendRows,
+                        latestReceipt = TransferReceiptState(
+                            txid = txid,
+                            intent = draft.intent,
+                            status = if (accepted) "accepted" else if (code in 400..499) "failed" else "unknown",
+                            httpCode = code,
+                            message = if (accepted) "Accepted by node mempool (0 confirmations)." else respBody.take(160).ifBlank { "HTTP $code" },
+                            amount = draft.amount,
+                            fee = draft.fee,
+                            burn = draft.burn,
+                            recipientSummary = draft.recipientSummary,
+                            canRetry = !accepted && code !in 400..499,
+                            rawHexForRetry = if (!accepted) rawHex else "",
+                            accountId = acct.id,
+                        ),
+                    )
+                }
+                refreshActiveAccount()
+            }
+        }.start()
+    }
+
+    fun retryLatestReceipt() {
+        val snap = _ui.value
+        val rec = snap.latestReceipt ?: return
+        if (!rec.canRetry || rec.rawHexForRetry.isEmpty()) return
+        val base = snap.gatewayUrl.trim().trimEnd('/')
+        if (!isAllowedGatewayUrl(base, BuildConfig.GATEWAY_HOSTS)) return
+        _ui.update { it.copy(walletBusy = true) }
+        Thread {
+            val (code, body) = GatewayClient.postRawBytes(
+                "$base/api/tx/submit-signed",
+                hexToBytes(rec.rawHexForRetry),
+                snap.gatewaySubmitToken,
+            )
+            if (code in 200..299) {
+                TxJournalStore.updateStatus(appContext, EXPECTED_CHAIN_ID, rec.accountId, rec.txid, "pending", note = "mempool_accepted_retry")
+            }
+            mainHandler.post {
+                _ui.update { s ->
+                    val accepted = code in 200..299
+                    s.copy(
+                        walletBusy = false,
+                        latestReceipt = rec.copy(
+                            status = if (accepted) "accepted" else "unknown",
+                            httpCode = code,
+                            message = if (accepted) "Resubmitted and accepted in mempool." else body.take(160),
+                            canRetry = !accepted,
+                        ),
+                    )
+                }
+                refreshActiveAccount()
+            }
+        }.start()
+    }
+
+    fun exportBackup(currentPass: String, backupPass: String) {
+        val acct = _ui.value.activeAccount ?: return
+        if (acct.isWatchOnly) {
+            postMessage("Watch-only addresses have no private key to back up.")
+            return
+        }
+        val sealed = runCatching { WalletKeyProtector.openAccount(appContext, acct.id, acct.createdAtUnix) }.getOrNull()
+        val cur = currentPass.ifEmpty { sealed.orEmpty() }
+        if (cur.isEmpty() || backupPass.length < 8) {
+            postMessage("Enter current password and a backup password (8+ characters).")
+            return
+        }
+        Thread {
+            val reply = runCatching {
+                JSONObject(UpowNative.nativeExportWalletRecovery(walletsDir().absolutePath, acct.id, cur, backupPass))
+            }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "backup failed") }
+            val path = if (reply.optBoolean("ok")) {
+                runCatching {
+                    val outDir = appContext.getExternalFilesDir("backups") ?: File(appContext.filesDir, "backups")
+                    outDir.mkdirs()
+                    val f = File.createTempFile("${acct.id}-", ".wallet.json", outDir)
+                    f.writeText(reply.getString("keystore_json"))
+                    f.absolutePath
+                }.getOrNull()
+            } else null
+            mainHandler.post {
+                if (reply.optBoolean("ok")) {
+                    _ui.update {
+                        it.copy(
+                            backupExportCode = reply.getString("recovery_code"),
+                            backupExportPath = path,
+                        )
+                    }
+                } else {
+                    postMessage(reply.optString("error", "Backup failed."))
+                }
+            }
+        }.start()
+    }
+
+    fun importBackup(rawCodeOrJson: String, recoveryPass: String, label: String, localPass: String) {
+        if (rawCodeOrJson.isBlank() || recoveryPass.isBlank()) {
+            postMessage("Recovery code/file and password are required.")
+            return
+        }
+        if (localPass.isNotEmpty() && localPass.length < 8) {
+            postMessage("Local password must be at least 8 characters.")
+            return
+        }
+        _ui.update { it.copy(walletBusy = true) }
+        Thread {
+            val tag = WalletKeyProtector.createPendingTag()
+            val effPass = localPass.ifEmpty {
+                runCatching { WalletKeyProtector.generateAndSealPassphrase(appContext, tag) }.getOrElse { "" }
+            }
+            val rawReply = if (effPass.isEmpty()) {
+                JSONObject().put("ok", false).put("error", "Could not initialize device keystore.").toString()
+            } else {
+                runCatching {
+                    UpowNative.nativeImportWalletRecovery(
+                        walletsDir().absolutePath,
+                        rawCodeOrJson.trim(),
+                        recoveryPass,
+                        label.trim(),
+                        effPass,
+                    )
+                }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "import failed").toString() }
+            }
+            val parsed = runCatching { JSONObject(rawReply) }.getOrNull()
+            if (localPass.isEmpty()) {
+                if (parsed?.optBoolean("ok") == true) {
+                    val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
+                    if (cid.isNotEmpty()) runCatching { WalletKeyProtector.bindAccount(appContext, tag, cid) }
+                } else {
+                    runCatching { WalletKeyProtector.discardPending(appContext, tag) }
+                }
+            }
+            mainHandler.post {
+                _ui.update { it.copy(walletBusy = false) }
+                if (parsed?.optBoolean("ok") == true) {
+                    val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
+                    if (cid.isNotEmpty()) activePrefs().edit().putString("selected_account_id", cid).apply()
+                    applyAccountListJson(rawReply, autoFillMining = true)
+                    postMessage("Encrypted wallet restored.")
+                } else {
+                    postMessage(parsed?.optString("error") ?: "Import rejected.")
+                }
+            }
+        }.start()
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim()
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }
+}
