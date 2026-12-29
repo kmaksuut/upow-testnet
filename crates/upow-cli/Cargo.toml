@@ -1,7 +1,7 @@
 [package]
 default-run = "upow-cli"
 name = "upow-cli"
-version.workspace = true
+version = "1.0.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

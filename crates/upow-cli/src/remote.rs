@@ -39,10 +39,10 @@ fn post(base: &str, path: &str, token: &str, body: Value) -> Result<Value, Strin
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|_| "system curl required")?;
-    let sent = writeln!(
-        child.stdin.take().ok_or("curl pipe")?,
-        "Authorization: Bearer {token}"
-    );
+    let sent = {
+        let mut input = child.stdin.take().ok_or("curl pipe")?;
+        if token.is_empty() { Ok(()) } else { writeln!(input, "Authorization: Bearer {token}") }
+    };
     let mut bytes = Vec::new();
     child
         .stdout
@@ -82,9 +82,11 @@ pub fn run(base: &str, address: &str, file: &str, duty: &str, once: bool) -> Res
     if !(10..=85).contains(&duty) {
         return Err("expected 10..85".into());
     }
-    let raw = std::fs::read_to_string(file).map_err(|_| "cannot read work token")?;
+    let raw = if file.is_empty() { String::new() } else {
+        std::fs::read_to_string(file).map_err(|_| "cannot read work token")?
+    };
     let token = raw.trim();
-    if !(16..=512).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
+    if !file.is_empty() && (!(16..=512).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic())) {
         return Err("expected plain work token".into());
     }
     let manifest = ChainManifest::active_network();

@@ -2,7 +2,7 @@
 mod remote;
 use std::process::ExitCode;
 
-const USAGE: &str = "upow-solo --gateway https://HOST --payout-address utn1... --work-token-file PATH [--cpu-duty 10..85] [--once]";
+const USAGE: &str = "upow-solo [--gateway https://HOST] --payout-address utn1... [--work-token-file PATH] [--cpu-duty 10..85] [--once]";
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1).peekable();
@@ -28,9 +28,9 @@ fn run() -> Result<(), String> {
         }
     }
     remote::run(
-        flags.get("--gateway").ok_or(USAGE)?,
+        flags.get("--gateway").map(String::as_str).or(option_env!("UPOW_GATEWAY")).ok_or(USAGE)?,
         flags.get("--payout-address").ok_or(USAGE)?,
-        flags.get("--work-token-file").ok_or(USAGE)?,
+        flags.get("--work-token-file").map(String::as_str).unwrap_or(""),
         flags.get("--cpu-duty").map(String::as_str).unwrap_or("50"),
         flags.contains_key("--once"),
     )

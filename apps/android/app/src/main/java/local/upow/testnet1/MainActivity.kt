@@ -144,8 +144,8 @@ class MainActivity : Activity() {
     private var savedOwnerLabel: String = "pilot-owner-pc"
     private var savedProfileVersion: Int = 0
     private var savedProfileSha: String = ""
-    private var expectedPilotChainId = ""
-    private var expectedPilotGenesisId = ""
+    private val expectedPilotChainId = "7a49eb71fab842291c5837d8f100022afeaf95c2b26644cfa00dd6d36f6f8076"
+    private val expectedPilotGenesisId = "d48d1a5e73d671009dd206c7237cc355582e2ef2b159530dce37073689d82e01a8808540b3a8f9af0400cb01872ca2d6"
     private var pollActive: Boolean = false
 
     private val pollTask = object : Runnable {
@@ -557,8 +557,9 @@ class MainActivity : Activity() {
                 walletLastVerifiedLabel = ""
             }
         })
+        gatewayUrlInput.setText("https://${BuildConfig.GATEWAY_HOST}")
         gCard.addView(gatewayUrlInput)
-        gCard.addView(gatewayTokenInput)
+        gCard.addView(gatewayTokenInput.apply { visibility = View.GONE })
         profileSummaryText = bodyText("No profile", UiKit.MUTED, 13f)
         profileFeedback = bodyText("", UiKit.ACCENT, 13f)
         profileInput = styledInput("Network profile (JSON)")
@@ -655,7 +656,7 @@ class MainActivity : Activity() {
         paymentSubmitTokenInput = styledInput("Gateway submission token (separate from read access)", password = true)
         transfer.addView(paymentRecipient)
         transfer.addView(paymentAmount)
-        transfer.addView(paymentSubmitTokenInput)
+        transfer.addView(paymentSubmitTokenInput.apply { visibility = View.GONE })
         paymentPrepare = primaryButton("Prepare transfer") { prepareWalletPayment() }.apply { isEnabled = false }
         transfer.addView(paymentPrepare)
         transfer.visibility = View.GONE
@@ -742,7 +743,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(6) }
         }
-        cfgCard.addView(minerWorkTokenInput)
+        cfgCard.addView(minerWorkTokenInput.apply { visibility = View.GONE })
         minerSourceNote = bodyText("", UiKit.MUTED, 11.5f).apply { setPadding(0, 0, 0, dp(8)) }
         cfgCard.addView(minerSourceNote)
         renderMinerSourceUI()
@@ -808,7 +809,7 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(12) }
         }
         singleMinerCheck = CheckBox(this).apply {
-            text = "I authorize CPU use on this phone. No other miner is using this work token."
+            text = "I authorize CPU use on this phone."
             setTextColor(Color.parseColor(UiKit.TEXT))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         }
@@ -892,8 +893,8 @@ class MainActivity : Activity() {
     // -------------------------------------------------------------------------
     private fun renderMinerSourceUI() {
         if (!::minerWorkTokenInput.isInitialized || !::minerSourceNote.isInitialized) return
-        minerWorkTokenInput.visibility = View.VISIBLE
-        minerSourceNote.text = "Solo · Your phone computes the work. Accepted block rewards go to the selected address. A temporary work token is required."
+        minerWorkTokenInput.visibility = View.GONE
+        minerSourceNote.text = "Solo · Your phone computes the work. Accepted block rewards go to the selected address."
     }
 
     private fun restorePilotProfile() {
@@ -959,8 +960,6 @@ class MainActivity : Activity() {
         savedOwnerLabel = prof.optString("owner_label", "pilot-owner-pc")
         savedProfileVersion = prof.optInt("profile_version", 1)
         savedProfileSha = obj.optString("profile_sha3_384", "")
-        expectedPilotChainId = prof.getString("expected_chain_id_hex").lowercase()
-        expectedPilotGenesisId = prof.getString("expected_genesis_id_hex").lowercase()
 
         File(filesDir, "pilot-profile.json").writeText(raw)
         val gwUrl = prof.optString("gateway_https_url", "")
@@ -1233,7 +1232,7 @@ class MainActivity : Activity() {
                 if (pair == null || pair.first !in 200..299) {
                     paymentPrepare.isEnabled = false
                     val reason = when {
-                        pair?.first == 401 || pair?.first == 403 -> "Gateway read access denied. Check Tailscale or your read token."
+                        pair?.first == 401 || pair?.first == 403 -> "Gateway read access denied. Check provider access."
                         pair?.first == 404 -> "Wallet API unavailable on this gateway."
                         result.exceptionOrNull() is javax.net.ssl.SSLException -> "Could not verify the gateway TLS certificate."
                         pair != null -> "Gateway returned HTTP ${pair.first}."
@@ -1339,12 +1338,6 @@ class MainActivity : Activity() {
         if (id.isEmpty()) return
         val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         if (pm != null && !pm.isInteractive) return
-        if (expectedPilotChainId.isBlank() || expectedPilotGenesisId.isBlank()) {
-            walletBalance.text = "Balance unavailable"
-            walletFreshness.text = "Open Connection and import a network profile to see your balance."
-            paymentPrepare.isEnabled = false
-            return
-        }
         if (walletReadInFlight) {
             walletReadQueued = true
             return
@@ -1367,10 +1360,6 @@ class MainActivity : Activity() {
         val submitTok = paymentSubmitTokenInput.text.toString().trim()
         if (!isAllowedTailscaleHttpsUrl(base)) {
             showWalletFeedback(Tone.WARN, "Invalid gateway URL", "Only testnet HTTPS is supported.")
-            return
-        }
-        if (submitTok.isEmpty()) {
-            showWalletFeedback(Tone.WARN, "Missing submission token", "Enter the gateway submission token. The read token cannot submit transfers.")
             return
         }
         walletBusy = true
@@ -1438,8 +1427,8 @@ class MainActivity : Activity() {
         if (walletBusy) return
         val base = gatewayUrlInput.text.toString().trim().trimEnd('/')
         val submitTok = paymentSubmitTokenInput.text.toString().trim()
-        if (!isAllowedTailscaleHttpsUrl(base) || submitTok.isEmpty()) {
-            showWalletFeedback(Tone.WARN, "Submission rejected", "testnet HTTPS URL and submission token required.")
+        if (!isAllowedTailscaleHttpsUrl(base)) {
+            showWalletFeedback(Tone.WARN, "Submission rejected", "testnet HTTPS URL required.")
             return
         }
         walletBusy = true
@@ -1503,8 +1492,8 @@ class MainActivity : Activity() {
         if (walletBusy || lastRemoteSignedRawHex.isEmpty() || lastRemoteSignedTxId.isEmpty()) return
         val base = gatewayUrlInput.text.toString().trim().trimEnd('/')
         val submitTok = paymentSubmitTokenInput.text.toString().trim()
-        if (!isAllowedTailscaleHttpsUrl(base) || submitTok.isEmpty()) {
-            showWalletFeedback(Tone.WARN, "Resubmission rejected", "testnet HTTPS URL and submission token required.")
+        if (!isAllowedTailscaleHttpsUrl(base)) {
+            showWalletFeedback(Tone.WARN, "Resubmission rejected", "testnet HTTPS URL required.")
             return
         }
         val retryAccount = activeAccountId
@@ -1537,7 +1526,7 @@ class MainActivity : Activity() {
         conn.readTimeout = 8000
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/octet-stream")
-        conn.setRequestProperty("Authorization", "Bearer $submitTok")
+        if (submitTok.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $submitTok")
         conn.outputStream.use { it.write(rawBytes) }
         val code = conn.responseCode
         val resp = (if (code in 200..299) conn.inputStream else conn.errorStream)
@@ -1802,13 +1791,9 @@ class MainActivity : Activity() {
         }
         val base = gatewayUrlInput.text.toString().trim().trimEnd('/')
         val workTok = minerWorkTokenInput.text.toString().trim()
-        val addr = payoutInput.text.toString().trim()
-        if (expectedPilotChainId.isBlank() || expectedPilotGenesisId.isBlank()) {
-            minerFeedback.text = "Open Connection and import a network profile first."
-            return
-        }
-        if (!isAllowedTailscaleHttpsUrl(base) || workTok.isEmpty()) {
-            minerFeedback.text = "Enter a testnet HTTPS URL and temporary work token to enable mining."
+        val addr = payoutInput.text.toString().trim().ifEmpty { activeWalletAddress }
+        if (!isAllowedTailscaleHttpsUrl(base)) {
+            minerFeedback.text = "Enter a testnet HTTPS URL to enable mining."
             minerFeedback.setTextColor(Color.parseColor(UiKit.WARN))
             return
         }
@@ -1840,7 +1825,7 @@ class MainActivity : Activity() {
                 }
                 val leaseRes = postJsonGateway("$base/api/work/lease", workTok, JSONObject().put("payout_address", addr).put("lease_secs", 30).put("nonce_span", 64).toString())
                 if (leaseRes.first in listOf(401, 403, 404)) {
-                    stopRemoteMinerInternal(if (leaseRes.first == 401) "work_token_revoked_or_expired" else "work_provider_unavailable")
+                    stopRemoteMinerInternal(if (leaseRes.first == 401) "provider_access_denied" else "work_provider_unavailable")
                     break
                 }
                 if (leaseRes.first !in 200..299) {
@@ -1882,7 +1867,7 @@ class MainActivity : Activity() {
                         val candNonce = ev.getLong("nonce")
                         val sub = postJsonGateway("$base/api/work/submit", workTok, JSONObject().put("job_id", jobId).put("nonce", candNonce).toString())
                         if (sub.first == 401) {
-                            stopRemoteMinerInternal("work_token_revoked_or_expired")
+                            stopRemoteMinerInternal("provider_access_denied")
                             break
                         }
                         val subJson = runCatching { JSONObject(sub.second) }.getOrNull()
@@ -1955,7 +1940,7 @@ class MainActivity : Activity() {
         conn.readTimeout = 8000
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
-        conn.setRequestProperty("Authorization", "Bearer $bearer")
+        if (bearer.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $bearer")
         conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
         val resp = (if (code in 200..299) conn.inputStream else conn.errorStream)

@@ -23,6 +23,7 @@ import struct
 import tempfile
 import threading
 import time
+import ipaddress
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -214,11 +215,24 @@ def make_handler(node_api_url: str, node_bearer: str, gateway_read_token: str,
                  gateway_submit_token: str, node_id: str, role: str,
                  node_ipc: str = "", node_ipc_token: str = "",
                  work_token_file: str = "", work_ttl_secs: int = 900,
-                 work_ipc_fn=None, tailscale_read: bool = False):
+                 work_ipc_fn=None, tailscale_read: bool = False, public_edge: bool = False):
+    # HTTPServer serializes requests. Only the trusted loopback proxy sets this header.
+    leases = {}
+
     class GatewayHandler(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
 
+        def _public_client(self):
+            if not public_edge or self.client_address[0] != "127.0.0.1":
+                return None
+            try:
+                return str(ipaddress.ip_address(self.headers.get("X-Upow-Client", "")))
+            except ValueError:
+                return None
+
         def _authorized_read(self):
+            if self._public_client():
+                return True
             if tailscale_read:
                 return bool(self.headers.get("Tailscale-User-Login", "").strip()) or (
                     bool(gateway_read_token) and _check_bearer(self.headers, gateway_read_token)
@@ -501,10 +515,11 @@ def make_handler(node_api_url: str, node_bearer: str, gateway_read_token: str,
 
         def do_POST(self):
             if self.path in ("/api/work/lease", "/api/work/submit"):
-                if not work_token_file or (not node_ipc and work_ipc_fn is None):
+                client = self._public_client()
+                if (not client and not work_token_file) or (not node_ipc and work_ipc_fn is None):
                     self._send_json(403, {"error": "work_provider_disabled"})
                     return
-                ok, reason, tok_exp = _check_work_bearer(self.headers, work_token_file, work_ttl_secs)
+                ok, reason, tok_exp = (True, "", 0) if client else _check_work_bearer(self.headers, work_token_file, work_ttl_secs)
                 if not ok:
                     self._send_json(401, {"error": reason})
                     return
@@ -517,6 +532,15 @@ def make_handler(node_api_url: str, node_bearer: str, gateway_read_token: str,
                 except Exception:
                     self._send_json(400, {"error": "invalid_json"})
                     return
+                if not isinstance(body, dict) or any(
+                    type(body.get(k, 1)) is not int for k in ("nonce_span", "lease_secs")
+                ):
+                    self._send_json(400, {"error": "invalid_request"})
+                    return
+                now = time.monotonic()
+                for key, (_, deadline) in list(leases.items()):
+                    if deadline <= now:
+                        del leases[key]
                 if self.path == "/api/work/lease":
                     payout = str(body.get("payout_address", "")).strip()
                     try:
@@ -562,16 +586,25 @@ def make_handler(node_api_url: str, node_bearer: str, gateway_read_token: str,
                             "source_role": role,
                             "token_expires_at_unix": tok_exp,
                         })
+                        if client:
+                            while len(leases) >= 16:
+                                del leases[next(iter(leases))]
+                            leases[str(out_job["job_id"])] = (client, now + lease_secs)
                         self._send_json(200, out_job)
                     except Exception:
                         self._send_json(503, {"error": "work_provider_unavailable"})
                     return
                 job_id = str(body.get("job_id", "")).strip()
                 nonce = body.get("nonce")
-                if not job_id or not isinstance(nonce, int) or nonce < 0:
+                if not job_id or type(nonce) is not int or not 0 <= nonce < 2**64:
                     self._send_json(400, {"error": "invalid_candidate"})
                     return
                 try:
+                    if client:
+                        if leases.get(job_id, (None,))[0] != client:
+                            self._send_json(200, {"status": "expired_or_unknown_job"})
+                            return
+                        del leases[job_id]
                     sub = self._call_work_ipc({
                         "type": "submit_candidate",
                         "job_id": job_id,
@@ -588,10 +621,10 @@ def make_handler(node_api_url: str, node_bearer: str, gateway_read_token: str,
             if self.path != "/api/tx/submit-signed":
                 self._send_json(404, {"error": "not_found"})
                 return
-            if not gateway_submit_token:
+            if not gateway_submit_token or not node_bearer:
                 self._send_json(403, {"error": "submit_disabled"})
                 return
-            if not _check_bearer(self.headers, gateway_submit_token):
+            if not self._public_client() and not _check_bearer(self.headers, gateway_submit_token):
                 self._send_json(401, {"error": "unauthorized"})
                 return
             length = int(self.headers.get("Content-Length", "0"))
@@ -646,6 +679,8 @@ def main():
     ap.add_argument("--tls-key")
     ap.add_argument("--node-id", default="node-1")
     ap.add_argument("--role", default="archive")
+    ap.add_argument("--public-edge", action="store_true",
+                    help="Allow public clients only through a rate-limited loopback proxy that overwrites X-Upow-Client")
     args = ap.parse_args()
     if not (args.node_api.startswith("http://127.0.0.1:") or args.node_api.startswith("http://[::1]:")):
         raise SystemExit("ERROR: --node-api must be loopback only")
@@ -668,7 +703,7 @@ def main():
         args.node_api.rstrip("/"), node_tok, read_tok, gw_tok, args.node_id, args.role,
         node_ipc=args.node_ipc, node_ipc_token=node_ipc_tok,
         work_token_file=args.miner_work_token_file, work_ttl_secs=args.miner_work_ttl_secs,
-        tailscale_read=args.tailscale_read,
+        tailscale_read=args.tailscale_read, public_edge=args.public_edge,
     ))
     scheme = "http"
     if args.tls_cert and args.tls_key:

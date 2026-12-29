@@ -767,7 +767,7 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
         "remote" => crate::remote::run(
             &require_flag(sub, "--gateway")?,
             &require_flag(sub, "--payout-address")?,
-            &require_flag(sub, "--work-token-file")?,
+            get_flag(sub, "--work-token-file").as_deref().unwrap_or(""),
             get_flag(sub, "--cpu-duty").as_deref().unwrap_or("50"),
             has_flag(sub, "--once"),
         ),

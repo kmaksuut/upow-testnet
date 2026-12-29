@@ -1,8 +1,18 @@
-# U-PoW 1.0.0
+# U-PoW 1.0.1
 
 Universal Proof of Work is a CPU-mined blockchain for the UPOW-TESTNET-1 network. The release number identifies the software. Test units have no monetary value. The network has no designated administrator who can reverse a confirmed spend or halt independent peers.
 
 [Installation, API integration, mining and forking guide](GUIDE.md)
+
+## Start solo mining
+
+Download the [1.0.1 clients](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.1). The Android app and prebuilt standalone worker use the public testnet provider automatically. Create a wallet, back it up, then choose Start in the miner tab or use the receiving address with the standalone worker.
+
+    upow-cli wallet new --wallet-file wallet.json
+    upow-cli wallet address --wallet-file wallet.json
+    upow-solo --payout-address YOUR_UTN1_ADDRESS --cpu-duty 25
+
+No work token, session renewal or local node is required on this provider. The worker accepts only a public payout address. Source builds can set UPOW_GATEWAY during compilation or pass --gateway at runtime. The desktop application remains at 1.0.0.
 
 ## Repository map
 
@@ -51,7 +61,7 @@ Android builds require JDK 21, SDK 36, NDK 27.1.12297006 and Gradle 8.11.1. Set 
 
 For the website, install apps/explorer/requirements.txt and run python apps/explorer/server.py --pilot-db PATH_TO_ARCHIVE_DB. The explorer checks the genesis ID. Build apps/web-wallet and apps/web-miner separately with cargo build --locked --release --target wasm32-unknown-unknown. Serve only behind HTTPS. Configure scripts/Caddyfile.testnet with UPOW_HOST, UPOW_WEB_USER and UPOW_WEB_HASH. The site uses loopback 48800, the authenticated browser worker uses 48809 and the gateway router uses 48808. Run scripts/gateway_router.py --ports 48807 48817 only with trusted replicas connected over private tunnels. Writes are never replayed automatically. A lost work lease requires a new job. A second web edge and independent work provider are required for full service redundancy.
 
-To mine on a separate authorized machine, use upow-solo --gateway https://HOST --payout-address ADDRESS --work-token-file FILE --cpu-duty 50. This requires a trusted work provider and system curl. Pool commands are excluded from the public L1 runtime. Never place wallet keys or a mining process on an archive-only host.
+To mine on a separate authorized machine, use upow-solo --gateway https://HOST --payout-address ADDRESS --cpu-duty 50. This requires a trusted work provider and system curl. Pool commands are excluded from the public L1 runtime. Never place wallet keys or a mining process on an archive-only host.
 
 ## Protocol
 

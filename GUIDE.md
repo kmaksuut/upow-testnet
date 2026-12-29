@@ -1,4 +1,4 @@
-# U-PoW 1.0.0 integration and fork guide
+# U-PoW 1.0.1 integration and fork guide
 
 This guide targets UPOW-TESTNET-1. Test units have no monetary value. Keep keys and databases outside the checkout. No application needs your wallet password to provide mining work.
 
@@ -9,8 +9,8 @@ This guide targets UPOW-TESTNET-1. Test units have no monetary value. Keep keys 
 | Validate and serve historical blocks | upow-cli node run --archive | Disk space for all history and at least one reachable peer |
 | Validate with bounded historical bodies | upow-cli node run --prune-horizon 512 | Initial validation from genesis, growing UTXO state |
 | Manage a wallet and local node | Windows desktop | WebView2 and matching upow-cli.exe |
-| Mine solo without a local database | upow-solo or upow-cli miner remote | Trusted HTTPS work provider, payout address and work token |
-| Use a phone | Android ARM64 wallet and optional CPU worker | HTTPS provider and separate access grants |
+| Mine solo without a local database | upow-solo or upow-cli miner remote | Trusted HTTPS work provider, payout address and system curl |
+| Use a phone | Android ARM64 wallet and optional CPU worker | HTTPS public provider |
 
 Download only assets attached to the [project releases](https://github.com/kmaksuut/upow-testnet/releases). Match SHA256SUMS with Get-FileHash in PowerShell or sha256sum on Linux. Checksums detect damaged files. Verify the publisher and release source separately. Never disable OS security checks. Use a protected directory for wallet files and backups.
 
@@ -62,16 +62,16 @@ Check recipient, amount, fee and change before signing. Keep signing local. Subm
 
 ## CPU mining
 
-Use your own receiving address. A provider can affect job selection and availability. Verify any reward through an independently synchronized node. Solo work pays only on accepted blocks. There is no pool balance or guaranteed payout. The worker needs system curl and a private work token from the operator.
+Use your own receiving address. A provider can affect job selection and availability. Verify any reward through an independently synchronized node. Solo work pays only on accepted blocks. There is no pool balance or guaranteed payout. The worker needs system curl. Only private providers may require --work-token-file.
 
-    upow-solo --gateway https://gateway.example.org --payout-address ADDRESS --work-token-file work.token --cpu-duty 25 --once
-    upow-cli miner remote --gateway https://gateway.example.org --payout-address ADDRESS --work-token-file work.token --cpu-duty 25
+    upow-solo --gateway https://gateway.example.org --payout-address ADDRESS --cpu-duty 25 --once
+    upow-cli miner remote --gateway https://gateway.example.org --payout-address ADDRESS --cpu-duty 25
 
 The first command requests one cycle. The second continues until stopped or an error occurs. Use Ctrl+C to exit. Remote duty accepts 10 through 85. Each active PoW workspace needs 128 MiB plus overhead. Monitor temperatures and battery use. The gateway creates jobs and forwards solutions. It does not have to hash on the server.
 
 ## Android
 
-Use an ARM64 device running Android 8 or newer. Verify the APK checksum and signing identity before installing. Keep the same signing key for upgrades. Open the wallet, back it up and enter the approved HTTPS gateway and read grant. Supply a separate submission token only to send a signed transfer. Grant work access separately and explicitly start mining. Stop if the phone becomes hot. The mobile wallet relies on the provider for chain data. It does not store an archive.
+Use an ARM64 device running Android 8 or newer. Verify the APK checksum and signing identity before installing. Keep the same signing key for upgrades. Create a wallet, back it up and explicitly start mining. The public Android build selects the gateway and uses your active address. Transfers still require local signatures. Stop if the phone becomes hot. The mobile wallet relies on the provider for chain data. It does not store an archive.
 
 To build, install JDK 21, Android SDK 36, build tools 35.0.0, NDK 27.1.12297006 and Gradle 8.11.1 in the wrapper cache. Add the Rust target and use PowerShell from the repository root.
 
@@ -126,7 +126,15 @@ Send Authorization with the Bearer scheme and a dedicated node token. Keep this 
 
 POST /v1/peers/connect accepts a JSON object such as {"address":"192.168.1.12:14101"} for permitted private peers. Use startup peers or DNS for public addresses. Keep POST /v1/storage/prune restricted to local administration. Pruning removes history. Do not use it on an archive.
 
-### HTTPS adapter for mobile and solo clients
+### Public operator configuration
+
+Client versions 1.0.1 and later can request public work without a credential. The node API and miner IPC remain private. The HTTPS edge is a trust boundary. A provider can censor or misdirect work. Verify rewards with a separate node.
+
+To opt in, add --public-edge to the loopback gateway command below. Always overwrite X-Upow-Client using the real remote address. Drop untrusted forwarding and authorization headers. Restrict public routes to wallet reads, status, signed transaction submission and work. The sample [NGINX configuration](scripts/public-edge.conf.example) uses separate IP and global budgets for work and transfers. Adapt the loopback port, TLS files and upstream names before deployment. Never enable public mode on a shared host with untrusted local users.
+
+Work leases expire automatically and each permits a single candidate submission from the issuing client IP. A network change requires a fresh lease. Clients behind NAT share limits. Rate limiting mitigates abuse but cannot guarantee availability. Never expose an archive administrator key, wallet seed or signing secret.
+
+### Private gateway configuration and API grants
 
 Use scripts/pilot-gateway.py on loopback. Start the archive with --miner-ipc /run/upow/node.sock and --miner-ipc-token-file /etc/upow/ipc.token as well as its API token. Create private directories and separate random tokens readable only by the service identity. Run the gateway with the same IPC endpoint and token.
 

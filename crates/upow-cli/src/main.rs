@@ -87,7 +87,7 @@ fn print_usage() {
          \x20 pool run            --data-dir <dir> --stratum-listen <addr> --payout-address <address> [--listen <addr>] [--api <loopback>] [--peer <addr>] [--profile low1g|bal2g|desktop] [--target-share-secs <n>] [--min-payout-atomic <u64>]\n\
          \x20 miner workers       (estimate local automatic worker budget)\n\
          \x20 miner pool          --server <host:port> --payout-address <address> [--worker <name>] [--threads <n>] [--cpu-duty 10..100]\n\
-         \x20 miner remote        --gateway https://host:port --payout-address <address> --work-token-file <file> [--cpu-duty 10..85] [--once]\n\
+         \x20 miner remote        --gateway https://host:port --payout-address <address> [--work-token-file <file>] [--cpu-duty 10..85] [--once]\n\
          \x20 node status         --api <loopback>\n\
          \x20 wallet new|address|balance|prepare-transfer|sign|submit|backup|restore ...\n\
          "
