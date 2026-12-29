@@ -632,7 +632,9 @@ async fn miner_worker_loop(cfg: MinerConfig, inner: Arc<Mutex<SessionInner>>, wa
                             s.active_height = ns.active_height;
                             if ns.syncing || !ns.ready {
                                 s.state = MinerState::WaitingForSync;
-                                s.pause_reason = Some(if ns.syncing {
+                                s.pause_reason = Some(if !ns.ready_reason.is_empty() && ns.ready_reason != "ready" {
+                                    ns.ready_reason.clone()
+                                } else if ns.syncing {
                                     "waiting_for_sync".into()
                                 } else {
                                     "node_not_ready".into()

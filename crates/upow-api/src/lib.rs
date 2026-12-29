@@ -956,11 +956,29 @@ async fn connect_peer_v1(State(st): State<ApiState>, req: Request) -> Response {
             "expected a numeric peer IP:port",
         );
     };
-    if !is_private_pilot_peer(peer.address) {
+    let peer_allowed = if upow_primitives::PUBLIC_TESTNET {
+        peer.address.port() != 0
+            && match peer.address.ip() {
+                std::net::IpAddr::V4(ip) => {
+                    !ip.is_unspecified()
+                        && !ip.is_multicast()
+                        && !ip.is_broadcast()
+                        && !ip.is_link_local()
+                }
+                std::net::IpAddr::V6(ip) => !ip.is_unspecified() && !ip.is_multicast(),
+            }
+    } else {
+        is_private_pilot_peer(peer.address)
+    };
+    if !peer_allowed {
         return json_err(
             StatusCode::BAD_REQUEST,
             "invalid_peer",
-            "only private pilot endpoints are accepted",
+            if upow_primitives::PUBLIC_TESTNET {
+                "expected a valid unicast peer IP:port"
+            } else {
+                "only private pilot endpoints are accepted"
+            },
         );
     }
     match tokio::time::timeout(st.request_timeout, st.node.dial_peer(peer.address)).await {

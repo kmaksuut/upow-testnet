@@ -440,7 +440,7 @@ pub fn load_or_create_profile(data_dir: &Path) -> Result<DesktopProfileConfig, S
 
     // Optional bootstrap list embedded by the distributor. Never replace operator peers.
     if cfg.peers.is_empty() && !cfg!(test) {
-        cfg.peers = option_env!("UPOW_BOOTSTRAP_PEERS").unwrap_or_default()
+        cfg.peers = option_env!("UPOW_BOOTSTRAP_PEERS").unwrap_or("193.35.154.178:14102")
             .split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect();
     }
     // Validate every configured peer strictly as numeric SocketAddr (no shell/URL injection!).
