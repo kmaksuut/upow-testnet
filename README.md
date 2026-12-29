@@ -1,14 +1,14 @@
-# U-PoW 1.0.3 · Testnet Pre-Release (`UPOW-TESTNET-2`)
+# U-PoW 1.0.4 · Testnet Pre-Release (`UPOW-TESTNET-2`)
 
 **U-PoW** is an experimental, CPU-oriented Proof-of-Work blockchain using **Argon2d** (`128 MiB` scratchpad per worker) and **ML-DSA-44** (NIST FIPS 204 post-quantum signatures).
 
-> **Testnet prerelease only.** Testnet tokens have no monetary value. Mainnet is not launched. Downloads: [U-PoW 1.0.3 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.3) (do not use `/releases/latest`; `1.0.0` and `1.0.1` binaries are incompatible with `UPOW-TESTNET-2`). `1.0.3` is 100% consensus-compatible with `1.0.2` — **no chain reset is required** when upgrading.
+> **Testnet prerelease only.** Testnet tokens have no monetary value. Mainnet is not launched. Downloads: [U-PoW 1.0.4 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.4) (do not use `/releases/latest`; `1.0.0` and `1.0.1` binaries are incompatible with `UPOW-TESTNET-2`). `1.0.4` is 100% consensus-compatible with `1.0.2` and `1.0.3` — **no chain reset is required** when upgrading.
 
 ## Authoritative `UPOW-TESTNET-2` Identity
 
 | Parameter | Value |
 | --- | --- |
-| Release version | `1.0.3` (`v1.0.3` prerelease; in-place upgrade from `1.0.2`, no chain reset) |
+| Release version | `1.0.4` (`v1.0.4` prerelease; in-place upgrade from `1.0.2`/`1.0.3`, no chain reset) |
 | Network name | `UPOW-TESTNET-2` |
 | Chain ID (SHA3-256) | `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf` |
 | Genesis ID | `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6` |
@@ -28,6 +28,11 @@ upow-solo --payout-address ut21... --cpu-duty 25
 ```
 
 `upow-cli miner remote` supports the same `--gateway` / `UPOW_GATEWAY` default. No login, payment, or work token is required on public solo gateways.
+
+## Key Changes in 1.0.4
+
+- **100/100 Lighthouse & AI/Agentic Browsing**: Achieved **100 / 100 / 100 / 100** on both Desktop and Mobile Lighthouse (`Performance`, `Accessibility`, `Best Practices`, `SEO`). Added `/robots.txt` (allowing Googlebot, Bingbot, GPTBot, OAI-SearchBot, ChatGPT-User, ClaudeBot, PerplexityBot, Google-Extended, etc.), `/sitemap.xml`, `/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/agent-card.json`, `/.well-known/ai-plugin.json`, `Accept: text/markdown` negotiation, WebMCP `navigator.modelContext` tools, SSR `<head>` / JSON-LD `@graph`, `HEAD` support, Gzip compression, `immutable` asset caching, icons, PWA manifest, and OpenGraph card.
+- **Unified Dark-Only English-Only Web & Desktop UI (`UI-ACCEPTANCE.md` 25/25)**: Plain-English `Halving` / `Halving Schedule`, interactive `MiningCalculator`, `BlockSizeChart`, `HalvingScheduleChart`, 3-tab snapshot-pinned `/addresses`, rendered Markdown `/guide` & `/whitepaper`, 320px/200%-zoom `/mine/` containment, draggable/keyboard Wallet Tabs, isolated SQLite balance history, `DESK-12` DPAPI auto-unlock fix, `desktop-v*` independent update policy (`Stable`/`Beta`/`Nightly`), and Android `48dp` / rotation improvements.
 
 ## Key Changes in 1.0.3
 

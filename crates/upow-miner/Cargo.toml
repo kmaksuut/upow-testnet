@@ -6,12 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-upow-consensus = { version = "1.0.3", path = "../upow-consensus" }
-upow-crypto = { version = "1.0.3", path = "../upow-crypto" }
-upow-primitives = { version = "1.0.3", path = "../upow-primitives" }
-upow-pow = { version = "1.0.3", path = "../upow-pow" }
-upow-wallet = { version = "1.0.3", path = "../upow-wallet" }
-upow-ipc = { version = "1.0.3", path = "../upow-ipc" }
+upow-consensus = { version = "1.0.4", path = "../upow-consensus" }
+upow-crypto = { version = "1.0.4", path = "../upow-crypto" }
+upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
+upow-pow = { version = "1.0.4", path = "../upow-pow" }
+upow-wallet = { version = "1.0.4", path = "../upow-wallet" }
+upow-ipc = { version = "1.0.4", path = "../upow-ipc" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -19,7 +19,7 @@ thiserror.workspace = true
 hex.workspace = true
 
 [dev-dependencies]
-upow-node = { version = "1.0.3", path = "../upow-node" }
+upow-node = { version = "1.0.4", path = "../upow-node" }
 tempfile.workspace = true
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]

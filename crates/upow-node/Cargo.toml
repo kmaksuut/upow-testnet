@@ -6,14 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-upow-primitives = { version = "1.0.3", path = "../upow-primitives" }
-upow-crypto = { version = "1.0.3", path = "../upow-crypto" }
-upow-pow = { version = "1.0.3", path = "../upow-pow" }
-upow-consensus = { version = "1.0.3", path = "../upow-consensus" }
-upow-storage = { version = "1.0.3", path = "../upow-storage" }
-upow-net = { version = "1.0.3", path = "../upow-net" }
-upow-ipc = { version = "1.0.3", path = "../upow-ipc" }
-upow-mempool = { version = "1.0.3", path = "../upow-mempool" }
+upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
+upow-crypto = { version = "1.0.4", path = "../upow-crypto" }
+upow-pow = { version = "1.0.4", path = "../upow-pow" }
+upow-consensus = { version = "1.0.4", path = "../upow-consensus" }
+upow-storage = { version = "1.0.4", path = "../upow-storage" }
+upow-net = { version = "1.0.4", path = "../upow-net" }
+upow-ipc = { version = "1.0.4", path = "../upow-ipc" }
+upow-mempool = { version = "1.0.4", path = "../upow-mempool" }
 tokio.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -23,4 +23,4 @@ tempfile.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
-upow-wallet = { version = "1.0.3", path = "../upow-wallet" }
+upow-wallet = { version = "1.0.4", path = "../upow-wallet" }

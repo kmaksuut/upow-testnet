@@ -10,11 +10,11 @@ name = "upow-solo"
 path = "src/main.rs"
 
 [dependencies]
-upow-primitives = { version = "1.0.3", path = "../upow-primitives" }
-upow-crypto = { version = "1.0.3", path = "../upow-crypto" }
-upow-consensus = { version = "1.0.3", path = "../upow-consensus" }
-upow-miner = { version = "1.0.3", path = "../upow-miner" }
-upow-wallet = { version = "1.0.3", path = "../upow-wallet" }
+upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
+upow-crypto = { version = "1.0.4", path = "../upow-crypto" }
+upow-consensus = { version = "1.0.4", path = "../upow-consensus" }
+upow-miner = { version = "1.0.4", path = "../upow-miner" }
+upow-wallet = { version = "1.0.4", path = "../upow-wallet" }
 serde_json.workspace = true
 hex.workspace = true
 

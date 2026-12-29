@@ -6,9 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-upow-primitives = { version = "1.0.3", path = "../upow-primitives" }
-upow-node = { version = "1.0.3", path = "../upow-node" }
-upow-mempool = { version = "1.0.3", path = "../upow-mempool" }
+upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
+upow-node = { version = "1.0.4", path = "../upow-node" }
+upow-mempool = { version = "1.0.4", path = "../upow-mempool" }
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
@@ -18,4 +18,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-upow-crypto = { version = "1.0.3", path = "../upow-crypto" }
+upow-crypto = { version = "1.0.4", path = "../upow-crypto" }

@@ -8,10 +8,10 @@ license.workspace = true
 [features]
 
 [dependencies]
-upow-primitives = { version = "1.0.3", path = "../upow-primitives" }
-upow-crypto = { version = "1.0.3", path = "../upow-crypto" }
-upow-pow = { version = "1.0.3", path = "../upow-pow" }
-upow-consensus = { version = "1.0.3", path = "../upow-consensus" }
+upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
+upow-crypto = { version = "1.0.4", path = "../upow-crypto" }
+upow-pow = { version = "1.0.4", path = "../upow-pow" }
+upow-consensus = { version = "1.0.4", path = "../upow-consensus" }
 rusqlite.workspace = true
 sha3.workspace = true
 thiserror.workspace = true

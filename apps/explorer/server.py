@@ -1,6 +1,7 @@
 """Read-only U-PoW explorer. Serve the loopback listener through Tailscale Serve."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import sqlite3
 import struct
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import islice
 from pathlib import Path
@@ -21,20 +23,26 @@ from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Message, Ping, TextMessage
 from wsproto.utilities import LocalProtocolError, RemoteProtocolError
 
+import sys
+
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import seo
 HEX_ID = re.compile(r"[0-9a-f]{96}")
 BASE32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32M = 0x2BC830A3
 # UPOW-TESTNET-2 constants (smooth-6y-annual, DAA-03-6H, uncapped duration).
 NETWORK_NAME = "UPOW-TESTNET-2"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 TARGET_BLOCK_SECONDS = 120
 MEMPOOL_PAGE_SIZE = 25
 WEB_MINER_DIR = HERE.parent / "web-miner"
 WEB_WALLET_DIR = HERE.parent / "web-wallet"
+STATIC_DIR = HERE / "static"
 GUIDE_MD_PATH = HERE.parent.parent / "GUIDE.md"
-WHITEPAPER_MD_PATH = HERE.parent.parent / "docs" / "whitepaper" / "whitepaper-1.0.3.md"
-WHITEPAPER_PDF_PATH = HERE.parent.parent / "docs" / "whitepaper" / "upow-whitepaper-1.0.3.pdf"
+WHITEPAPER_MD_PATH = HERE.parent.parent / "docs" / "whitepaper" / "whitepaper-1.0.4.md"
+WHITEPAPER_PDF_PATH = HERE.parent.parent / "docs" / "whitepaper" / "upow-whitepaper-1.0.4.pdf"
 SPA_DIST_DIR = HERE / "dist"
 ADDRESS_PAGE_DEFAULT = 25
 ADDRESS_PAGE_MAX = 100
@@ -1015,28 +1023,65 @@ class Explorer:
 
 def make_handler(explorer):
     streams = BoundedSemaphore(24)
+    compressible_types = {
+        "text/html", "text/css", "text/javascript", "application/javascript",
+        "application/json", "application/manifest+json", "application/xml",
+        "image/svg+xml", "text/plain", "text/markdown",
+    }
+
+    def _current_tip_height():
+        try:
+            fn, _ = explorer.sources["pilot"]
+            with snapshot(fn) as db:
+                row = db.execute("SELECT active_height FROM meta WHERE id=1").fetchone()
+                return int(row[0]) if row else None
+        except Exception:
+            return None
 
     class Handler(BaseHTTPRequestHandler):
         def log_request(self, code="-", size="-"):
             # Avoid recording address and transaction search strings.
-            self.log_message("GET %s %s", urlsplit(self.path).path, code)
+            self.log_message("%s %s %s", self.command, urlsplit(self.path).path, code)
 
-        def send(self, status, data, content_type, extra_headers=None):
+        def send(self, status, data, content_type, extra_headers=None, cache_control="no-store"):
+            body = data
+            use_gzip = (
+                content_type in compressible_types
+                and len(body) > 512
+                and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+            )
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=6)
             self.send_response(status)
-            ct = content_type if content_type in ("application/pdf", "application/wasm") else content_type + "; charset=utf-8"
+            ct = (
+                content_type
+                if content_type in ("application/pdf", "application/wasm", "image/png", "image/x-icon", "application/octet-stream")
+                else content_type + "; charset=utf-8"
+            )
             self.send_header("Content-Type", ct)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding, Accept")
+            else:
+                self.send_header("Vary", "Accept")
+            self.send_header("Cache-Control", cache_control)
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+                "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
             )
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def do_HEAD(self):
+            self.do_GET()
 
         def send_events(self):
             if not streams.acquire(blocking=False):
@@ -1180,12 +1225,62 @@ def make_handler(explorer):
 
         def do_GET(self):
             url = urlsplit(self.path)
+            query = parse_qs(url.query, max_num_fields=12)
+            origin = seo.resolve_origin(self.headers)
+            wp_md = WHITEPAPER_MD_PATH if WHITEPAPER_MD_PATH.is_file() else (HERE.parent.parent / "docs" / "whitepaper" / "whitepaper-1.0.3.md")
+            wp_pdf = WHITEPAPER_PDF_PATH if WHITEPAPER_PDF_PATH.is_file() else (HERE.parent.parent / "docs" / "whitepaper" / "upow-whitepaper-1.0.3.pdf")
+
+            # Static root icons, PWA manifest, and OpenGraph image
+            if url.path in seo.STATIC_FILES:
+                fname, mime = seo.STATIC_FILES[url.path]
+                cand = (STATIC_DIR / fname).resolve()
+                if cand.is_file() and str(cand).startswith(str(STATIC_DIR.resolve())):
+                    self.send(200, cand.read_bytes(), mime, cache_control="public, max-age=86400")
+                    return
+                self.send(404, b'{"error":"asset_not_found"}', "application/json")
+                return
+
+            # Search Engine & AI Agentic Discovery endpoints
+            if url.path == "/robots.txt":
+                self.send(200, seo.build_robots_txt(origin), "text/plain", cache_control="public, max-age=300")
+                return
+            if url.path == "/sitemap.xml":
+                lastmod = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                self.send(200, seo.build_sitemap_xml(origin, lastmod), "application/xml", cache_control="public, max-age=300")
+                return
+            if url.path == "/llms.txt":
+                self.send(200, seo.build_llms_txt(origin, APP_VERSION, NETWORK_NAME, _current_tip_height()), "text/markdown", cache_control="public, max-age=300")
+                return
+            if url.path == "/llms-full.txt":
+                self.send(200, seo.build_llms_full_txt(origin, APP_VERSION, NETWORK_NAME, _current_tip_height(), GUIDE_MD_PATH, wp_md), "text/markdown", cache_control="public, max-age=300")
+                return
+            if url.path == "/openapi.json":
+                self.send(200, seo.build_openapi_json(origin, APP_VERSION, NETWORK_NAME), "application/json", cache_control="public, max-age=300")
+                return
+            if url.path == "/.well-known/agent-card.json":
+                self.send(200, seo.build_agent_card_json(origin, APP_VERSION, NETWORK_NAME), "application/json", cache_control="public, max-age=300")
+                return
+            if url.path == "/.well-known/ai-plugin.json":
+                self.send(200, seo.build_ai_plugin_json(origin, APP_VERSION), "application/json", cache_control="public, max-age=300")
+                return
+
             if url.path in ("/guide/", "/integration-guide", "/integration-guide/"):
                 self._redirect_308("/guide")
                 return
             if url.path == "/mine":
                 self._redirect_308("/mine/")
                 return
+
+            # Markdown-for-Agents negotiation on core HTML routes
+            if url.path in ("/", "/explorer", "/guide", "/whitepaper", "/status") and seo.wants_markdown(self.headers, query):
+                self.send(
+                    200,
+                    seo.build_route_markdown(url.path, origin, APP_VERSION, NETWORK_NAME, _current_tip_height(), GUIDE_MD_PATH, wp_md),
+                    "text/markdown",
+                    cache_control="public, max-age=60",
+                )
+                return
+
             if url.path == "/api/docs/guide":
                 if GUIDE_MD_PATH.is_file():
                     self.send(200, json.dumps({
@@ -1199,13 +1294,13 @@ def make_handler(explorer):
                     self.send(404, b'{"error":"guide_not_found"}', "application/json")
                 return
             if url.path == "/api/docs/whitepaper":
-                if WHITEPAPER_MD_PATH.is_file():
+                if wp_md.is_file():
                     self.send(200, json.dumps({
                         "title": f"U-PoW {APP_VERSION} Technical Whitepaper",
                         "version": APP_VERSION,
                         "network": NETWORK_NAME,
-                        "updated_unix": int(WHITEPAPER_MD_PATH.stat().st_mtime),
-                        "markdown": WHITEPAPER_MD_PATH.read_text(encoding="utf-8"),
+                        "updated_unix": int(wp_md.stat().st_mtime),
+                        "markdown": wp_md.read_text(encoding="utf-8"),
                     }, ensure_ascii=False).encode(), "application/json")
                 else:
                     self.send(404, b'{"error":"whitepaper_markdown_not_found"}', "application/json")
@@ -1213,7 +1308,8 @@ def make_handler(explorer):
             if url.path == "/guide":
                 spa_index = SPA_DIST_DIR / "index.html"
                 if spa_index.is_file():
-                    self.send(200, spa_index.read_bytes(), "text/html")
+                    html_bytes = seo.render_ssr_html(spa_index.read_text(encoding="utf-8"), "/guide", origin, APP_VERSION, NETWORK_NAME, _current_tip_height())
+                    self.send(200, html_bytes, "text/html", cache_control="public, max-age=60, stale-while-revalidate=300", extra_headers={"Link": '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/openapi+json"'})
                 else:
                     self.send(200, render_guide_html(), "text/html")
                 return
@@ -1256,12 +1352,13 @@ def make_handler(explorer):
                 self.send_events()
                 return
             if url.path == "/whitepaper.pdf":
-                if WHITEPAPER_PDF_PATH.is_file():
+                if wp_pdf.is_file():
                     self.send(
                         200,
-                        WHITEPAPER_PDF_PATH.read_bytes(),
+                        wp_pdf.read_bytes(),
                         "application/pdf",
-                        extra_headers={"Content-Disposition": 'inline; filename="upow-whitepaper-1.0.3.pdf"'},
+                        cache_control="public, max-age=3600",
+                        extra_headers={"Content-Disposition": f'inline; filename="{wp_pdf.name}"'},
                     )
                 else:
                     self.send(404, b'{"error":"whitepaper_not_built"}', "application/json")
@@ -1372,15 +1469,29 @@ def make_handler(explorer):
                     cand = (SPA_DIST_DIR / rel).resolve()
                     if cand.is_file() and str(cand).startswith(str(SPA_DIST_DIR.resolve())):
                         mime = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".wasm": "application/wasm"}.get(cand.suffix.lower(), "application/octet-stream")
-                        self.send(200, cand.read_bytes(), mime)
+                        self.send(200, cand.read_bytes(), mime, cache_control="public, max-age=31536000, immutable")
                         return
                 self.send(404, b'{"error":"asset_not_found"}', "application/json")
                 return
             if url.path in READ_FILES or url.path in ("/status", "/whitepaper", "/guide"):
-                # Serve built React SPA when present (preserving /api/*, /mine/*, /whitepaper.pdf)
+                # Serve built React SPA with SSR route metadata & semantic initial HTML
                 spa_index = SPA_DIST_DIR / "index.html"
                 if spa_index.is_file() and not url.path.endswith((".js", ".css")):
-                    self.send(200, spa_index.read_bytes(), "text/html")
+                    html_bytes = seo.render_ssr_html(
+                        spa_index.read_text(encoding="utf-8"),
+                        url.path,
+                        origin,
+                        APP_VERSION,
+                        NETWORK_NAME,
+                        _current_tip_height(),
+                    )
+                    self.send(
+                        200,
+                        html_bytes,
+                        "text/html",
+                        cache_control="public, max-age=60, stale-while-revalidate=300",
+                        extra_headers={"Link": '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/openapi+json"'},
+                    )
                     return
                 if url.path in READ_FILES:
                     file, kind = READ_FILES[url.path]

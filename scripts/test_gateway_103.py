@@ -59,8 +59,8 @@ class TestGatewayAndExplorer103(unittest.TestCase):
         cls.exp = load_module("explorer_103", REPO / "apps" / "explorer" / "server.py")
 
     def test_version_and_hashrate_normalizer(self):
-        self.assertEqual(self.gw.GATEWAY_VERSION, "1.0.3")
-        self.assertEqual(self.exp.APP_VERSION, "1.0.3")
+        self.assertEqual(self.gw.GATEWAY_VERSION, "1.0.4")
+        self.assertEqual(self.exp.APP_VERSION, "1.0.4")
         live = self.exp.normalize_hashrate({"display_state": "live", "estimated_hps": 94.43, "source_health": "healthy"})
         self.assertEqual(live["display_state"], "live")
         self.assertEqual(live["estimated_hps"], 94.43)
@@ -197,6 +197,29 @@ class TestGatewayAndExplorer103(unittest.TestCase):
         code, _body, hdrs = rt.forward("POST", "/api/work/lease", b"{}", {})
         self.assertEqual(code, 429)
         self.assertEqual(hdrs.get("Retry-After"), "7")
+
+    def test_seo_and_agentic_discovery_generators(self):
+        seo = self.exp.seo
+        origin = "https://193.35.154.178"
+        robots = seo.build_robots_txt(origin).decode("utf-8")
+        for bot in ("Googlebot", "GPTBot", "OAI-SearchBot", "ClaudeBot", "PerplexityBot", "Google-Extended"):
+            self.assertIn(f"User-agent: {bot}", robots)
+        self.assertIn(f"Sitemap: {origin}/sitemap.xml", robots)
+        sm = seo.build_sitemap_xml(origin, "2026-12-29").decode("utf-8")
+        self.assertIn("<loc>https://193.35.154.178/llms.txt</loc>", sm)
+        llms = seo.build_llms_txt(origin, "1.0.4", "UPOW-TESTNET-2", 480).decode("utf-8")
+        self.assertIn("Argon2d", llms)
+        self.assertIn("ML-DSA-44", llms)
+        self.assertIn("1,000", llms)
+        openapi = seo.build_openapi_json(origin, "1.0.4", "UPOW-TESTNET-2").decode("utf-8")
+        self.assertIn('"openapi": "3.1.0"', openapi)
+        card = seo.build_agent_card_json(origin, "1.0.4", "UPOW-TESTNET-2").decode("utf-8")
+        self.assertIn("upow", card.lower())
+        plugin = seo.build_ai_plugin_json(origin, "1.0.4").decode("utf-8")
+        self.assertIn("openapi.json", plugin)
+        self.assertTrue(seo.wants_markdown({"Accept": "text/markdown"}, {}))
+        self.assertFalse(seo.wants_markdown({"Accept": "text/html,application/xhtml+xml"}, {}))
+        self.assertTrue(seo.wants_markdown({"Accept": "text/html"}, {"format": ["md"]}))
 
 
 def run():

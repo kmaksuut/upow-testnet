@@ -1,0 +1,29 @@
+{
+  "name": "U-PoW \u2014 Universal Proof of Work",
+  "short_name": "U-PoW",
+  "description": "CPU-oriented Argon2d proof-of-work Layer-1 ledger with post-quantum ML-DSA-44 signatures, live explorer, and browser solo miner.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e1013",
+  "theme_color": "#0e1013",
+  "lang": "en",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

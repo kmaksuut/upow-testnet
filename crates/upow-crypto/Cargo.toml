@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-upow-primitives = { version = "1.0.3", path = "../upow-primitives" }
+upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
 sha3.workspace = true
 fips204.workspace = true
 zeroize.workspace = true

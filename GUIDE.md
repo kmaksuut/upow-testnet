@@ -1,10 +1,11 @@
-# U-PoW 1.0.3 Integration & Operator Guide
+# U-PoW 1.0.4 Integration & Operator Guide
 
 ## 1. Network Identity (`UPOW-TESTNET-2`)
 
 - **Network**: `UPOW-TESTNET-2` (Testnet only; no real-money value; Mainnet is not launched)
-- **Downloads**: [U-PoW 1.0.3 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.3) (always use the explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` downloads are incompatible with `UPOW-TESTNET-2`; `1.0.3` upgrades `1.0.2` in place with zero chain reset)
-- **Version**: `1.0.3` (wire protocol version remains `1`; P2P magic `UPT2`; consensus compatible with `1.0.2`)
+- **Downloads**: [U-PoW 1.0.4 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.4) (always use the explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` downloads are incompatible with `UPOW-TESTNET-2`; `1.0.4` upgrades `1.0.2`/`1.0.3` in place with zero chain reset)
+- **Version**: `1.0.4` (wire protocol version remains `1`; P2P magic `UPT2`; consensus compatible with `1.0.2` and `1.0.3`)
+- **AI & Agent Discovery**: `/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/agent-card.json`, `/.well-known/ai-plugin.json`, `/sitemap.xml`, `/robots.txt`, and `Accept: text/markdown` on core routes.
 - **Chain ID**: `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf`
 - **Genesis ID**: `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6`
 - **Genesis timestamp**: `1798502400` (`2026-12-29T00:00:00Z`)

@@ -164,10 +164,21 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const titles: Record<Route, string> = {
+      "/": "U-PoW — Universal Proof of Work | Argon2d PoW & Post-Quantum Blockchain",
+      "/explorer": "Block Explorer — U-PoW (UPOW-TESTNET-2)",
+      "/addresses": "Address Rankings — Balances, Blocks Mined & Transfers | U-PoW",
+      "/mempool": "Live Mempool — Pending Transactions | U-PoW",
+      "/mine/": "WebAssembly Solo Miner — Mine U-PoW in Your Browser",
+      "/guide": `Integration & Operator Guide — U-PoW v${APP_VERSION}`,
+      "/whitepaper": "Technical Whitepaper — U-PoW Post-Quantum Proof-of-Work Ledger",
+      "/status": "Network Status & Telemetry — U-PoW (UPOW-TESTNET-2)",
+      "/legal": "Terms & Privacy — U-PoW Public Testnet",
+    };
     document.title = minerActive
       ? `[MINING · ${minerState}] U-PoW`
-      : `U-PoW · Universal Proof of Work (${APP_VERSION} Testnet)`;
-  }, [minerActive, minerState]);
+      : titles[route] ?? `U-PoW · Universal Proof of Work (v${APP_VERSION})`;
+  }, [minerActive, minerState, route]);
 
   const navigate = useCallback((to: Route, qs = "") => {
     window.history.pushState({}, "", to + qs);
@@ -204,10 +215,9 @@ export function App() {
     }
   }, []);
 
-  // Single bounded live transport (LIVE-01): ONE SSE stream with 10s visible / 30s hidden fallback
+  // Single bounded live transport (LIVE-01): ONE SSE stream deferred slightly after paint
   useEffect(() => {
     void loadDashboard();
-    void loadStatus();
     let es: EventSource | null = null;
     let pollTimer: number | null = null;
     let debounceTimer: number | null = null;
@@ -221,22 +231,25 @@ export function App() {
       }, ms);
     };
 
-    try {
-      es = new EventSource("/api/events");
-      const onChain = () => {
-        if (debounceTimer !== null) clearTimeout(debounceTimer);
-        debounceTimer = window.setTimeout(() => {
-          void loadDashboard();
-          void loadStatus();
-        }, 300);
-      };
-      es.addEventListener("chain", onChain);
-      es.onerror = () => {
+    const startTimer = window.setTimeout(() => {
+      void loadStatus();
+      try {
+        es = new EventSource("/api/events");
+        const onChain = () => {
+          if (debounceTimer !== null) clearTimeout(debounceTimer);
+          debounceTimer = window.setTimeout(() => {
+            void loadDashboard();
+            void loadStatus();
+          }, 300);
+        };
+        es.addEventListener("chain", onChain);
+        es.onerror = () => {
+          scheduleFallbackPoll();
+        };
+      } catch {
         scheduleFallbackPoll();
-      };
-    } catch {
-      scheduleFallbackPoll();
-    }
+      }
+    }, 150);
 
     const onVis = () => {
       if (pollTimer !== null) scheduleFallbackPoll();
@@ -244,6 +257,7 @@ export function App() {
     document.addEventListener("visibilitychange", onVis);
 
     return () => {
+      clearTimeout(startTimer);
       es?.close();
       if (pollTimer !== null) clearInterval(pollTimer);
       if (debounceTimer !== null) clearTimeout(debounceTimer);
@@ -482,6 +496,7 @@ export function App() {
 
   return (
     <div className="shell">
+      <a className="skip-link" href="#main-content">Skip to main content</a>
       <header className="topbar">
         <a
           className="brand-link"
@@ -529,6 +544,7 @@ export function App() {
         </div>
       )}
 
+      <main id="main-content">
       {dashError && route === "/" && (
         <div className="upow-card section" style={{ borderColor: "var(--bad)", fontSize: 13 }}>
           Could not reach Explorer API ({dashError}). Showing last cached view if available.
@@ -733,6 +749,32 @@ export function App() {
                   </table>
                 </div>
               )}
+            </div>
+          </section>
+          {/* FAQ section matching FAQPage JSON-LD for Search & AI Discovery */}
+          <section className="section" aria-labelledby="faq-heading">
+            <h2 id="faq-heading" style={{ fontSize: 18, margin: "0 0 12px" }}>Frequently Asked Questions</h2>
+            <div className="faq-grid">
+              <details className="faq-item" open>
+                <summary>What is U-PoW (Universal Proof of Work)?</summary>
+                <p>U-PoW is an open-source, CPU-oriented Layer-1 blockchain network using memory-hard Argon2d proof of work (128 MiB scratchpad per worker) and post-quantum FIPS 204 ML-DSA-44 signatures, with zero premine and 120-second target block spacing.</p>
+              </details>
+              <details className="faq-item">
+                <summary>How does Argon2d CPU mining work on U-PoW?</summary>
+                <p>U-PoW mines directly on standard CPUs via desktop software, CLI solo miner, or the foreground WebAssembly browser miner at /mine/. Each mining job uses Argon2d with a 128 MiB scratchpad and SHA3-384 domain-separated commitments.</p>
+              </details>
+              <details className="faq-item">
+                <summary>Why does U-PoW use ML-DSA-44 post-quantum signatures?</summary>
+                <p>All standard transactions are authorized with NIST FIPS 204 ML-DSA-44 signatures bound to SHA3-384 digests and Bech32m v1 ut21 addresses, providing post-quantum signature security from genesis.</p>
+              </details>
+              <details className="faq-item">
+                <summary>What is the U-PoW Halving Schedule?</summary>
+                <p>Block rewards start at 1,000 UPOW and step down every 262,980 blocks through 700 (a 30% first reduction), 500, 350, 240, and 160 UPOW, converging to a permanent 100 UPOW block reward at block 1,577,881.</p>
+              </details>
+              <details className="faq-item">
+                <summary>How do I query U-PoW data or integrate as an AI agent?</summary>
+                <p>Fetch /llms.txt for a concise Markdown index, /llms-full.txt for complete documentation, /openapi.json for the OpenAPI 3.1.0 schema, /.well-known/agent-card.json for the A2A agent card, or request any page with Accept: text/markdown.</p>
+              </details>
             </div>
           </section>
         </>
@@ -1527,6 +1569,7 @@ export function App() {
         </section>
       )}
 
+      </main>
       <footer className="footer">
         <span>
           U-PoW v{APP_VERSION} · {NETWORK_NAME} · {t("noValueNotice")}
@@ -1534,6 +1577,8 @@ export function App() {
         <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
           <a href="/guide" onClick={(e) => { e.preventDefault(); navigate("/guide"); }}>Guide</a>
           <a href="/whitepaper" onClick={(e) => { e.preventDefault(); navigate("/whitepaper"); }}>Whitepaper</a>
+          <a href="/llms.txt">llms.txt</a>
+          <a href="/openapi.json">OpenAPI</a>
           <a href="/legal" onClick={(e) => { e.preventDefault(); navigate("/legal"); }}>Terms</a>
           <a href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
         </div>
