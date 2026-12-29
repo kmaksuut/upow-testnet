@@ -26,3 +26,12 @@
 | Dashboard telemetry defect **`N1`** | **Problem** (fixed in `release/1.0.3`) | Live **1.0.2** `/api/dashboard` returned `work_per_second: null` alongside `network_hashrate.estimated_hps: 95.07..96.42`. Fixed locally in `release/1.0.3` `apps/explorer/server.py` (not yet deployed). |
 | Rolling local vs VPS hashrate variance | **Normal** (documented scope) | Local node showed `19.93–21.33 H/s` (`sample_count=64–75`) vs VPS `95.07–96.42 H/s` (`sample_count=319–352`) because the local node synced recently and observes fewer arrival timestamps in its rolling 2h wall-clock window. |
 | Multi-region failover & load soak | **Unverified** | Only one public VPS/archive node exists; failover under load was tested locally via synthetic gateway tests, not across live multi-region nodes. |
+
+## 3. Post-Upgrade Live Verification (`1.0.3`, In-Place Zero Reset)
+
+- **Upgrade timestamp:** `2026-12-29` (UTC ~15:28) — **zero chain reset** (`chain-testnet2` preserved intact).
+- **Verified pre-upgrade rollback backup:** `/var/backups/upow-testnet-2-pre-1.0.3-20261229.tar.gz` (`8.2M`, `0600`, `PRAGMA integrity_check=ok`, `sha256=3401e1820aaca30cacc361eaa27da1289fef7894b51e529e737155e6ead2326f`, `PRE_HEIGHT=453`, `PRE_VERSION=1.0.2`).
+- **Post-upgrade node status:** `node_version=1.0.3`, `height=458` (`>= 453`), `ready=true`, `archive_enabled=true`, `pruned_below_height=0`, `storage_health=healthy`, `peer_count=2`. All 5 systemd/nginx services `active`.
+- **Live HTTPS verification (`https://193.35.154.178`):** **19/19 PASS** — `/`, `/explorer`, `/status`, `/whitepaper`, `/guide`, `/whitepaper.pdf` (`14,948 B`, `%PDF-1.4`), `/mine/` (COOP+COEP), `/mine/create.js`, `/mine/keys.js`, `/mine/miner.wasm`, `/mine/keys.wasm`, `/api/pilot-status`, `/api/supply`, `/api/status`, `/api/charts`, `/api/network/hashrate`, `/api/browser-work/status`, and cross-origin `POST /api/browser-work/lease` -> `403`.
+- **Defect `N1` live resolution confirmed:** `/api/dashboard` now returns `version=1.0.3`, `work_per_second=93.0025`, `estimated_hps=93.0025` (exact parity; no longer `null`).
+- **Live UI render (Chrome Playwright, read-only):** Displays `BLOCK HEIGHT: 458 (v1.0.3 · Live)`, `ESTIMATED RATE (2H): 92.82 H/s`, `RELATIVE DIFFICULTY: 245.0058`, `NEXT REWARD REDUCTION: 262,523 blocks`, `TOTAL MINTED: 458,000 UPOW`, `Total burned: 100`, `Circulating supply: 457,900 UPOW`.
