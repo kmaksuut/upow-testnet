@@ -66,6 +66,22 @@ pub struct WalletAccountMeta {
     pub is_legacy_default: bool,
     #[serde(default)]
     pub auto_unlocked: bool,
+    #[serde(default)]
+    pub password_protected: bool,
+    #[serde(default)]
+    pub watch_only: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountSigningCapabilityDto {
+    pub account_id: String,
+    pub exists: bool,
+    pub auto_unlocked: bool,
+    pub password_protected: bool,
+    pub requires_passphrase: bool,
+    pub watch_only: bool,
+    pub secure_store_backend: String,
+    pub next_action: String, // "ready_auto_unlock" | "enter_passphrase" | "watch_only" | "create_or_unlock_wallet"
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -139,6 +155,8 @@ fn ensure_registry_migrated(data_dir: &Path) -> Result<WalletAccountsRegistry, S
                         created_at_unix: unix_now_secs(),
                         is_legacy_default: true,
                         auto_unlocked: secure_store::has_sealed_account_passphrase(&wdir, "default"),
+                        password_protected: !secure_store::has_sealed_account_passphrase(&wdir, "default"),
+                        watch_only: false,
                     },
                 );
                 changed = true;
@@ -150,6 +168,11 @@ fn ensure_registry_migrated(data_dir: &Path) -> Result<WalletAccountsRegistry, S
         let unlocked = secure_store::has_sealed_account_passphrase(&wdir, &acct.id);
         if acct.auto_unlocked != unlocked {
             acct.auto_unlocked = unlocked;
+            changed = true;
+        }
+        let expected_pp = !unlocked && !acct.watch_only;
+        if acct.password_protected != expected_pp {
+            acct.password_protected = expected_pp;
             changed = true;
         }
     }
@@ -215,18 +238,19 @@ pub fn create_wallet_account(
         return Err("target keystore already exists (no-clobber)".into());
     }
 
-    let (pass, auto_unlock) = match optional_passphrase.filter(|p| !p.is_empty()) {
+    let (pass, auto_unlock, password_protected) = match optional_passphrase.filter(|p| !p.is_empty()) {
         Some(p) => {
             if p.len() < 8 {
                 return Err("password must contain at least 8 characters".into());
             }
-            (SecretBytes::new(p.into_bytes()), backend != secure_store::SecureStoreBackend::Unavailable)
+            // User explicitly chose a passphrase: do NOT seal it in DPAPI so signing genuinely prompts & verifies it!
+            (SecretBytes::new(p.into_bytes()), false, true)
         }
         None => {
             if backend == secure_store::SecureStoreBackend::Unavailable {
                 return Err("secure OS storage unavailable. Enter at least 8 password characters".into());
             }
-            (generate_random_passphrase(), true)
+            (generate_random_passphrase(), true, false)
         }
     };
 
@@ -254,8 +278,90 @@ pub fn create_wallet_account(
         created_at_unix: unix_now_secs(),
         is_legacy_default: id == "default",
         auto_unlocked: sealed_ok,
+        password_protected,
+        watch_only: false,
     });
     reg.active_account_id = id;
+    save_registry_atomic(data_dir, &reg)?;
+    list_wallet_accounts(data_dir)
+}
+
+pub fn get_account_signing_capability(
+    data_dir: &Path,
+    account_id: Option<&str>,
+) -> Result<AccountSigningCapabilityDto, String> {
+    let backend = secure_store::available_backend();
+    let reg = ensure_registry_migrated(data_dir)?;
+    let target_id = account_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(reg.active_account_id.as_str());
+    let Some(acct) = reg.accounts.iter().find(|a| a.id == target_id) else {
+        return Ok(AccountSigningCapabilityDto {
+            account_id: target_id.to_string(),
+            exists: false,
+            auto_unlocked: false,
+            password_protected: false,
+            requires_passphrase: false,
+            watch_only: false,
+            secure_store_backend: backend.as_str().into(),
+            next_action: "create_or_unlock_wallet".into(),
+        });
+    };
+    let wdir = wallets_dir(data_dir);
+    let sealed = secure_store::has_sealed_account_passphrase(&wdir, &acct.id);
+    if acct.watch_only {
+        return Ok(AccountSigningCapabilityDto {
+            account_id: acct.id.clone(),
+            exists: true,
+            auto_unlocked: false,
+            password_protected: false,
+            requires_passphrase: false,
+            watch_only: true,
+            secure_store_backend: backend.as_str().into(),
+            next_action: "watch_only".into(),
+        });
+    }
+    let requires_passphrase = !sealed;
+    Ok(AccountSigningCapabilityDto {
+        account_id: acct.id.clone(),
+        exists: true,
+        auto_unlocked: sealed,
+        password_protected: requires_passphrase,
+        requires_passphrase,
+        watch_only: false,
+        secure_store_backend: backend.as_str().into(),
+        next_action: if requires_passphrase {
+            "enter_passphrase".into()
+        } else {
+            "ready_auto_unlock".into()
+        },
+    })
+}
+
+pub fn reorder_wallet_accounts(
+    data_dir: &Path,
+    ordered_ids: &[String],
+) -> Result<WalletAccountsViewDto, String> {
+    let mut reg = ensure_registry_migrated(data_dir)?;
+    if ordered_ids.is_empty() {
+        return list_wallet_accounts(data_dir);
+    }
+    let mut new_order = Vec::with_capacity(reg.accounts.len());
+    let mut used = HashSet::new();
+    for oid in ordered_ids {
+        if let Some(acct) = reg.accounts.iter().find(|a| &a.id == oid) {
+            if used.insert(acct.id.clone()) {
+                new_order.push(acct.clone());
+            }
+        }
+    }
+    for acct in &reg.accounts {
+        if used.insert(acct.id.clone()) {
+            new_order.push(acct.clone());
+        }
+    }
+    reg.accounts = new_order;
     save_registry_atomic(data_dir, &reg)?;
     list_wallet_accounts(data_dir)
 }
@@ -359,6 +465,8 @@ pub fn import_wallet_account(
         created_at_unix: unix_now_secs(),
         is_legacy_default: id == "default",
         auto_unlocked: sealed_ok,
+        password_protected: !sealed_ok,
+        watch_only: false,
     });
     reg.active_account_id = id;
     save_registry_atomic(data_dir, &reg)?;
@@ -469,10 +577,7 @@ pub fn import_portable_wallet_recovery(
             if p.len() < 8 {
                 return Err("local password requires at least 8 characters".into());
             }
-            (
-                SecretBytes::new(p.into_bytes()),
-                backend != secure_store::SecureStoreBackend::Unavailable,
-            )
+            (SecretBytes::new(p.into_bytes()), false)
         }
         None => {
             if backend == secure_store::SecureStoreBackend::Unavailable {
@@ -516,6 +621,8 @@ pub fn import_portable_wallet_recovery(
         created_at_unix: unix_now_secs(),
         is_legacy_default: id == "default",
         auto_unlocked: sealed_ok,
+        password_protected: !sealed_ok,
+        watch_only: false,
     });
     reg.active_account_id = id;
     if let Err(e) = save_registry_atomic(data_dir, &reg) {
@@ -1545,4 +1652,40 @@ async fn check_tx_lifecycle_inner(
     let dto = record_to_dto(rec, false);
     save_tracked_txs(data_dir, &items)?;
     Ok(dto)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signing_capability_distinguishes_passwordless_and_protected_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = secure_store::available_backend();
+        if backend == secure_store::SecureStoreBackend::Unavailable {
+            return;
+        }
+        // Passwordless wallet seals into OS vault -> requires_passphrase == false
+        let v1 = create_wallet_account(dir.path(), "Auto", None).unwrap();
+        let auto_id = v1.active_account_id.clone();
+        let cap_auto = get_account_signing_capability(dir.path(), Some(&auto_id)).unwrap();
+        assert!(cap_auto.exists);
+        assert!(cap_auto.auto_unlocked);
+        assert!(!cap_auto.requires_passphrase);
+        assert_eq!(cap_auto.next_action, "ready_auto_unlock");
+
+        // Password-protected wallet does NOT seal into OS vault -> requires_passphrase == true
+        let v2 = create_wallet_account(dir.path(), "Locked", Some("supersecret123".into())).unwrap();
+        let locked_id = v2.active_account_id.clone();
+        let cap_locked = get_account_signing_capability(dir.path(), Some(&locked_id)).unwrap();
+        assert!(cap_locked.exists);
+        assert!(!cap_locked.auto_unlocked);
+        assert!(cap_locked.requires_passphrase);
+        assert_eq!(cap_locked.next_action, "enter_passphrase");
+
+        // Reorder wallet tabs persists cleanly
+        let reordered = reorder_wallet_accounts(dir.path(), &[locked_id.clone(), auto_id.clone()]).unwrap();
+        assert_eq!(reordered.accounts[0].id, locked_id);
+        assert_eq!(reordered.accounts[1].id, auto_id);
+    }
 }

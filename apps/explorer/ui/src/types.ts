@@ -10,6 +10,31 @@ export interface BlockSummary {
   tx_count: number | null;
 }
 
+export interface ShortWindowHashrate {
+  display_state: "live" | "warming_up" | "stale" | "unavailable";
+  estimated_hps: number | null;
+  interval_count: number;
+  elapsed_seconds: number | null;
+  avg_block_seconds: number | null;
+  tip_age_secs: number | null;
+  scope_note: string;
+}
+
+export interface RecentTxSummary {
+  txid: string;
+  height: number;
+  block_id: string;
+  kind: string;
+  confirmations: number;
+  transferred_atomic?: string | null;
+  output_atomic: string;
+  fee_atomic: string;
+  burn_atomic: string;
+  frame_bytes: number;
+  senders?: Array<{ address: string; atomic: string }>;
+  outputs?: Array<{ address: string; atomic: string; kind: string }>;
+}
+
 export interface DashboardResponse {
   version: string;
   source: string;
@@ -36,10 +61,12 @@ export interface DashboardResponse {
   relative_difficulty?: string | null;
   target_block_seconds: number;
   network_hashrate: Record<string, unknown>;
+  short_window_hashrate?: ShortWindowHashrate;
   work_per_second: number | null;
   average_block_seconds: number | null;
   sample_blocks: number;
   blocks: BlockSummary[];
+  transactions?: RecentTxSummary[];
 }
 
 export interface StatusResponse {
@@ -49,6 +76,7 @@ export interface StatusResponse {
   source_count: number;
   independent_comparison: boolean;
   components: Record<string, string>;
+  short_window_hashrate?: ShortWindowHashrate;
   active_height: number | null;
   sync_stage: string;
   peer_count: number | null;
@@ -56,33 +84,31 @@ export interface StatusResponse {
   scope_note: string;
 }
 
-export interface SearchBlockResult {
-  type: "block";
+export interface AddressesRankingResponse {
+  tab: "balances" | "blocks" | "transfers";
+  window: "24h" | "7d" | "30d" | "all";
+  sort: string;
+  dir: "asc" | "desc";
   height: number;
-  block_id: string;
-  parent_id: string;
-  time: number;
-  bytes: number | null;
-  tx_count: number | null;
-  canonical?: boolean;
-  totals_scope?: string;
-  subsidy_atomic?: string | null;
-  total_fees_atomic?: string | null;
-  total_miner_payout_atomic?: string | null;
-  total_burned_atomic?: string | null;
-  burn_op_count?: number | null;
-  net_supply_change_atomic?: string | null;
-  utilization_pct?: string | null;
-  relative_difficulty?: string | null;
+  snapshot_height: number;
+  snapshot_block_id: string;
+  snapshot_timestamp: number;
+  coverage: "complete" | "partial";
+  total_addresses: number;
+  zero_balance_addresses: number;
+  matched_addresses: number;
+  history_complete: boolean;
+  limit: number;
+  offset: number;
+  rows: Array<Record<string, unknown>>;
   next_offset: number | null;
-  transactions: Array<{
-    txid: string;
-    kind: string;
-    tx_version?: number;
-    badges?: string[];
-    fee_atomic: string;
-    burn_atomic: string;
-    output_atomic: string;
-    frame_bytes: number;
-  }>;
+  previous_offset: number | null;
+}
+
+export interface DocPayload {
+  title: string;
+  version: string;
+  network: string;
+  updated_unix: number;
+  markdown: string;
 }

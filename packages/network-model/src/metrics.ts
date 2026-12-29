@@ -1,6 +1,19 @@
-import { COIN, FEE_QUANTUM_BYTES, MAX_AMOUNT_UNI, MAX_BLOCK_BYTES, POW_LIMIT_INT, TARGET_BLOCK_SECONDS } from "./constants.ts";
+import {
+  COIN,
+  FEE_QUANTUM_BYTES,
+  MAX_AMOUNT_UNI,
+  MAX_BLOCK_BYTES,
+  POW_LIMIT_INT,
+  TARGET_BLOCK_SECONDS,
+} from "./constants.ts";
 
-export type HashrateDisplayState = "live" | "estimating" | "no_recent_blocks" | "stale" | "unavailable";
+export type HashrateDisplayState =
+  | "live"
+  | "warming_up"
+  | "estimating"
+  | "no_recent_blocks"
+  | "stale"
+  | "unavailable";
 
 export interface NormalizedHashrate {
   displayState: HashrateDisplayState;
@@ -18,11 +31,162 @@ export interface NormalizedHashrate {
   scopeNote: string;
 }
 
+export interface BlockWorkSample {
+  height: number;
+  timestamp: number;
+  cumWork: bigint;
+}
+
+export interface ShortWindowHashrateResult {
+  displayState: "live" | "warming_up" | "stale" | "unavailable";
+  estimatedHps: number | null;
+  intervalCount: number;
+  elapsedSeconds: number | null;
+  avgBlockSeconds: number | null;
+  tipAgeSecs: number | null;
+  scopeNote: string;
+}
+
+export const SHORT_WINDOW_INTERVALS = 12;
+export const SHORT_WINDOW_STALE_SECONDS = 1800; // 30 minutes without a new block
+
+export function computeShortWindowHashrate(
+  samples: BlockWorkSample[],
+  nowUnix: number
+): ShortWindowHashrateResult {
+  const scopeNote =
+    "Estimated from the last 12 completed block intervals (13 blocks); silence does not prove zero hashing.";
+  if (!Array.isArray(samples) || samples.length < 2) {
+    return {
+      displayState: "warming_up",
+      estimatedHps: null,
+      intervalCount: 0,
+      elapsedSeconds: null,
+      avgBlockSeconds: null,
+      tipAgeSecs: null,
+      scopeNote,
+    };
+  }
+
+  // Sort ascending by height and keep only valid sequential samples.
+  const ordered = [...samples].sort((a, b) => a.height - b.height);
+  const tail = ordered.slice(-(SHORT_WINDOW_INTERVALS + 1));
+  const newest = tail[tail.length - 1];
+  const tipAgeSecs =
+    Number.isFinite(nowUnix) && Number.isFinite(newest.timestamp)
+      ? Math.max(0, Math.round(nowUnix - newest.timestamp))
+      : null;
+
+  if (tipAgeSecs !== null && tipAgeSecs > SHORT_WINDOW_STALE_SECONDS) {
+    return {
+      displayState: "stale",
+      estimatedHps: null,
+      intervalCount: Math.max(0, tail.length - 1),
+      elapsedSeconds: null,
+      avgBlockSeconds: null,
+      tipAgeSecs,
+      scopeNote,
+    };
+  }
+
+  if (tail.length < SHORT_WINDOW_INTERVALS + 1) {
+    return {
+      displayState: "warming_up",
+      estimatedHps: null,
+      intervalCount: Math.max(0, tail.length - 1),
+      elapsedSeconds: null,
+      avgBlockSeconds: null,
+      tipAgeSecs,
+      scopeNote,
+    };
+  }
+
+  // Validate monotonic heights and cumulative work across the 12 intervals.
+  for (let i = 1; i < tail.length; i++) {
+    if (tail[i].height <= tail[i - 1].height) {
+      return {
+        displayState: "unavailable",
+        estimatedHps: null,
+        intervalCount: 0,
+        elapsedSeconds: null,
+        avgBlockSeconds: null,
+        tipAgeSecs,
+        scopeNote,
+      };
+    }
+    if (tail[i].cumWork < tail[i - 1].cumWork) {
+      return {
+        displayState: "unavailable",
+        estimatedHps: null,
+        intervalCount: 0,
+        elapsedSeconds: null,
+        avgBlockSeconds: null,
+        tipAgeSecs,
+        scopeNote,
+      };
+    }
+  }
+
+  const oldest = tail[0];
+  const elapsedSeconds = newest.timestamp - oldest.timestamp;
+  const heightSpan = newest.height - oldest.height;
+  if (!Number.isFinite(elapsedSeconds) || elapsedSeconds <= 0 || heightSpan <= 0) {
+    return {
+      displayState: "unavailable",
+      estimatedHps: null,
+      intervalCount: SHORT_WINDOW_INTERVALS,
+      elapsedSeconds: null,
+      avgBlockSeconds: null,
+      tipAgeSecs,
+      scopeNote,
+    };
+  }
+
+  const workDelta = newest.cumWork - oldest.cumWork;
+  if (workDelta <= 0n) {
+    return {
+      displayState: "unavailable",
+      estimatedHps: null,
+      intervalCount: SHORT_WINDOW_INTERVALS,
+      elapsedSeconds,
+      avgBlockSeconds: elapsedSeconds / heightSpan,
+      tipAgeSecs,
+      scopeNote,
+    };
+  }
+
+  const estimatedHps = Number(workDelta) / elapsedSeconds;
+  if (!Number.isFinite(estimatedHps) || estimatedHps <= 0) {
+    return {
+      displayState: "unavailable",
+      estimatedHps: null,
+      intervalCount: SHORT_WINDOW_INTERVALS,
+      elapsedSeconds,
+      avgBlockSeconds: elapsedSeconds / heightSpan,
+      tipAgeSecs,
+      scopeNote,
+    };
+  }
+
+  return {
+    displayState: "live",
+    estimatedHps,
+    intervalCount: heightSpan,
+    elapsedSeconds,
+    avgBlockSeconds: elapsedSeconds / heightSpan,
+    tipAgeSecs,
+    scopeNote,
+  };
+}
+
 export function normalizeHashrate(envelope: unknown): NormalizedHashrate {
   const root = (envelope && typeof envelope === "object" ? envelope : {}) as Record<string, unknown>;
-  const m = ((root.network_hashrate ?? root.hashrate ?? root) && typeof (root.network_hashrate ?? root.hashrate ?? root) === "object"
-    ? (root.network_hashrate ?? root.hashrate ?? root)
-    : {}) as Record<string, unknown>;
+  const m = (
+    (root.network_hashrate ?? root.hashrate ?? root) &&
+    typeof (root.network_hashrate ?? root.hashrate ?? root) === "object"
+      ? (root.network_hashrate ?? root.hashrate ?? root)
+      : {}
+  ) as Record<string, unknown>;
 
   const rawState = String(m.display_state ?? m.state ?? "unavailable");
   const sourceHealth = String(m.source_health ?? "unavailable");
@@ -34,7 +198,7 @@ export function normalizeHashrate(envelope: unknown): NormalizedHashrate {
   if (sourceHealth === "poisoned") {
     displayState = "unavailable";
     estimatedHps = null;
-  } else if (rawState === "no_recent_blocks" || rawState === "stale") {
+  } else if (rawState === "no_recent_blocks" || rawState === "stale" || rawState === "warming_up") {
     displayState = rawState;
     estimatedHps = null;
   } else if (rawState === "live" || rawState === "estimating") {
@@ -53,17 +217,36 @@ export function normalizeHashrate(envelope: unknown): NormalizedHashrate {
   return {
     displayState,
     estimatedHps,
-    observedWindowWorkPerSec: typeof m.observed_window_work_per_sec === "number" && Number.isFinite(m.observed_window_work_per_sec) ? m.observed_window_work_per_sec : null,
-    lastActiveSampleHps: typeof m.last_active_sample_hps === "number" && Number.isFinite(m.last_active_sample_hps) ? m.last_active_sample_hps : null,
-    lastActiveSampleWindow: typeof m.last_active_sample_window === "string" ? m.last_active_sample_window : null,
-    sampleCount: typeof m.sample_count === "number" && Number.isFinite(m.sample_count) ? m.sample_count : 0,
-    windowSecs: typeof m.window_secs === "number" && Number.isFinite(m.window_secs) ? m.window_secs : 7200,
-    tipAgeSecs: typeof m.tip_age_secs === "number" && Number.isFinite(m.tip_age_secs) ? m.tip_age_secs : null,
-    lastObservedUnix: typeof m.last_observed_unix === "number" && Number.isFinite(m.last_observed_unix) ? m.last_observed_unix : null,
-    actualAvgBlockSecs: typeof m.actual_avg_block_secs === "number" && Number.isFinite(m.actual_avg_block_secs) ? m.actual_avg_block_secs : null,
+    observedWindowWorkPerSec:
+      typeof m.observed_window_work_per_sec === "number" && Number.isFinite(m.observed_window_work_per_sec)
+        ? m.observed_window_work_per_sec
+        : null,
+    lastActiveSampleHps:
+      typeof m.last_active_sample_hps === "number" && Number.isFinite(m.last_active_sample_hps)
+        ? m.last_active_sample_hps
+        : null,
+    lastActiveSampleWindow:
+      typeof m.last_active_sample_window === "string" ? m.last_active_sample_window : null,
+    sampleCount:
+      typeof m.sample_count === "number" && Number.isFinite(m.sample_count) ? m.sample_count : 0,
+    windowSecs:
+      typeof m.window_secs === "number" && Number.isFinite(m.window_secs) ? m.window_secs : 7200,
+    tipAgeSecs:
+      typeof m.tip_age_secs === "number" && Number.isFinite(m.tip_age_secs) ? m.tip_age_secs : null,
+    lastObservedUnix:
+      typeof m.last_observed_unix === "number" && Number.isFinite(m.last_observed_unix)
+        ? m.last_observed_unix
+        : null,
+    actualAvgBlockSecs:
+      typeof m.actual_avg_block_secs === "number" && Number.isFinite(m.actual_avg_block_secs)
+        ? m.actual_avg_block_secs
+        : null,
     confidence: typeof m.confidence === "string" ? m.confidence : "none",
     sourceHealth,
-    scopeNote: typeof m.scope_note === "string" ? m.scope_note : "Estimated from locally observed block arrivals; silence does not prove zero hashing.",
+    scopeNote:
+      typeof m.scope_note === "string"
+        ? m.scope_note
+        : "Estimated from locally observed block arrivals; silence does not prove zero hashing.",
   };
 }
 
@@ -91,11 +274,12 @@ export function formatAtomic(atomic: string | bigint, maxFrac = 8): string {
   const whole = v / COIN;
   const fracFull = (v % COIN).toString().padStart(8, "0");
   const fracTrim = fracFull.slice(0, maxFrac).replace(/0+$/, "");
-  const out = fracTrim.length > 0 ? `${whole.toLocaleString("en-US")}.${fracTrim}` : whole.toLocaleString("en-US");
+  const out =
+    fracTrim.length > 0 ? `${whole.toLocaleString("en-US")}.${fracTrim}` : whole.toLocaleString("en-US");
   return neg ? `-${out}` : out;
 }
 
-export function parseAmountLocale(raw: string, locale: "en" | "tr"): bigint {
+export function parseAmountLocale(raw: string, locale: "en" | "tr" = "en"): bigint {
   const t = raw.trim();
   if (!t || t.startsWith("-") || t.startsWith("+") || /[eE_\s]/.test(t)) {
     throw new Error("Invalid amount format");
@@ -122,7 +306,9 @@ export function parseAmountLocale(raw: string, locale: "en" | "tr"): bigint {
 }
 
 export function formatBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "Unavailable";
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
+    return "Unavailable";
+  }
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
@@ -139,9 +325,13 @@ export function estimateMiningYield(
   currentSubsidyUpow: bigint
 ): { expectedSeconds: number; expectedDailyUpow: number } | null {
   if (
-    localHps === null || networkHps === null ||
-    !Number.isFinite(localHps) || !Number.isFinite(networkHps) ||
-    localHps <= 0 || networkHps <= 0 || currentSubsidyUpow <= 0n
+    localHps === null ||
+    networkHps === null ||
+    !Number.isFinite(localHps) ||
+    !Number.isFinite(networkHps) ||
+    localHps <= 0 ||
+    networkHps <= 0 ||
+    currentSubsidyUpow <= 0n
   ) {
     return null;
   }

@@ -22,28 +22,28 @@ import android.widget.TextView
  * Palette matches the U-PoW desktop app (`apps/desktop/src/app.css`).
  */
 object UiKit {
-    const val CANVAS = "#151413"
-    const val BAR = "#191817"
-    const val SURFACE = "#211F1E"
-    const val RAISED = "#302D2B"
-    const val LINE = "#3D3936"
-    const val LINE_STRONG = "#51463F"
-    const val TEXT = "#F4EEE9"
-    const val MUTED = "#B5ADB5"
-    const val SUBTLE = "#847C85"
+    const val CANVAS = "#0E1013"
+    const val BAR = "#0B0D10"
+    const val SURFACE = "#14171C"
+    const val RAISED = "#1B1F26"
+    const val LINE = "#262B34"
+    const val LINE_STRONG = "#353C49"
+    const val TEXT = "#F2F1ED"
+    const val MUTED = "#9AA1AC"
+    const val SUBTLE = "#7D8592"
     const val ACCENT = "#FFB38B"
-    const val ACCENT_BRIGHT = "#FFD8BD"
-    const val ACCENT_INK = "#392018"
-    const val ACCENT_SOFT = "#3B2B23"
-    const val GREEN = "#A6D6AC"
-    const val GREEN_BG = "#1B291F"
-    const val GREEN_LINE = "#32523A"
-    const val WARN = "#F6CB82"
-    const val WARN_BG = "#2A2317"
-    const val WARN_LINE = "#544224"
-    const val NEG = "#E899BF"
-    const val NEG_BG = "#2B1D25"
-    const val NEG_LINE = "#5A3348"
+    const val ACCENT_BRIGHT = "#FFC9AA"
+    const val ACCENT_INK = "#27150D"
+    const val ACCENT_SOFT = "#2B1D16"
+    const val GREEN = "#55C48C"
+    const val GREEN_BG = "#14241C"
+    const val GREEN_LINE = "#244736"
+    const val WARN = "#E9B95A"
+    const val WARN_BG = "#251F12"
+    const val WARN_LINE = "#4A3C1E"
+    const val NEG = "#E37368"
+    const val NEG_BG = "#2A1817"
+    const val NEG_LINE = "#542B28"
     const val INFO = "#7DD3FC"
     const val INFO_BG = "#18252E"
     const val INFO_LINE = "#2C4859"
@@ -181,7 +181,7 @@ object UiKit {
                     setTextColor(Color.parseColor(SUBTLE))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    maxLines = 1
+                    maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
                 },
             )
@@ -190,7 +190,7 @@ object UiKit {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setPadding(0, dp(3), 0, 0)
-                maxLines = 1
+                maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
             addView(valueView)
@@ -228,9 +228,9 @@ object UiKit {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             background = rippleBg(ACCENT, null, 12, "#40392018")
             stateListAnimator = null
-            minHeight = dp(44)
-            minimumHeight = dp(44)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             setOnClickListener { onClick() }
         }
 
@@ -243,9 +243,9 @@ object UiKit {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             background = rippleBg(RAISED, LINE_STRONG, 12, "#33FFB38B")
             stateListAnimator = null
-            minHeight = dp(44)
-            minimumHeight = dp(44)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener { onClick() }
         }
 
@@ -258,9 +258,9 @@ object UiKit {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             background = rippleBg(NEG_BG, NEG_LINE, 12, "#33E899BF")
             stateListAnimator = null
-            minHeight = dp(44)
-            minimumHeight = dp(44)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener { onClick() }
         }
 
@@ -277,7 +277,7 @@ object UiKit {
         if (monospace) typeface = Typeface.MONOSPACE
         background = roundedBg(RAISED, LINE_STRONG, 12, 1)
         setPadding(dp(13), dp(11), dp(13), dp(11))
-        minHeight = dp(44)
+        minHeight = dp(48)
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,

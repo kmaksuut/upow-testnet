@@ -33,8 +33,14 @@ MEMPOOL_PAGE_SIZE = 25
 WEB_MINER_DIR = HERE.parent / "web-miner"
 WEB_WALLET_DIR = HERE.parent / "web-wallet"
 GUIDE_MD_PATH = HERE.parent.parent / "GUIDE.md"
+WHITEPAPER_MD_PATH = HERE.parent.parent / "docs" / "whitepaper" / "whitepaper-1.0.3.md"
 WHITEPAPER_PDF_PATH = HERE.parent.parent / "docs" / "whitepaper" / "upow-whitepaper-1.0.3.pdf"
 SPA_DIST_DIR = HERE / "dist"
+ADDRESS_PAGE_DEFAULT = 25
+ADDRESS_PAGE_MAX = 100
+WINDOW_SECONDS = {"24h": 86_400, "7d": 604_800, "30d": 2_592_000, "all": None}
+SHORT_WINDOW_INTERVALS = 12
+SHORT_WINDOW_STALE_SECONDS = 1800
 POW_LIMIT_INT = (1 << 252) - 1
 READ_FILES = {"/": ("home.html", "text/html"), "/explorer": ("index.html", "text/html"),
               "/orbit.js": ("orbit.js", "text/javascript"), "/legal": ("legal.html", "text/html"),
@@ -91,6 +97,87 @@ def normalize_hashrate(raw):
         "source_health": health,
     })
     return out
+
+
+def compute_short_window_hashrate(headers_desc, now_unix=None):
+    """Computes near-live network hashrate over the last 12 completed block intervals (13 headers)."""
+    scope_note = "Estimated from the last 12 completed block intervals (13 blocks); silence does not prove zero hashing."
+    now = int(time()) if now_unix is None else int(now_unix)
+    if not headers_desc or len(headers_desc) < 2:
+        return {
+            "display_state": "warming_up",
+            "estimated_hps": None,
+            "interval_count": 0,
+            "elapsed_seconds": None,
+            "avg_block_seconds": None,
+            "tip_age_secs": None,
+            "scope_note": scope_note,
+        }
+    tail_asc = list(reversed(headers_desc[: SHORT_WINDOW_INTERVALS + 1]))
+    newest = tail_asc[-1]
+    tip_age = max(0, now - int(newest["timestamp"]))
+    if tip_age > SHORT_WINDOW_STALE_SECONDS:
+        return {
+            "display_state": "stale",
+            "estimated_hps": None,
+            "interval_count": len(tail_asc) - 1,
+            "elapsed_seconds": None,
+            "avg_block_seconds": None,
+            "tip_age_secs": tip_age,
+            "scope_note": scope_note,
+        }
+    if len(tail_asc) < SHORT_WINDOW_INTERVALS + 1:
+        return {
+            "display_state": "warming_up",
+            "estimated_hps": None,
+            "interval_count": len(tail_asc) - 1,
+            "elapsed_seconds": None,
+            "avg_block_seconds": None,
+            "tip_age_secs": tip_age,
+            "scope_note": scope_note,
+        }
+    oldest = tail_asc[0]
+    elapsed = int(newest["timestamp"]) - int(oldest["timestamp"])
+    span = int(newest["height"]) - int(oldest["height"])
+    if elapsed <= 0 or span <= 0:
+        return {
+            "display_state": "unavailable",
+            "estimated_hps": None,
+            "interval_count": len(tail_asc) - 1,
+            "elapsed_seconds": None,
+            "avg_block_seconds": None,
+            "tip_age_secs": tip_age,
+            "scope_note": scope_note,
+        }
+    def _work_int(val):
+        if isinstance(val, (bytes, bytearray)):
+            return int.from_bytes(val, "big")
+        if isinstance(val, str):
+            return int(val, 16)
+        return int(val)
+    new_w = _work_int(newest["cum_work"])
+    old_w = _work_int(oldest["cum_work"])
+    work_delta = new_w - old_w
+    if work_delta <= 0:
+        return {
+            "display_state": "unavailable",
+            "estimated_hps": None,
+            "interval_count": span,
+            "elapsed_seconds": elapsed,
+            "avg_block_seconds": elapsed / span,
+            "tip_age_secs": tip_age,
+            "scope_note": scope_note,
+        }
+    est_hps = work_delta / float(elapsed)
+    return {
+        "display_state": "live",
+        "estimated_hps": est_hps,
+        "interval_count": span,
+        "elapsed_seconds": elapsed,
+        "avg_block_seconds": elapsed / span,
+        "tip_age_secs": tip_age,
+        "scope_note": scope_note,
+    }
 
 
 def relative_difficulty_str(target_bytes):
@@ -559,32 +646,7 @@ class Explorer:
                 before = int(query.get("before", [str(tip+1)])[0])
                 return [block_view(row, index) for row in recent_headers(db, 30, max(0, min(before, tip+1)))]
             if path == "/api/addresses":
-                offset = max(0, int(query.get("offset", ["0"])[0]))
-                balance_filter = query.get("balance", ["all"])[0]
-                if balance_filter not in {"all", "zero"}:
-                    raise ValueError("Unknown balance filter.")
-                balances = {
-                    owner: (total, immature, count)
-                    for owner, total, immature, count in db.execute(
-                        "SELECT owner,sum(amount),sum(CASE WHEN is_coinbase=1 AND created_height+100>? "
-                        "THEN amount ELSE 0 END),count(*) FROM utxo GROUP BY owner", (tip + 1,)
-                    )
-                }
-                known = set(index.history) | set(balances)
-                zero_balance = known - {owner for owner, balance in balances.items() if balance[0] > 0}
-                addresses = sorted(zero_balance if balance_filter == "zero" else known, key=lambda owner: (
-                    -balances.get(owner, (0, 0, 0))[0], owner,
-                ))
-                page = []
-                for rank, owner in enumerate(addresses[offset:offset+50], offset + 1):
-                    total, immature, count = balances.get(owner, (0, 0, 0))
-                    page.append({"rank": rank, "address": owner_address(owner), "total_atomic": str(total),
-                                 "spendable_atomic": str(total - immature), "utxos": count,
-                                 "history_count": len(index.history.get(owner, ()))})
-                return {"height": tip, "total_addresses": len(known), "zero_balance_addresses": len(zero_balance),
-                        "matched_addresses": len(addresses), "history_complete": index.missing_bodies == 0, "rows": page,
-                        "next_offset": offset + 50 if offset + 50 < len(addresses) else None,
-                        "previous_offset": max(0, offset - 50) if offset else None}
+                return self.addresses_ranking(db, index, tip, query, q)
             if path != "/api/search":
                 return None
             offset = max(0, min(int(query.get("offset", ["0"])[0]), 1_000_000))
@@ -621,6 +683,215 @@ class Explorer:
                         "tip_height": tip, "tip_id": index.blocks[tip][0].hex(), "history_complete": index.missing_bodies == 0,
                         "next_offset": offset + 50 if len(latest) > 50 else None, "activity": latest[:50]}
             return None
+
+    def addresses_ranking(self, db, index, tip, query, q):
+        """3-tab snapshot-pinned address rankings (WEB-02 / Section 5.4)."""
+        tab = query.get("tab", ["balances"])[0]
+        if tab not in {"balances", "blocks", "transfers"}:
+            raise ValueError("Unknown address tab.")
+        window = query.get("window", ["all"])[0]
+        if window not in WINDOW_SECONDS:
+            raise ValueError("Unknown time window.")
+        direction = query.get("dir", ["desc"])[0]
+        if direction not in {"asc", "desc"}:
+            raise ValueError("Unknown sort direction.")
+        balance_filter = query.get("balance", ["all"])[0]
+        if balance_filter not in {"all", "nonzero", "zero"}:
+            raise ValueError("Unknown balance filter.")
+        offset = max(0, int(query.get("offset", ["0"])[0]))
+        limit = max(1, min(ADDRESS_PAGE_MAX, int(query.get("limit", [str(ADDRESS_PAGE_DEFAULT)])[0])))
+
+        tip_row = db.execute(
+            "SELECT a.height, a.block_id, h.timestamp FROM active_chain a JOIN headers h USING(block_id) WHERE a.height=?",
+            (tip,),
+        ).fetchone()
+        snap_ts = int(tip_row["timestamp"]) if tip_row else 0
+        snap_bid = tip_row["block_id"].hex() if tip_row else ""
+        win_secs = WINDOW_SECONDS[window]
+        cutoff_ts = None if win_secs is None else snap_ts - win_secs
+
+        # Map height -> timestamp for window filtering
+        ts_by_height = {
+            int(r[0]): int(r[1])
+            for r in db.execute("SELECT a.height, h.timestamp FROM active_chain a JOIN headers h USING(block_id)")
+        }
+
+        coverage = "complete" if index.missing_bodies == 0 else "partial"
+        balances = {
+            owner: (int(total), int(immature), int(count))
+            for owner, total, immature, count in db.execute(
+                "SELECT owner,sum(amount),sum(CASE WHEN is_coinbase=1 AND created_height+100>? "
+                "THEN amount ELSE 0 END),count(*) FROM utxo GROUP BY owner",
+                (tip + 1,),
+            )
+        }
+        known = set(index.history) | set(balances)
+        zero_set = known - {owner for owner, bal in balances.items() if bal[0] > 0}
+
+        items = []
+        if tab == "balances":
+            sort_key = query.get("sort", ["balance"])[0]
+            if sort_key not in {"balance", "spendable", "utxos", "history_count", "address"}:
+                sort_key = "balance"
+            pool_owners = (
+                zero_set if balance_filter == "zero"
+                else (known - zero_set) if balance_filter == "nonzero"
+                else known
+            )
+            for owner in pool_owners:
+                addr = owner_address(owner)
+                if q and q not in addr.lower():
+                    continue
+                total, immature, count = balances.get(owner, (0, 0, 0))
+                items.append({
+                    "address": addr,
+                    "total_atomic": str(total),
+                    "spendable_atomic": str(total - immature),
+                    "immature_atomic": str(immature),
+                    "utxos": count,
+                    "history_count": len(index.history.get(owner, ())),
+                    "_sort_num": (
+                        total if sort_key == "balance"
+                        else (total - immature) if sort_key == "spendable"
+                        else count if sort_key == "utxos"
+                        else len(index.history.get(owner, ())) if sort_key == "history_count"
+                        else 0
+                    ),
+                })
+        elif tab == "blocks":
+            sort_key = query.get("sort", ["blocks"])[0]
+            if sort_key not in {"blocks", "rewards", "last_height", "address"}:
+                sort_key = "blocks"
+            agg = {}
+            for h, (_bid, rows, _touched) in enumerate(index.blocks):
+                if not rows:
+                    continue
+                bts = ts_by_height.get(h, 0)
+                if cutoff_ts is not None and bts < cutoff_ts:
+                    continue
+                cb = rows[0]
+                if cb[3] != 0 or not cb[5]:
+                    continue
+                miner_owner = cb[5][0][0]
+                reward_amt = sum(int(amt) for _, amt in cb[5])
+                cur = agg.get(miner_owner)
+                if cur is None:
+                    agg[miner_owner] = [1, reward_amt, h, bts]
+                else:
+                    cur[0] += 1
+                    cur[1] += reward_amt
+                    if h >= cur[2]:
+                        cur[2] = h
+                        cur[3] = bts
+            for owner, (cnt, rew, lh, lts) in agg.items():
+                addr = owner_address(owner)
+                if q and q not in addr.lower():
+                    continue
+                items.append({
+                    "address": addr,
+                    "blocks_mined": cnt,
+                    "rewards_atomic": str(rew),
+                    "last_block_height": lh,
+                    "last_block_time": lts,
+                    "_sort_num": (
+                        cnt if sort_key == "blocks"
+                        else rew if sort_key == "rewards"
+                        else lh if sort_key == "last_height"
+                        else 0
+                    ),
+                })
+        else:  # tab == "transfers"
+            sort_key = query.get("sort", ["tx_count"])[0]
+            if sort_key not in {"tx_count", "transferred", "last_height", "address"}:
+                sort_key = "tx_count"
+            agg = {}
+            for h, (_bid, rows, _touched) in enumerate(index.blocks):
+                if not rows:
+                    continue
+                bts = ts_by_height.get(h, 0)
+                if cutoff_ts is not None and bts < cutoff_ts:
+                    continue
+                for tx in rows:
+                    _txid, _th, _tbid, ordinal, inputs, outputs, _fee, _burn, *_rest = tx
+                    if ordinal == 0:
+                        continue  # Exclude coinbase
+                    input_owners = set()
+                    unresolved = False
+                    for prev_tid, vout in inputs:
+                        prev_tx = index.txs.get(prev_tid)
+                        if prev_tx is None or vout >= len(prev_tx[5]):
+                            unresolved = True
+                            break
+                        input_owners.add(prev_tx[5][vout][0])
+                    if unresolved or not input_owners:
+                        continue
+                    # External recipients only (exclude change/self outputs & pure burns)
+                    external_out = sum(int(amt) for out_owner, amt in outputs if out_owner not in input_owners)
+                    if external_out <= 0:
+                        continue  # Exclude change-only, self-moves, and pure burns
+                    # Count each attributable source address AT MOST ONCE per tx
+                    for sender_owner in input_owners:
+                        cur = agg.get(sender_owner)
+                        if cur is None:
+                            agg[sender_owner] = [1, external_out, h, bts]
+                        else:
+                            cur[0] += 1
+                            cur[1] += external_out
+                            if h >= cur[2]:
+                                cur[2] = h
+                                cur[3] = bts
+            for owner, (cnt, xfer_amt, lh, lts) in agg.items():
+                addr = owner_address(owner)
+                if q and q not in addr.lower():
+                    continue
+                items.append({
+                    "address": addr,
+                    "tx_count": cnt,
+                    "transferred_atomic": str(xfer_amt),
+                    "last_block_height": lh,
+                    "last_block_time": lts,
+                    "_sort_num": (
+                        cnt if sort_key == "tx_count"
+                        else xfer_amt if sort_key == "transferred"
+                        else lh if sort_key == "last_height"
+                        else 0
+                    ),
+                })
+
+        # Deterministic sort with canonical address tie-break
+        if sort_key == "address":
+            items.sort(key=lambda r: r["address"], reverse=(direction == "desc"))
+        else:
+            sign = -1 if direction == "desc" else 1
+            items.sort(key=lambda r: (sign * r["_sort_num"], r["address"]))
+
+        total_matched = len(items)
+        page = []
+        for idx_rank, row in enumerate(items[offset : offset + limit], offset + 1):
+            clean = {k: v for k, v in row.items() if k != "_sort_num"}
+            clean["rank"] = idx_rank
+            page.append(clean)
+
+        return {
+            "tab": tab,
+            "window": window,
+            "sort": sort_key,
+            "dir": direction,
+            "height": tip,
+            "snapshot_height": tip,
+            "snapshot_block_id": snap_bid,
+            "snapshot_timestamp": snap_ts,
+            "coverage": coverage,
+            "total_addresses": len(known),
+            "zero_balance_addresses": len(zero_set),
+            "matched_addresses": total_matched,
+            "history_complete": index.missing_bodies == 0,
+            "limit": limit,
+            "offset": offset,
+            "rows": page,
+            "next_offset": offset + limit if offset + limit < total_matched else None,
+            "previous_offset": max(0, offset - limit) if offset else None,
+        }
 
     def mempool_page(self, source, filename, offset):
         pool, pending = self.mempools[source].read()
@@ -708,6 +979,7 @@ class Explorer:
         _, source_port = self.sources[source]
         hr_raw = api_get(source_port, "/v1/network/hashrate") if live else None
         hr_data = normalize_hashrate(hr_raw)
+        short_hr = compute_short_window_hashrate(headers, int(time()))
         wps = hr_data["estimated_hps"] if hr_data["display_state"] in ("live", "estimating") else None
         rel_diff = relative_difficulty_str(tip["target"])
         return {
@@ -732,6 +1004,7 @@ class Explorer:
             "relative_difficulty": rel_diff,
             "target_block_seconds": TARGET_BLOCK_SECONDS,
             "network_hashrate": hr_data,
+            "short_window_hashrate": short_hr,
             "work_per_second": wps,
             "average_block_seconds": elapsed / span if elapsed > 0 and span else None,
             "sample_blocks": span, "sample_seconds": elapsed,
@@ -913,8 +1186,36 @@ def make_handler(explorer):
             if url.path == "/mine":
                 self._redirect_308("/mine/")
                 return
+            if url.path == "/api/docs/guide":
+                if GUIDE_MD_PATH.is_file():
+                    self.send(200, json.dumps({
+                        "title": f"U-PoW {APP_VERSION} Integration Guide",
+                        "version": APP_VERSION,
+                        "network": NETWORK_NAME,
+                        "updated_unix": int(GUIDE_MD_PATH.stat().st_mtime),
+                        "markdown": GUIDE_MD_PATH.read_text(encoding="utf-8"),
+                    }, ensure_ascii=False).encode(), "application/json")
+                else:
+                    self.send(404, b'{"error":"guide_not_found"}', "application/json")
+                return
+            if url.path == "/api/docs/whitepaper":
+                if WHITEPAPER_MD_PATH.is_file():
+                    self.send(200, json.dumps({
+                        "title": f"U-PoW {APP_VERSION} Technical Whitepaper",
+                        "version": APP_VERSION,
+                        "network": NETWORK_NAME,
+                        "updated_unix": int(WHITEPAPER_MD_PATH.stat().st_mtime),
+                        "markdown": WHITEPAPER_MD_PATH.read_text(encoding="utf-8"),
+                    }, ensure_ascii=False).encode(), "application/json")
+                else:
+                    self.send(404, b'{"error":"whitepaper_markdown_not_found"}', "application/json")
+                return
             if url.path == "/guide":
-                self.send(200, render_guide_html(), "text/html")
+                spa_index = SPA_DIST_DIR / "index.html"
+                if spa_index.is_file():
+                    self.send(200, spa_index.read_bytes(), "text/html")
+                else:
+                    self.send(200, render_guide_html(), "text/html")
                 return
             if url.path == "/api/browser-work/status":
                 gw_port = getattr(explorer, "gateway_port", None)
@@ -956,7 +1257,12 @@ def make_handler(explorer):
                 return
             if url.path == "/whitepaper.pdf":
                 if WHITEPAPER_PDF_PATH.is_file():
-                    self.send(200, WHITEPAPER_PDF_PATH.read_bytes(), "application/pdf")
+                    self.send(
+                        200,
+                        WHITEPAPER_PDF_PATH.read_bytes(),
+                        "application/pdf",
+                        extra_headers={"Content-Disposition": 'inline; filename="upow-whitepaper-1.0.3.pdf"'},
+                    )
                 else:
                     self.send(404, b'{"error":"whitepaper_not_built"}', "application/json")
                 return
@@ -993,6 +1299,11 @@ def make_handler(explorer):
                 fn, port = explorer.sources["pilot"]
                 live = api_get(port, "/v1/status")
                 hr = normalize_hashrate(api_get(port, "/v1/network/hashrate") if live else None)
+                try:
+                    with snapshot(fn) as db:
+                        short_hr = compute_short_window_hashrate(recent_headers(db, 14), int(time()))
+                except (sqlite3.Error, OSError):
+                    short_hr = compute_short_window_hashrate([], int(time()))
                 gw_port = getattr(explorer, "gateway_port", None)
                 self.send(200, json.dumps({
                     "version": APP_VERSION,
@@ -1006,7 +1317,9 @@ def make_handler(explorer):
                         "gateway": "configured" if gw_port else "unavailable",
                         "job_provider": "configured" if gw_port else "unavailable",
                         "hashrate_state": hr["display_state"],
+                        "short_window_hashrate_state": short_hr["display_state"],
                     },
+                    "short_window_hashrate": short_hr,
                     "active_height": (live.get("active_tip") or {}).get("height") if live else None,
                     "sync_stage": live.get("sync_stage") if live else "unavailable",
                     "peer_count": live.get("peer_count") if live else None,
@@ -1063,8 +1376,8 @@ def make_handler(explorer):
                         return
                 self.send(404, b'{"error":"asset_not_found"}', "application/json")
                 return
-            if url.path in READ_FILES or url.path in ("/status", "/whitepaper"):
-                # Serve built React SPA when present (preserving /api/*, /mine/*, /guide, /whitepaper.pdf)
+            if url.path in READ_FILES or url.path in ("/status", "/whitepaper", "/guide"):
+                # Serve built React SPA when present (preserving /api/*, /mine/*, /whitepaper.pdf)
                 spa_index = SPA_DIST_DIR / "index.html"
                 if spa_index.is_file() and not url.path.endswith((".js", ".css")):
                     self.send(200, spa_index.read_bytes(), "text/html")
@@ -1076,7 +1389,7 @@ def make_handler(explorer):
                     self.send(200, (HERE / file).read_bytes(), kind)
                     return
             try:
-                payload = explorer.get(url.path, parse_qs(url.query, max_num_fields=5)) if url.path in {
+                payload = explorer.get(url.path, parse_qs(url.query, max_num_fields=12)) if url.path in {
                     "/api/dashboard", "/api/blocks", "/api/search", "/api/addresses", "/api/mempool"
                 } else None
                 status = 200 if payload is not None else 404

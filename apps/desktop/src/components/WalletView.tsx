@@ -1,0 +1,703 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { formatAtomic } from "@upow/network-model";
+import {
+  AddressCard,
+  BalanceLineChart,
+  ConfirmDialog,
+  Copy,
+  MetricCard,
+  StatusBadge,
+  type BalanceRange,
+  type ToastTone,
+} from "@upow/ui";
+import { callBackend } from "../lib/tauriBridge";
+import type {
+  AccountSigningCapabilityDto,
+  BalanceHistoryDto,
+  ContactEntry,
+  WalletAccount,
+  WalletBalanceDto,
+  WalletSubTab,
+} from "../lib/types";
+
+export function WalletView({
+  activeAcct,
+  balance,
+  contacts,
+  onRefreshWallet,
+  onNotify,
+}: {
+  activeAcct: WalletAccount | null;
+  balance: WalletBalanceDto | null;
+  contacts: ContactEntry[];
+  onRefreshWallet: () => void;
+  onNotify: (tone: ToastTone, msg: string) => void;
+}) {
+  const [subTab, setSubTab] = useState<WalletSubTab>("history");
+  const [range, setRange] = useState<BalanceRange>("1M");
+  const [history, setHistory] = useState<BalanceHistoryDto | null>(null);
+  const [cap, setCap] = useState<AccountSigningCapabilityDto | null>(null);
+
+  const [sendTo, setSendTo] = useState("");
+  const [sendAmount, setSendAmount] = useState("");
+  const [sendPass, setSendPass] = useState("");
+  const [multiRows, setMultiRows] = useState<Array<{ addr: string; amt: string }>>([{ addr: "", amt: "" }]);
+  const [burnAmount, setBurnAmount] = useState("");
+  const [burnConfirmOpen, setBurnConfirmOpen] = useState(false);
+
+  const [previewSummary, setPreviewSummary] = useState<Record<string, unknown> | null>(null);
+  const [previewJson, setPreviewJson] = useState("");
+  const [simReport, setSimReport] = useState<Record<string, unknown> | null>(null);
+  const [signingBusy, setSigningBusy] = useState(false);
+
+  const [contactLabel, setContactLabel] = useState("");
+  const [contactAddr, setContactAddr] = useState("");
+
+  const loadAccountMeta = useCallback(async () => {
+    if (!activeAcct) {
+      setHistory(null);
+      setCap(null);
+      return;
+    }
+    try {
+      const c = await callBackend<AccountSigningCapabilityDto>("get_account_signing_capability", {
+        accountId: activeAcct.id,
+      });
+      setCap(c);
+    } catch {
+      setCap(null);
+    }
+    try {
+      const h = await callBackend<BalanceHistoryDto>("fetch_wallet_balance_history", {
+        address: activeAcct.address,
+        accountId: activeAcct.id,
+        range,
+      });
+      setHistory(h);
+    } catch {
+      setHistory(null);
+    }
+  }, [activeAcct, range]);
+
+  useEffect(() => {
+    setPreviewJson("");
+    setPreviewSummary(null);
+    setSimReport(null);
+    setSendPass("");
+    void loadAccountMeta();
+  }, [loadAccountMeta]);
+
+  if (!activeAcct) {
+    return (
+      <div className="upow-card">
+        <h2 style={{ marginTop: 0 }}>No wallet selected</h2>
+        <p style={{ color: "var(--muted)", fontSize: 13 }}>
+          Click the <strong>+</strong> button in the top wallet tab bar to create your first local encrypted wallet.
+        </p>
+      </div>
+    );
+  }
+
+  const requiresPassphrase = cap?.requires_passphrase ?? !activeAcct.auto_unlocked;
+  const isWatchOnly = cap?.watch_only ?? Boolean(activeAcct.watch_only);
+
+  const handleComputeMax = async (intent: "send" | "burn") => {
+    try {
+      const res = await callBackend<{ max_amount_atomic: string; fee_atomic: string }>("compute_max_transfer", {
+        senderAddress: activeAcct.address,
+        intent,
+      });
+      const val = formatAtomic(res.max_amount_atomic, 8).replace(/,/g, "");
+      if (intent === "burn") setBurnAmount(val);
+      else setSendAmount(val);
+      onNotify("info", `Max (${intent}): ${val} UPOW (fee ${res.fee_atomic} uni)`);
+    } catch (e) {
+      onNotify("bad", String(e));
+    }
+  };
+
+  const handlePrepareSend = async () => {
+    try {
+      const feeEst = await callBackend<{ fee_atomic: string }>("estimate_transfer_fee", { hasChange: true });
+      const res = await callBackend<{ plan_json: string; fee_atomic: string; send_amount_atomic: string; change_amount_atomic: string; input_count: number }>(
+        "prepare_unsigned_plan",
+        {
+          senderAddress: activeAcct.address,
+          recipientAddress: sendTo.trim(),
+          amount: sendAmount.trim(),
+          fee: formatAtomic(feeEst.fee_atomic, 8).replace(/,/g, ""),
+          burn: "0",
+          outPlanPath: null,
+        }
+      );
+      setPreviewJson(res.plan_json);
+      setPreviewSummary({
+        recipient: sendTo.trim(),
+        send_atomic: res.send_amount_atomic,
+        fee_atomic: res.fee_atomic,
+        burn_atomic: "0",
+        change_atomic: res.change_amount_atomic,
+        input_count: res.input_count,
+      });
+      const sim = await callBackend<Record<string, unknown>>("simulate_transfer_plan", {
+        senderAddress: activeAcct.address,
+        planJson: res.plan_json,
+      });
+      setSimReport(sim);
+      onNotify("ok", "Transfer draft prepared and verified locally.");
+    } catch (e) {
+      onNotify("bad", String(e));
+    }
+  };
+
+  const handlePrepareMulti = async () => {
+    try {
+      const rows = multiRows
+        .filter((r) => r.addr.trim() && r.amt.trim())
+        .map((r) => [r.addr.trim(), r.amt.trim()]);
+      const plan = await callBackend<Record<string, unknown>>("prepare_multi_send_plan", {
+        senderAddress: activeAcct.address,
+        recipients: rows,
+        locale: "en",
+      });
+      const json = JSON.stringify(plan, null, 2);
+      setPreviewJson(json);
+      setPreviewSummary({
+        recipient: `${rows.length} recipients`,
+        send_atomic: String(plan.send_amount ?? "0"),
+        fee_atomic: String(plan.fee ?? "0"),
+        burn_atomic: "0",
+        change_atomic: String(plan.change_amount ?? "0"),
+        input_count: Array.isArray(plan.inputs) ? plan.inputs.length : 0,
+      });
+      const sim = await callBackend<Record<string, unknown>>("simulate_transfer_plan", {
+        senderAddress: activeAcct.address,
+        planJson: json,
+      });
+      setSimReport(sim);
+      onNotify("ok", "Multi-send plan prepared and simulated locally.");
+    } catch (e) {
+      onNotify("bad", String(e));
+    }
+  };
+
+  const handlePrepareBurn = async () => {
+    try {
+      const plan = await callBackend<Record<string, unknown>>("prepare_burn_plan", {
+        senderAddress: activeAcct.address,
+        burnAmount: burnAmount.trim(),
+        locale: "en",
+      });
+      const json = JSON.stringify(plan, null, 2);
+      setPreviewJson(json);
+      setPreviewSummary({
+        recipient: "Protocol Burn (permanent)",
+        send_atomic: "0",
+        fee_atomic: String(plan.fee ?? "0"),
+        burn_atomic: String(plan.burn ?? "0"),
+        change_atomic: String(plan.change_amount ?? "0"),
+        input_count: Array.isArray(plan.inputs) ? plan.inputs.length : 0,
+      });
+      const sim = await callBackend<Record<string, unknown>>("simulate_transfer_plan", {
+        senderAddress: activeAcct.address,
+        planJson: json,
+      });
+      setSimReport(sim);
+      setBurnConfirmOpen(true);
+    } catch (e) {
+      onNotify("bad", String(e));
+    }
+  };
+
+  const handleSignSubmit = async () => {
+    if (!previewJson) {
+      onNotify("warn", "Prepare a transfer plan first.");
+      return;
+    }
+    if (isWatchOnly) {
+      onNotify("bad", "Watch-only wallets cannot sign transactions.");
+      return;
+    }
+    // DESK-12 FIX: Only require passphrase when native capability explicitly requires it!
+    if (requiresPassphrase && !sendPass) {
+      onNotify("warn", "Enter the password for this protected wallet.");
+      return;
+    }
+    setSigningBusy(true);
+    try {
+      const res = await callBackend<Record<string, unknown>>("sign_and_submit_bound_plan", {
+        expectedPlanJson: previewJson,
+        passphrase: requiresPassphrase ? sendPass : null,
+        accountId: activeAcct.id,
+      });
+      setSendPass("");
+      setPreviewJson("");
+      setPreviewSummary(null);
+      setSimReport(null);
+      setBurnConfirmOpen(false);
+      onNotify("ok", `Submitted: ${String(res.txid ?? res.status ?? "accepted")}`);
+      onRefreshWallet();
+      void loadAccountMeta();
+    } catch (e) {
+      onNotify("bad", String(e));
+    } finally {
+      setSigningBusy(false);
+    }
+  };
+
+  const copyText = (val: string, label: string) => {
+    void navigator.clipboard?.writeText(val).then(() => onNotify("ok", `${label} copied`));
+  };
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+        <div>
+          <h1 style={{ margin: 0 }}>{activeAcct.label}</h1>
+          <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+            {isWatchOnly
+              ? "Watch-only account (signing disabled)"
+              : requiresPassphrase
+                ? "Password-protected account (prompts on sign)"
+                : `Auto-unlocked via OS secure vault (${cap?.secure_store_backend ?? "dpapi"})`}
+          </div>
+        </div>
+        <StatusBadge tone={isWatchOnly ? "warn" : requiresPassphrase ? "accent" : "ok"}>
+          {isWatchOnly ? "Watch-only" : requiresPassphrase ? "Protected" : "Ready"}
+        </StatusBadge>
+      </div>
+
+      {/* Prominent Available to Spend + Separated Buckets (DESK-05 / Section 4.8) */}
+      <div className="upow-metric-grid" style={{ marginBottom: 16 }}>
+        <MetricCard
+          label="Available to Spend"
+          value={balance ? `${formatAtomic(balance.mature_spendable_atomic, 8)}` : "—"}
+          sub="UPOW"
+          tone="ok"
+        />
+        <MetricCard
+          label="Confirmed"
+          value={balance ? `${formatAtomic(balance.total_confirmed_atomic, 8)}` : "—"}
+          sub={`${balance?.utxo_count ?? 0} UTXOs`}
+        />
+        <MetricCard
+          label="Pending"
+          value={history ? formatAtomic(history.pending_atomic, 8) : "0"}
+          sub="Awaiting confirmation"
+        />
+        <MetricCard
+          label="Immature"
+          value={balance ? `${formatAtomic(balance.immature_coinbase_atomic, 8)}` : "—"}
+          sub="100-block coinbase lock"
+        />
+      </div>
+
+      <div className="upow-tab-strip" role="tablist" aria-label="Wallet sections" style={{ marginBottom: 16 }}>
+        {(
+          [
+            ["history", "History"],
+            ["send", "Send"],
+            ["multi", "Multi-send"],
+            ["burn", "Burn"],
+            ["receive", "Receive"],
+            ["contacts", "Address Book"],
+          ] as Array<[WalletSubTab, string]>
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            className="upow-tab"
+            aria-selected={subTab === id}
+            onClick={() => setSubTab(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {subTab === "history" && (
+        <div style={{ display: "grid", gap: 16 }}>
+          <BalanceLineChart
+            points={(history?.points ?? []).map((p) => ({
+              timestampUnix: p.timestamp_unix,
+              height: p.height,
+              balanceAtomic: p.balance_atomic,
+              deltaAtomic: p.delta_atomic,
+            }))}
+            range={range}
+            onRangeChange={setRange}
+          />
+
+          <div className="kv-grid">
+            <div className="kv-box">
+              <div className="kv-box-label">Net Change</div>
+              <div className="kv-box-val tabular upow-selectable">
+                {history ? `${formatAtomic(history.net_change_atomic, 8)} UPOW` : "0 UPOW"}
+              </div>
+            </div>
+            <div className="kv-box">
+              <div className="kv-box-label">Total In</div>
+              <div className="kv-box-val tabular upow-selectable" style={{ color: "var(--ok)" }}>
+                {history ? `${formatAtomic(history.total_in_atomic, 8)} UPOW` : "0 UPOW"}
+              </div>
+            </div>
+            <div className="kv-box">
+              <div className="kv-box-label">Total Out</div>
+              <div className="kv-box-val tabular upow-selectable">
+                {history ? `${formatAtomic(history.total_out_atomic, 8)} UPOW` : "0 UPOW"}
+              </div>
+            </div>
+            <div className="kv-box">
+              <div className="kv-box-label">Mining Rewards</div>
+              <div className="kv-box-val tabular upow-selectable">
+                {history ? `${formatAtomic(history.mining_rewards_atomic, 8)} UPOW` : "0 UPOW"}
+              </div>
+            </div>
+            <div className="kv-box">
+              <div className="kv-box-label">Fees Paid</div>
+              <div className="kv-box-val tabular upow-selectable">
+                {history ? `${formatAtomic(history.fees_paid_atomic, 8)} UPOW` : "0 UPOW"}
+              </div>
+            </div>
+            <div className="kv-box">
+              <div className="kv-box-label">Burned</div>
+              <div className="kv-box-val tabular upow-selectable">
+                {history ? `${formatAtomic(history.burned_atomic, 8)} UPOW` : "0 UPOW"}
+              </div>
+            </div>
+          </div>
+
+          <div className="upow-card">
+            <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10 }}>Transactions</div>
+            {(history?.events ?? []).length === 0 ? (
+              <div style={{ color: "var(--muted)", fontSize: 13 }}>
+                No confirmed transactions recorded for this wallet in the selected timeframe.
+              </div>
+            ) : (
+              <div className="upow-table-wrap">
+                <table className="upow-table">
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>Height</th>
+                      <th>Delta (UPOW)</th>
+                      <th>Fee</th>
+                      <th>Tx ID</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(history?.events ?? []).map((ev) => (
+                      <tr key={ev.txid}>
+                        <td>
+                          <StatusBadge tone={ev.kind === "reward" ? "ok" : ev.kind === "burn" ? "warn" : "default"}>
+                            {ev.is_internal_transfer ? "Internal" : ev.kind}
+                          </StatusBadge>
+                        </td>
+                        <td className="tabular">#{ev.block_height.toLocaleString("en-US")}</td>
+                        <td
+                          className="tabular"
+                          style={{ color: ev.delta_atomic.startsWith("-") ? "var(--bad)" : "var(--ok)" }}
+                        >
+                          {ev.delta_atomic.startsWith("-") ? "" : "+"}
+                          {formatAtomic(ev.delta_atomic, 8)}
+                        </td>
+                        <td className="tabular">{formatAtomic(ev.fee_atomic, 8)}</td>
+                        <td className="mono">{ev.txid.slice(0, 12)}…{ev.txid.slice(-6)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {(subTab === "send" || subTab === "multi" || subTab === "burn") && (
+        <div className="upow-card form-stack">
+          {subTab === "send" && (
+            <>
+              <div>
+                <label className="upow-label" htmlFor="desk-send-to">Recipient Address (ut21...)</label>
+                <input
+                  id="desk-send-to"
+                  className="upow-input mono"
+                  placeholder="ut21..."
+                  value={sendTo}
+                  onChange={(e) => setSendTo(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="upow-label" htmlFor="desk-send-amt">Amount (UPOW)</label>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    id="desk-send-amt"
+                    className="upow-input tabular"
+                    placeholder="0.00"
+                    value={sendAmount}
+                    onChange={(e) => setSendAmount(e.target.value)}
+                  />
+                  <button type="button" className="upow-btn" onClick={() => void handleComputeMax("send")}>
+                    Max
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" className="upow-btn primary" disabled={isWatchOnly} onClick={() => void handlePrepareSend()}>
+                  Prepare &amp; Simulate
+                </button>
+              </div>
+            </>
+          )}
+
+          {subTab === "multi" && (
+            <>
+              {multiRows.map((row, idx) => (
+                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 8 }}>
+                  <input
+                    className="upow-input mono"
+                    placeholder={`Recipient ${idx + 1} (ut21...)`}
+                    value={row.addr}
+                    onChange={(e) => {
+                      const next = [...multiRows];
+                      next[idx] = { ...next[idx], addr: e.target.value };
+                      setMultiRows(next);
+                    }}
+                  />
+                  <input
+                    className="upow-input tabular"
+                    placeholder="Amount"
+                    value={row.amt}
+                    onChange={(e) => {
+                      const next = [...multiRows];
+                      next[idx] = { ...next[idx], amt: e.target.value };
+                      setMultiRows(next);
+                    }}
+                  />
+                </div>
+              ))}
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className="upow-btn"
+                  onClick={() => setMultiRows((r) => [...r, { addr: "", amt: "" }])}
+                >
+                  Add Recipient
+                </button>
+                <button type="button" className="upow-btn primary" disabled={isWatchOnly} onClick={() => void handlePrepareMulti()}>
+                  Prepare &amp; Simulate
+                </button>
+              </div>
+            </>
+          )}
+
+          {subTab === "burn" && (
+            <>
+              <div style={{ fontSize: 13, color: "var(--warn)" }}>
+                Protocol burn permanently destroys UPOW with no recipient address. This cannot be reversed.
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="upow-input tabular"
+                  placeholder="Burn amount (UPOW)"
+                  value={burnAmount}
+                  onChange={(e) => setBurnAmount(e.target.value)}
+                />
+                <button type="button" className="upow-btn" onClick={() => void handleComputeMax("burn")}>
+                  Max
+                </button>
+              </div>
+              <div>
+                <button type="button" className="upow-btn danger" disabled={isWatchOnly} onClick={() => void handlePrepareBurn()}>
+                  Review Burn
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* Structured Human-Readable Preview (Zero Raw JSON Dumps!) */}
+          {previewSummary && (
+            <div style={{ borderTop: "1px solid var(--line-subtle)", paddingTop: 14, display: "grid", gap: 10 }}>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>Transfer Summary</div>
+              <div className="kv-grid">
+                <div className="kv-box">
+                  <div className="kv-box-label">Destination</div>
+                  <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(previewSummary.recipient)}</div>
+                </div>
+                <div className="kv-box">
+                  <div className="kv-box-label">Amount</div>
+                  <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.send_atomic), 8)} UPOW</div>
+                </div>
+                <div className="kv-box">
+                  <div className="kv-box-label">Fee</div>
+                  <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.fee_atomic), 8)} UPOW</div>
+                </div>
+                <div className="kv-box">
+                  <div className="kv-box-label">Change</div>
+                  <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.change_atomic), 8)} UPOW</div>
+                </div>
+              </div>
+              {simReport && (
+                <div style={{ fontSize: 12, color: simReport.ok === false ? "var(--bad)" : "var(--ok)" }}>
+                  Local simulation: {simReport.ok === false ? String(simReport.reason ?? "failed") : "Valid & ready to sign"}
+                </div>
+              )}
+
+              {/* DESK-12: Show passphrase input ONLY if native backend reports requires_passphrase === true */}
+              {requiresPassphrase ? (
+                <div>
+                  <label className="upow-label" htmlFor="desk-sign-pass">
+                    Wallet Password (required for this protected wallet)
+                  </label>
+                  <input
+                    id="desk-sign-pass"
+                    type="password"
+                    className="upow-input"
+                    placeholder="Enter wallet password"
+                    value={sendPass}
+                    onChange={(e) => setSendPass(e.target.value)}
+                  />
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                  Ready to sign using your auto-unlocked OS secure vault — no password prompt required.
+                </div>
+              )}
+
+              {subTab !== "burn" && (
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="upow-btn primary"
+                    disabled={signingBusy || isWatchOnly}
+                    onClick={() => void handleSignSubmit()}
+                  >
+                    {signingBusy ? "Signing…" : "Sign & Broadcast"}
+                  </button>
+                  <button
+                    type="button"
+                    className="upow-btn ghost"
+                    onClick={() => {
+                      setPreviewJson("");
+                      setPreviewSummary(null);
+                      setSimReport(null);
+                      setSendPass("");
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === "receive" && (
+        <div className="form-stack">
+          <AddressCard address={activeAcct.address} label="Public UPOW-TESTNET-2 Receive Address" />
+          <div>
+            <button
+              type="button"
+              className="upow-btn primary"
+              onClick={() => copyText(activeAcct.address, "Receive address")}
+            >
+              <Copy size={14} />
+              Copy Address
+            </button>
+          </div>
+        </div>
+      )}
+
+      {subTab === "contacts" && (
+        <div className="upow-card form-stack">
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr auto", gap: 8 }}>
+            <input className="upow-input" placeholder="Label" value={contactLabel} onChange={(e) => setContactLabel(e.target.value)} />
+            <input className="upow-input mono" placeholder="ut21..." value={contactAddr} onChange={(e) => setContactAddr(e.target.value)} />
+            <button
+              type="button"
+              className="upow-btn primary"
+              onClick={() => {
+                void callBackend("save_contact", { id: null, label: contactLabel.trim(), address: contactAddr.trim(), note: null })
+                  .then(() => {
+                    setContactLabel("");
+                    setContactAddr("");
+                    onNotify("ok", "Contact saved");
+                    onRefreshWallet();
+                  })
+                  .catch((e) => onNotify("bad", String(e)));
+              }}
+            >
+              Save
+            </button>
+          </div>
+          {contacts.length === 0 ? (
+            <div style={{ color: "var(--muted)", fontSize: 13 }}>No saved contacts yet.</div>
+          ) : (
+            <div className="upow-table-wrap">
+              <table className="upow-table">
+                <thead>
+                  <tr>
+                    <th>Label</th>
+                    <th>Address</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {contacts.map((c) => (
+                    <tr key={c.id}>
+                      <td>{c.label}</td>
+                      <td className="mono">{c.address}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="upow-btn sm danger"
+                          onClick={() => {
+                            void callBackend("delete_contact", { id: c.id })
+                              .then(() => {
+                                onNotify("info", "Contact deleted");
+                                onRefreshWallet();
+                              })
+                              .catch((e) => onNotify("bad", String(e)));
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={burnConfirmOpen}
+        title="Confirm Permanent Protocol Burn"
+        danger
+        confirmLabel="Burn Permanently"
+        body={
+          <div>
+            You are permanently destroying <strong>{burnAmount || "0"} UPOW</strong> on UPOW-TESTNET-2.
+            This action cannot be reversed.
+            {requiresPassphrase && (
+              <input
+                type="password"
+                className="upow-input"
+                style={{ marginTop: 12 }}
+                placeholder="Enter wallet password"
+                value={sendPass}
+                onChange={(e) => setSendPass(e.target.value)}
+              />
+            )}
+          </div>
+        }
+        onCancel={() => setBurnConfirmOpen(false)}
+        onConfirm={() => void handleSignSubmit()}
+      />
+    </div>
+  );
+}

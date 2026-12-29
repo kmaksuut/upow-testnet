@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "U-PoW Testnet Desktop",
+  "productName": "U-PoW Desktop",
   "version": "1.0.3",
   "identifier": "local.upow.testnet1.desktop",
   "build": {
@@ -13,9 +13,11 @@
     "windows": [
       {
         "label": "main",
-        "title": "U-PoW Node Studio",
+        "title": "U-PoW Desktop",
         "width": 1160,
         "height": 780,
+        "minWidth": 960,
+        "minHeight": 600,
         "decorations": false,
         "resizable": true
       }

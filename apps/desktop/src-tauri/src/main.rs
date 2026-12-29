@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adapter;
+mod history_store;
 mod launcher;
 mod secure_store;
 mod updater_policy;
@@ -8,6 +9,7 @@ mod wallet_manager;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use tauri::Manager;
 use tokio::sync::{Mutex, RwLock};
 
 struct AppState {
@@ -723,6 +725,177 @@ fn export_history_csv_cmd(rows: Vec<upow_wallet::HistoryCsvRow>, include_notes: 
 }
 
 #[tauri::command]
+async fn get_account_signing_capability(
+    state: tauri::State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<wallet_manager::AccountSigningCapabilityDto, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    wallet_manager::get_account_signing_capability(&data_dir, account_id.as_deref())
+}
+
+#[tauri::command]
+async fn reorder_wallet_accounts(
+    state: tauri::State<'_, AppState>,
+    ordered_ids: Vec<String>,
+) -> Result<wallet_manager::WalletAccountsViewDto, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    wallet_manager::reorder_wallet_accounts(&data_dir, &ordered_ids)
+}
+
+#[tauri::command]
+async fn fetch_wallet_balance_history(
+    state: tauri::State<'_, AppState>,
+    address: String,
+    account_id: Option<String>,
+    range: Option<String>,
+) -> Result<history_store::BalanceHistoryDto, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let wallet_id = account_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| wallet_manager::active_account_id(&data_dir));
+    let rng = range.unwrap_or_else(|| "1M".into());
+    let mut confirmed = "0".to_string();
+    let mut available = "0".to_string();
+    let mut immature = "0".to_string();
+    if let Some(cfg) = state.conn.read().await.clone() {
+        if let Ok(bal) = adapter::fetch_wallet_balance(&cfg, &address).await {
+            confirmed = bal.total_confirmed_atomic;
+            available = bal.mature_spendable_atomic;
+            immature = bal.immature_coinbase_atomic;
+        }
+        // Best-effort sync from node/explorer activity into isolated per-address SQLite history store
+        if let Ok(act) = adapter::fetch_wallet_activity(&cfg, &address, "all", 0).await {
+            if let Some(arr) = act["activity"].as_array() {
+                let mut evs = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let txid = item["txid"].as_str().unwrap_or("").to_string();
+                    if txid.is_empty() {
+                        continue;
+                    }
+                    let h = item["height"].as_u64().unwrap_or(0);
+                    let kind = item["kind"].as_str().unwrap_or("incoming").to_string();
+                    let net_i = item["net_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
+                    let rec_u = item["received_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
+                    let fee_u = item["fee_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
+                    let burn_u = item["burn_atomic"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
+                    let (received_atomic, sent_atomic, mining_reward_atomic) = match kind.as_str() {
+                        "reward" => ("0".to_string(), "0".to_string(), rec_u.max(net_i).max(0).to_string()),
+                        "outgoing" => {
+                            let gross_out = (-net_i).max(0) - fee_u - burn_u;
+                            ("0".to_string(), gross_out.max(0).to_string(), "0".to_string())
+                        }
+                        _ => (rec_u.max(net_i).max(0).to_string(), "0".to_string(), "0".to_string()),
+                    };
+                    let ts = item["timestamp"].as_u64().unwrap_or_else(|| {
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs()
+                    });
+                    evs.push(history_store::BalanceHistoryEvent {
+                        txid,
+                        block_height: h,
+                        block_id: item["block_id"].as_str().map(str::to_string),
+                        timestamp_unix: ts,
+                        kind,
+                        received_atomic,
+                        sent_atomic,
+                        mining_reward_atomic,
+                        fee_atomic: fee_u.max(0).to_string(),
+                        burn_atomic: burn_u.max(0).to_string(),
+                        delta_atomic: net_i.to_string(),
+                        is_internal_transfer: false,
+                        is_change_only: false,
+                        confirmed: item["confirmations"].as_u64().unwrap_or(0) > 0,
+                    });
+                }
+                let _ = history_store::record_balance_events(
+                    &data_dir,
+                    "default",
+                    "upow-testnet-2",
+                    &wallet_id,
+                    &address,
+                    &evs,
+                );
+            }
+        }
+    }
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    history_store::query_balance_history(
+        &data_dir,
+        "default",
+        "upow-testnet-2",
+        &wallet_id,
+        &address,
+        &rng,
+        &confirmed,
+        &available,
+        "0",
+        &immature,
+        "0",
+        now_unix,
+    )
+}
+
+#[tauri::command]
+async fn get_update_prefs(
+    state: tauri::State<'_, AppState>,
+) -> Result<updater_policy::DesktopUpdatePrefs, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    Ok(updater_policy::load_update_prefs(&data_dir))
+}
+
+#[tauri::command]
+async fn save_update_prefs(
+    state: tauri::State<'_, AppState>,
+    prefs: updater_policy::DesktopUpdatePrefs,
+) -> Result<updater_policy::DesktopUpdatePrefs, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    updater_policy::save_update_prefs(&data_dir, &prefs)?;
+    Ok(prefs)
+}
+
+#[tauri::command]
+async fn apply_desktop_update_decision(
+    state: tauri::State<'_, AppState>,
+    candidate_version: String,
+    action: updater_policy::UpdateDecisionAction,
+) -> Result<updater_policy::DesktopUpdatePrefs, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let mut prefs = updater_policy::load_update_prefs(&data_dir);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    updater_policy::apply_update_decision(&mut prefs, &candidate_version, action, now);
+    updater_policy::save_update_prefs(&data_dir, &prefs)?;
+    Ok(prefs)
+}
+
+#[tauri::command]
+async fn get_desktop_about_info(
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let node_version = match state.conn.read().await.clone() {
+        Some(cfg) => adapter::fetch_node_status(&cfg)
+            .await
+            .ok()
+            .map(|s| s.node_version),
+        None => None,
+    };
+    Ok(serde_json::json!({
+        "desktop_version": env!("CARGO_PKG_VERSION"),
+        "node_version": node_version,
+        "network": "UPOW-TESTNET-2",
+        "chain_id": upow_primitives::Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES).to_hex(),
+        "release_tag_prefix": "desktop-v",
+    }))
+}
+
+#[tauri::command]
 fn verify_updater_manifest_policy(
     candidate: updater_policy::UpdateManifestCandidate,
     active_channel: updater_policy::UpdateChannel,
@@ -738,8 +911,46 @@ fn verify_updater_manifest_policy(
     )
 }
 
+/// Pure work-area geometry clamping helper (DESK-04).
+pub fn clamp_window_to_work_area(
+    desired_w: u32,
+    desired_h: u32,
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
+    min_w: u32,
+    min_h: u32,
+) -> (i32, i32, u32, u32) {
+    let eff_min_w = min_w.min(work_w);
+    let eff_min_h = min_h.min(work_h);
+    let w = desired_w.clamp(eff_min_w, work_w.max(eff_min_w));
+    let h = desired_h.clamp(eff_min_h, work_h.max(eff_min_h));
+    let x = work_x + ((work_w.saturating_sub(w)) / 2) as i32;
+    let y = work_y + ((work_h.saturating_sub(h)) / 2) as i32;
+    (x, y, w, h)
+}
+
 fn main() {
     tauri::Builder::default()
+        .setup(|app| {
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(Some(mon)) = win.current_monitor().or_else(|_| win.primary_monitor()) {
+                    let area = mon.work_area();
+                    let scale = mon.scale_factor().max(1.0);
+                    let work_w = (area.size.width as f64 / scale).floor() as u32;
+                    let work_h = (area.size.height as f64 / scale).floor() as u32;
+                    let work_x = (area.position.x as f64 / scale).floor() as i32;
+                    let work_y = (area.position.y as f64 / scale).floor() as i32;
+                    let (x, y, w, h) = clamp_window_to_work_area(
+                        1160, 780, work_x, work_y, work_w, work_h, 960, 600,
+                    );
+                    let _ = win.set_size(tauri::LogicalSize::new(w as f64, h as f64));
+                    let _ = win.set_position(tauri::LogicalPosition::new(x as f64, y as f64));
+                }
+            }
+            Ok(())
+        })
         .manage(AppState {
             conn: Arc::new(RwLock::new(None)),
             last_plan: Arc::new(RwLock::new(None)),
@@ -763,6 +974,13 @@ fn main() {
             simulate_transfer_plan,
             export_history_csv_cmd,
             verify_updater_manifest_policy,
+            get_update_prefs,
+            save_update_prefs,
+            apply_desktop_update_decision,
+            get_desktop_about_info,
+            get_account_signing_capability,
+            reorder_wallet_accounts,
+            fetch_wallet_balance_history,
             bootstrap_local_stack,
             restart_managed_node,
             set_desktop_role,
@@ -804,4 +1022,20 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running U-PoW desktop client");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamps_window_geometry_to_small_work_area() {
+        let (x, y, w, h) = clamp_window_to_work_area(1160, 780, 0, 0, 1024, 680, 960, 600);
+        assert_eq!((w, h), (1024, 680));
+        assert_eq!((x, y), (0, 0));
+
+        let (x2, y2, w2, h2) = clamp_window_to_work_area(1160, 780, 1920, 40, 1920, 1040, 960, 600);
+        assert_eq!((w2, h2), (1160, 780));
+        assert!(x2 >= 1920 && y2 >= 40);
+    }
 }

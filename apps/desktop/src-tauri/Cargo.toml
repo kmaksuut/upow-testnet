@@ -17,6 +17,7 @@ tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "net", "tim
 hex = "0.4"
 thiserror = "2.0"
 tempfile = "3"
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
 upow-primitives = { features = ["public-testnet"], version = "1.0.3", path = "../../../crates/upow-primitives" }
 upow-crypto = { version = "1.0.3", path = "../../../crates/upow-crypto" }
 upow-consensus = { version = "1.0.3", path = "../../../crates/upow-consensus" }

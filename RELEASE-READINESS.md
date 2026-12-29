@@ -30,6 +30,9 @@
 
 > **MAINNET VERDICT: `No-go`**
 
+> [!WARNING]
+> **Tag Collision Notice (`feature/1.0.3-optimized`):** Remote tag `v1.0.3` already exists on `origin` at `59ac3f1`. Local UI/UX/updater work on branch `feature/1.0.3-optimized` has **NOT** pushed, tagged, or replaced `v1.0.3`. When the owner authorizes publishing these changes, cut a new tag (e.g. `v1.0.4` / `desktop-v1.0.4` or a pre-release `1.0.3-rc.1`) rather than overwriting `v1.0.3`. See `UI-ACCEPTANCE.md` for all 25 ledger IDs.
+
 No mainnet launch is authorized under `1.0.3`. Upgrading from `No-go` to `Eligible for separate review` requires:
 1. Independent third-party cryptographic & consensus security audit.
 2. Full Lean 4 `lake build` verification in CI with cached `.olean` dependencies and zero `sorry` axioms.

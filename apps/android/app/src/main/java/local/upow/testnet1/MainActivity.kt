@@ -273,6 +273,17 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("active_tab", activeTab)
+    }
+
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        super.onRestoreInstanceState(savedInstanceState)
+        val restored = savedInstanceState.getInt("active_tab", 0)
+        if (restored in tabPages.indices) selectTab(restored)
+    }
+
     override fun onDestroy() {
         pollActive = false
         handler.removeCallbacks(pollTask)
@@ -478,7 +489,7 @@ class MainActivity : Activity() {
                         text = label
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                        maxLines = 1
+                        maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
                         gravity = Gravity.CENTER
                         setPadding(0, dp(2), 0, 0)
