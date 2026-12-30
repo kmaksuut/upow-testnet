@@ -142,14 +142,43 @@ object AppUpdater {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun httpsGetText(url: String, timeoutMs: Int = 15_000): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "U-PoW-Android")
+    private fun openFollowingHttpsRedirects(
+        startUrl: String,
+        accept: String?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): HttpURLConnection {
+        var currentUrl = startUrl
+        for (hop in 0 until 6) {
+            require(currentUrl.startsWith("https://")) { "Refusing non-HTTPS update URL: $currentUrl" }
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                instanceFollowRedirects = false
+                if (accept != null) setRequestProperty("Accept", accept)
+                setRequestProperty("User-Agent", "U-PoW-Android")
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")?.trim()
+                conn.disconnect()
+                require(!loc.isNullOrEmpty()) { "Redirect missing Location header (HTTP $code)" }
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                continue
+            }
+            return conn
         }
+        error("Too many HTTPS redirects while fetching update.")
+    }
+
+    private fun httpsGetText(url: String, timeoutMs: Int = 15_000): String {
+        val conn = openFollowingHttpsRedirects(
+            startUrl = url,
+            accept = "application/vnd.github+json",
+            connectTimeoutMs = timeoutMs,
+            readTimeoutMs = timeoutMs,
+        )
         try {
             val code = conn.responseCode
             require(code in 200..299) { "HTTP $code fetching update metadata" }
@@ -160,13 +189,12 @@ object AppUpdater {
     }
 
     private fun httpsDownloadFile(url: String, dest: File, timeoutMs: Int = 120_000) {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 20_000
-            readTimeout = timeoutMs
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "U-PoW-Android")
-        }
+        val conn = openFollowingHttpsRedirects(
+            startUrl = url,
+            accept = null,
+            connectTimeoutMs = 20_000,
+            readTimeoutMs = timeoutMs,
+        )
         try {
             val code = conn.responseCode
             require(code in 200..299) { "HTTP $code downloading APK" }

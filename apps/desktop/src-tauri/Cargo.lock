@@ -3591,7 +3591,7 @@ dependencies = [
 
 [[package]]
 name = "upow-consensus"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "sha3",
  "thiserror 2.0.24",
@@ -3602,7 +3602,7 @@ dependencies = [
 
 [[package]]
 name = "upow-crypto"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "fips204",
  "sha3",
@@ -3613,7 +3613,7 @@ dependencies = [
 
 [[package]]
 name = "upow-desktop"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "hex",
  "rusqlite",
@@ -3633,7 +3633,7 @@ dependencies = [
 
 [[package]]
 name = "upow-ipc"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "hex",
  "rand",
@@ -3646,7 +3646,7 @@ dependencies = [
 
 [[package]]
 name = "upow-pow"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "argon2",
  "thiserror 2.0.24",
@@ -3656,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "upow-primitives"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "hex",
  "thiserror 2.0.24",
@@ -3664,7 +3664,7 @@ dependencies = [
 
 [[package]]
 name = "upow-wallet"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "aes-gcm",
  "argon2",

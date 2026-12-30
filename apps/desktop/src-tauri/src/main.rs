@@ -1237,16 +1237,22 @@ async fn get_desktop_about_info(
 fn curl_https_get_text(url: &str, timeout_secs: u64) -> Result<String, String> {
     let cur_ver = env!("CARGO_PKG_VERSION");
     let ua = format!("U-PoW-Desktop/{cur_ver}");
-    let output = std::process::Command::new("curl.exe")
-        .args([
-            "--proto", "=https",
-            "--tlsv1.2",
-            "-fsSL",
-            "--max-time", &timeout_secs.to_string(),
-            "-A", &ua,
-            "-H", "Accept: application/vnd.github+json",
-            url,
-        ])
+    let mut cmd = std::process::Command::new("curl.exe");
+    cmd.args([
+        "--proto", "=https",
+        "--tlsv1.2",
+        "-fsSL",
+        "--max-time", &timeout_secs.to_string(),
+        "-A", &ua,
+        "-H", "Accept: application/vnd.github+json",
+        url,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = cmd
         .output()
         .map_err(|e| format!("failed to run curl.exe: {e}"))?;
     if !output.status.success() {
@@ -1258,16 +1264,22 @@ fn curl_https_get_text(url: &str, timeout_secs: u64) -> Result<String, String> {
 fn curl_https_download_file(url: &str, dest: &std::path::Path, timeout_secs: u64) -> Result<(), String> {
     let cur_ver = env!("CARGO_PKG_VERSION");
     let ua = format!("U-PoW-Desktop/{cur_ver}");
-    let output = std::process::Command::new("curl.exe")
-        .args([
-            "--proto", "=https",
-            "--tlsv1.2",
-            "-fsSL",
-            "--max-time", &timeout_secs.to_string(),
-            "-A", &ua,
-            "-o", &dest.to_string_lossy(),
-            url,
-        ])
+    let mut cmd = std::process::Command::new("curl.exe");
+    cmd.args([
+        "--proto", "=https",
+        "--tlsv1.2",
+        "-fsSL",
+        "--max-time", &timeout_secs.to_string(),
+        "-A", &ua,
+        "-o", &dest.to_string_lossy(),
+        url,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = cmd
         .output()
         .map_err(|e| format!("failed to run curl.exe: {e}"))?;
     if !output.status.success() {
@@ -1570,5 +1582,44 @@ mod tests {
         let (x2, y2, w2, h2) = clamp_window_to_work_area(1160, 780, 1920, 40, 1920, 1040, 960, 600);
         assert_eq!((w2, h2), (1160, 780));
         assert!(x2 >= 1920 && y2 >= 40);
+    }
+
+    #[test]
+    fn all_build_rs_commands_allowed_in_default_capability() {
+        let build_rs = include_str!("../build.rs");
+        let cap_json = include_str!("../capabilities/default.json");
+        let cap: serde_json::Value =
+            serde_json::from_str(cap_json).expect("valid capabilities/default.json");
+        let perms: std::collections::HashSet<&str> = cap["permissions"]
+            .as_array()
+            .expect("permissions array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        let start = build_rs
+            .find(".commands(&[")
+            .expect("commands list in build.rs");
+        let slice = &build_rs[start..];
+        let end = slice.find("])").expect("end of commands list in build.rs");
+        let list_src = &slice[..end];
+        let mut missing = Vec::new();
+        let mut count = 0usize;
+        let mut rest = list_src;
+        while let Some(q1) = rest.find('"') {
+            rest = &rest[q1 + 1..];
+            let q2 = rest.find('"').expect("closing quote");
+            let cmd = &rest[..q2];
+            rest = &rest[q2 + 1..];
+            count += 1;
+            let expected_perm = format!("allow-{}", cmd.replace('_', "-"));
+            if !perms.contains(expected_perm.as_str()) && !perms.contains(format!("allow-{cmd}").as_str()) {
+                missing.push(cmd.to_string());
+            }
+        }
+        assert!(count >= 60, "expected >= 60 commands, parsed {count}");
+        assert!(
+            missing.is_empty(),
+            "commands missing from capabilities/default.json: {missing:?}"
+        );
     }
 }
