@@ -231,6 +231,42 @@ pub enum NodeError {
     Stopped,
 }
 
+pub const HEALTH_SCHEMA_V1: &str = "upow-health-v1";
+pub const PEER_PING_INTERVAL: Duration = Duration::from_secs(30);
+pub const PEER_PING_DEADLINE: Duration = Duration::from_secs(10);
+pub const PEER_CHAIN_CHECK_INTERVAL: Duration = Duration::from_secs(45);
+pub const PEER_FRESH_WINDOW: Duration = Duration::from_secs(180);
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TransportLivenessView {
+    pub connected_peers: usize,
+    pub responsive_peers: usize,
+    pub last_pong_unix: Option<u64>,
+    pub last_pong_age_ms: Option<u64>,
+    pub last_chain_check_unix: Option<u64>,
+    pub last_chain_check_age_ms: Option<u64>,
+    pub last_accepted_block_unix: Option<u64>,
+    pub chain_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HealthContractV1 {
+    pub schema: String,
+    pub read_ready: bool,
+    pub tx_ready: bool,
+    pub work_ready: bool,
+    pub stale: bool,
+    pub stale_reason: String,
+    pub recovery_hint: String,
+    pub observation_confidence: String,
+    pub local_storage_health: String,
+    pub candidate_diverged: bool,
+    pub archive_coverage: String,
+    pub clock_skew_secs: Option<i64>,
+    pub transport_liveness: TransportLivenessView,
+    pub build_version: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeStatusView {
     pub network: String,
@@ -274,6 +310,16 @@ pub struct NodeStatusView {
     #[serde(default)]
     pub last_fresh_contact_unix: Option<u64>,
     #[serde(default)]
+    pub last_transport_pong_unix: Option<u64>,
+    #[serde(default)]
+    pub last_chain_check_unix: Option<u64>,
+    #[serde(default)]
+    pub last_accepted_block_unix: Option<u64>,
+    #[serde(default)]
+    pub responsive_peer_count: usize,
+    #[serde(default)]
+    pub chain_agreement_evidence: String,
+    #[serde(default)]
     pub storage_health: String,
     #[serde(default)]
     pub stalled: bool,
@@ -283,6 +329,8 @@ pub struct NodeStatusView {
     pub daa_elapsed_secs: u64,
     #[serde(default)]
     pub daa_mtp_secs: u64,
+    #[serde(default)]
+    pub health: HealthContractV1,
 }
 
 /// Authoritative backend rolling wall-clock network hashrate view (Section 8).
@@ -718,6 +766,7 @@ struct NetShared {
     registry: Mutex<PeerRegistry>,
     peers: Mutex<HashMap<PeerId, PeerConnHandle>>,
     in_flight_blocks: Mutex<HashMap<Hash384, (PeerId, Instant)>>,
+    in_flight_headers: Mutex<HashMap<(PeerId, u64), Instant>>,
     req_seq: AtomicU64,
     shutdown: AtomicBool,
     shutdown_notify: Notify,
@@ -726,6 +775,20 @@ struct NetShared {
 impl NetShared {
     fn next_req_id(&self) -> u64 {
         self.req_seq.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn record_get_headers_req(&self, pid: PeerId, req_id: u64) {
+        let now = Instant::now();
+        let mut inflight = self.in_flight_headers.lock().unwrap_or_else(|e| e.into_inner());
+        inflight.retain(|_, sent| now.saturating_duration_since(*sent) < Duration::from_secs(60));
+        if inflight.len() < 1024 {
+            inflight.insert((pid, req_id), now);
+        }
+    }
+
+    fn take_get_headers_req(&self, pid: PeerId, req_id: u64) -> bool {
+        let mut inflight = self.in_flight_headers.lock().unwrap_or_else(|e| e.into_inner());
+        inflight.remove(&(pid, req_id)).is_some()
     }
 
     fn peer_count(&self) -> usize {
@@ -883,6 +946,7 @@ impl RunningNode {
             registry: Mutex::new(registry),
             peers: Mutex::new(HashMap::new()),
             in_flight_blocks: Mutex::new(HashMap::new()),
+            in_flight_headers: Mutex::new(HashMap::new()),
             req_seq: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
             shutdown_notify: Notify::new(),
@@ -981,6 +1045,43 @@ impl RunningNode {
             }
         });
 
+        // Periodic ping liveness challenge loop (bounded per-peer state + jitter).
+        // Matched Pong proves transport responsiveness without requiring new blocks.
+        let ping_net = Arc::clone(&net);
+        tokio::spawn(async move {
+            let mut rr = 0usize;
+            loop {
+                let jitter_ms = (rand::rngs::OsRng.next_u64() % 4000) as u64;
+                tokio::select! {
+                    _ = ping_net.shutdown_notify.notified() => break,
+                    _ = tokio::time::sleep(PEER_PING_INTERVAL + Duration::from_millis(jitter_ms)) => {
+                        let now_i = Instant::now();
+                        let timed_out = ping_net
+                            .registry
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .timed_out_ping_peers(now_i, PEER_PING_DEADLINE);
+                        for bad_pid in timed_out {
+                            if let Some(h) = ping_net.peers.lock().unwrap_or_else(|e| e.into_inner()).get(&bad_pid) {
+                                h.close.send_replace(true);
+                            }
+                        }
+                        let pids = ping_net.peer_ids();
+                        for pid in pids {
+                            let tok = rand::rngs::OsRng.next_u64();
+                            ping_net
+                                .registry
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .issue_ping(pid, tok, now_i);
+                            ping_net.send_to(&pid, NetMessage::Ping(tok));
+                        }
+                        rr = rr.wrapping_add(1);
+                    }
+                }
+            }
+        });
+
         // Periodic header/body sync loop
         let sync_handle = handle.clone();
         let sync_net = Arc::clone(&net);
@@ -999,13 +1100,17 @@ impl RunningNode {
                         let pid = pids[rr % pids.len()];
                         rr = rr.wrapping_add(1);
                         if let Ok(locator) = sync_handle.build_locator().await {
-                            sync_net.send_to(
-                                &pid,
-                                NetMessage::GetHeaders {
-                                    locator,
-                                    stop_id: Hash384::ZERO,
-                                },
-                            );
+                            let req_id = sync_net.next_req_id();
+                            sync_net.record_get_headers_req(pid, req_id);
+                            if let Some(h) = sync_net.peers.lock().unwrap_or_else(|e| e.into_inner()).get(&pid) {
+                                let _ = h.tx.try_send(Envelope {
+                                    req_id,
+                                    msg: NetMessage::GetHeaders {
+                                        locator,
+                                        stop_id: Hash384::ZERO,
+                                    },
+                                });
+                            }
                         }
                         match sync_handle.plan_body_sync().await {
                             Ok(BodySyncPlan::NeedBodies {
@@ -1237,21 +1342,138 @@ impl NodeHandle {
 
     pub async fn status(&self) -> Result<NodeStatusView, NodeError> {
         let peer_count = self.net.peer_count();
-        let (active_nodes_count, best_peer_work_hex, last_fresh_contact_unix) = {
+        let now_i = Instant::now();
+        let (
+            active_nodes_count,
+            best_peer_work_hex,
+            last_fresh_contact_unix,
+            last_transport_pong_unix,
+            last_pong_age_ms,
+            last_chain_check_unix,
+            last_chain_check_age_ms,
+            last_accepted_block_unix,
+            responsive_peer_count,
+            chain_evidence,
+            has_fresh_chain,
+            clock_skew_secs,
+        ) = {
             let reg = self.net.registry.lock().unwrap_or_else(|e| e.into_inner());
             (
                 reg.peer_count(),
                 hex::encode(reg.best_peer_work().to_be_bytes_64()),
                 reg.last_fresh_contact_unix(),
+                reg.last_transport_pong_unix(),
+                reg.last_transport_pong_age_ms(now_i),
+                reg.last_chain_check_unix(),
+                reg.last_chain_check_age_ms(now_i),
+                reg.last_accepted_block_unix(),
+                reg.responsive_peer_count(now_i, PEER_FRESH_WINDOW),
+                reg.best_chain_evidence().as_str().to_string(),
+                reg.has_fresh_chain_agreement(now_i, PEER_FRESH_WINDOW),
+                reg.max_abs_clock_skew_secs(),
             )
         };
         let mut view = self
             .send_cmd(|reply| ActorCmd::Status { peer_count, reply })
             .await?;
+        let candidate_diverged = view
+            .candidate_header_tip
+            .as_ref()
+            .is_some_and(|c| c.id != view.active_tip.id);
+        let read_ready = view.ready && !view.poisoned;
+        let peer_responsive = responsive_peer_count > 0;
+        let skew_bad = clock_skew_secs.is_some_and(|s| s.unsigned_abs() > 300);
+        let (stale, stale_reason, recovery_hint, observation_confidence) = if !read_ready {
+            (
+                true,
+                "storage_unhealthy".to_string(),
+                "Inspect local database health and restart node if quarantined.".to_string(),
+                "degraded".to_string(),
+            )
+        } else if peer_count == 0 {
+            (
+                true,
+                "no_peers".to_string(),
+                "No validator peers connected; serving read-only local snapshot.".to_string(),
+                "isolated_local_only".to_string(),
+            )
+        } else if candidate_diverged {
+            (
+                true,
+                "candidate_diverged".to_string(),
+                "Syncing a higher-work candidate branch; wait for convergence.".to_string(),
+                "degraded".to_string(),
+            )
+        } else if !peer_responsive {
+            (
+                true,
+                "peer_unresponsive".to_string(),
+                "Connected peer did not answer recent Ping challenge.".to_string(),
+                "isolated_local_only".to_string(),
+            )
+        } else if !has_fresh_chain {
+            (
+                true,
+                "chain_check_stale".to_string(),
+                "Peer answers transport Ping but has not confirmed chain agreement recently.".to_string(),
+                "transport_only".to_string(),
+            )
+        } else if skew_bad {
+            (
+                true,
+                "clock_skew_invalid".to_string(),
+                "Verify local system UTC clock against peer time advisory.".to_string(),
+                "transport_only".to_string(),
+            )
+        } else {
+            (
+                false,
+                "fresh".to_string(),
+                "Healthy peer agreement.".to_string(),
+                "verified_peer_agreement".to_string(),
+            )
+        };
+        let tx_ready = read_ready && !candidate_diverged && peer_responsive;
+        let work_ready = read_ready && !candidate_diverged && peer_responsive && has_fresh_chain && !skew_bad;
+        let archive_coverage = if view.archive_enabled && view.pruned_below_height == 0 {
+            "full_archive".to_string()
+        } else {
+            format!("pruned_below_{}", view.pruned_below_height)
+        };
         view.active_nodes_count = active_nodes_count;
         view.active_nodes_scope = "directly_connected_excluding_self".into();
         view.best_peer_work_hex = best_peer_work_hex;
         view.last_fresh_contact_unix = last_fresh_contact_unix;
+        view.last_transport_pong_unix = last_transport_pong_unix;
+        view.last_chain_check_unix = last_chain_check_unix;
+        view.last_accepted_block_unix = last_accepted_block_unix;
+        view.responsive_peer_count = responsive_peer_count;
+        view.chain_agreement_evidence = chain_evidence.clone();
+        view.health = HealthContractV1 {
+            schema: HEALTH_SCHEMA_V1.into(),
+            read_ready,
+            tx_ready,
+            work_ready,
+            stale,
+            stale_reason,
+            recovery_hint,
+            observation_confidence,
+            local_storage_health: view.storage_health.clone(),
+            candidate_diverged,
+            archive_coverage,
+            clock_skew_secs,
+            transport_liveness: TransportLivenessView {
+                connected_peers: peer_count,
+                responsive_peers: responsive_peer_count,
+                last_pong_unix: last_transport_pong_unix,
+                last_pong_age_ms,
+                last_chain_check_unix,
+                last_chain_check_age_ms,
+                last_accepted_block_unix,
+                chain_evidence,
+            },
+            build_version: env!("CARGO_PKG_VERSION").into(),
+        };
         Ok(view)
     }
 
@@ -1720,8 +1942,10 @@ async fn run_peer(
         locator = node.build_locator() => locator.ok(),
     };
     if let Some(locator) = locator {
+        let req_id = node.net.next_req_id();
+        node.net.record_get_headers_req(peer_id, req_id);
         let _ = out_tx.try_send(Envelope {
-            req_id: node.net.next_req_id(),
+            req_id,
             msg: NetMessage::GetHeaders {
                 locator,
                 stop_id: Hash384::ZERO,
@@ -1741,7 +1965,15 @@ async fn run_peer(
                             msg: NetMessage::Pong(tok),
                         });
                     }
-                    NetMessage::Pong(_) | NetMessage::Hello(_) => {}
+                    NetMessage::Pong(tok) => {
+                        let _ = node
+                            .net
+                            .registry
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .record_pong(peer_id, tok, Instant::now(), unix_now_secs());
+                    }
+                    NetMessage::Hello(_) => {}
                     NetMessage::GetHeaders { locator, stop_id } => {
                         if let Ok(resp) = node.handle_get_headers(locator, stop_id).await {
                             let _ = out_tx.try_send(Envelope {
@@ -1751,14 +1983,31 @@ async fn run_peer(
                         }
                     }
                     NetMessage::Headers(hdrs) => {
+                        let matched_req = node.net.take_get_headers_req(peer_id, env.req_id);
                         if hdrs.is_empty() {
+                            // Compatible empty Headers ONLY counts as quiet-chain agreement when matched
+                            // to our in-flight GetHeaders request ID (never unsolicited empty frames).
+                            if matched_req {
+                                node.net
+                                    .registry
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_chain_check_agreement(peer_id, Instant::now(), unix_now_secs(), true);
+                            }
                             continue;
                         }
                         if let Ok((new_ids, full_batch)) = node.admit_headers(hdrs, peer_id).await {
+                            node.net
+                                .registry
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .record_chain_check_agreement(peer_id, Instant::now(), unix_now_secs(), false);
                             if full_batch {
                                 if let Ok(loc) = node.build_locator().await {
+                                    let req_id = node.net.next_req_id();
+                                    node.net.record_get_headers_req(peer_id, req_id);
                                     let _ = out_tx.try_send(Envelope {
-                                        req_id: node.net.next_req_id(),
+                                        req_id,
                                         msg: NetMessage::GetHeaders {
                                             locator: loc,
                                             stop_id: Hash384::ZERO,
@@ -1800,13 +2049,20 @@ async fn run_peer(
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .remove(&block_id);
-                        node.net
-                            .registry
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .record_peer_contact(peer_id, None, unix_now_secs());
+                        // NEVER update fresh peer contact before `ingest_block` validates the block!
                         match node.ingest_block(block_id, raw_block).await {
                             Ok(Some(hdr)) => {
+                                node.net
+                                    .registry
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_validated_block_from_peer(
+                                        peer_id,
+                                        hdr.height,
+                                        upow_primitives::U512::ZERO,
+                                        Instant::now(),
+                                        unix_now_secs(),
+                                    );
                                 node.net.broadcast_except(Some(peer_id), NetMessage::Headers(vec![hdr]));
                             }
                             Ok(None) => {}
@@ -2242,11 +2498,17 @@ fn store_actor_loop(
                     active_nodes_scope: "directly_connected_excluding_self".into(),
                     best_peer_work_hex: String::new(),
                     last_fresh_contact_unix: None,
+                    last_transport_pong_unix: None,
+                    last_chain_check_unix: None,
+                    last_accepted_block_unix: None,
+                    responsive_peer_count: 0,
+                    chain_agreement_evidence: "none".into(),
                     storage_health,
                     stalled,
                     target_block_spacing_secs: upow_primitives::TARGET_BLOCK_SPACING_SECS.max(1) as u64,
                     daa_elapsed_secs: store.tip().daa_clock.elapsed_secs,
                     daa_mtp_secs: store.tip().daa_clock.mtp_secs,
+                    health: HealthContractV1::default(),
                 }));
             }
             ActorCmd::ChainTip { reply } => {

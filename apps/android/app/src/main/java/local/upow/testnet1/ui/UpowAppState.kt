@@ -26,10 +26,13 @@ import local.upow.testnet1.data.PreparedTransferDraft
 import local.upow.testnet1.data.TransferMode
 import local.upow.testnet1.data.TransferReceiptState
 import local.upow.testnet1.data.WalletAccountItem
+import local.upow.testnet1.data.WalletDataState
 import local.upow.testnet1.data.WatchOnlyStore
 import local.upow.testnet1.data.formatUpowAtomic
 import local.upow.testnet1.data.isAllowedGatewayUrl
 import local.upow.testnet1.data.mergeAndDeduplicateActivity
+import local.upow.testnet1.data.validateBalanceSnapshotFields
+import java.util.concurrent.atomic.AtomicBoolean
 import local.upow.testnet1.miner.MinerController
 import local.upow.testnet1.notifications.UpowNotifier
 import org.json.JSONArray
@@ -94,6 +97,7 @@ class UpowAppState(private val appContext: Context) {
     private var readEpoch = 0
     private var readInFlight = false
     private var readQueued = false
+    private val createImportLock = AtomicBoolean(false)
     private val baselineNotifiedAccounts = HashSet<String>()
     private val knownIncomingTxids = HashMap<String, MutableSet<String>>()
     private var nextMultiId = 3
@@ -101,6 +105,73 @@ class UpowAppState(private val appContext: Context) {
     private fun walletsDir(): File = File(appContext.filesDir, "wallets")
 
     private fun activePrefs() = appContext.getSharedPreferences("upow_ui_prefs", Context.MODE_PRIVATE)
+    private fun cachePrefs() = appContext.getSharedPreferences("upow_balance_cache_v1", Context.MODE_PRIVATE)
+
+    private fun cacheKey(ownerHex: String): String =
+        "$EXPECTED_CHAIN_ID:${EXPECTED_GENESIS_ID.take(16)}:${ownerHex.lowercase()}"
+
+    private fun saveBalanceCache(ownerHex: String, b: BalanceBreakdown) {
+        if (!b.isLoaded) return
+        val obj = JSONObject()
+            .put("chain_id", EXPECTED_CHAIN_ID)
+            .put("genesis_id", EXPECTED_GENESIS_ID)
+            .put("owner_hex", ownerHex.lowercase())
+            .put("total_atomic", b.totalAtomic.toString())
+            .put("spendable_atomic", b.spendableAtomic.toString())
+            .put("immature_atomic", b.immatureAtomic.toString())
+            .put("tip_height", b.tipHeight)
+            .put("tip_id", b.tipId)
+            .put("source_node_id", b.sourceNodeId)
+            .put("source_role", b.sourceRole)
+            .put("fetched_at_utc", b.fetchedAtUtc)
+        cachePrefs().edit().putString(cacheKey(ownerHex), obj.toString()).apply()
+    }
+
+    private fun loadBalanceCache(acct: WalletAccountItem): BalanceBreakdown? = runCatching {
+        val raw = cachePrefs().getString(cacheKey(acct.ownerHex), null) ?: return null
+        val obj = JSONObject(raw)
+        val parsed = validateBalanceSnapshotFields(
+            expectedOwnerHex = acct.ownerHex,
+            ownerHex = obj.optString("owner_hex"),
+            chainId = obj.optString("chain_id"),
+            genesisId = obj.optString("genesis_id"),
+            totalStr = obj.optString("total_atomic"),
+            spendableStr = obj.optString("spendable_atomic"),
+            immatureStr = obj.optString("immature_atomic"),
+            tipHeight = obj.optLong("tip_height", -1L),
+            tipId = obj.optString("tip_id"),
+            stale = true,
+            staleReason = "cached_snapshot",
+            sourceNodeId = obj.optString("source_node_id", "cache"),
+            sourceRole = obj.optString("source_role", "local_cache"),
+            fetchedAtUtc = obj.optString("fetched_at_utc", "—"),
+            observationConfidence = "cached_unverified",
+            recoveryHint = "Showing last verified balance while refreshing.",
+        )
+        if (!parsed.ok) return null
+        val lockedBi = if (acct.isWatchOnly) BigInteger.ZERO
+        else TxJournalStore.pendingOutgoingTotal(appContext, EXPECTED_CHAIN_ID, acct.id).min(parsed.spendableAtomic)
+        BalanceBreakdown(
+            availableAtomic = parsed.spendableAtomic.subtract(lockedBi),
+            spendableAtomic = parsed.spendableAtomic,
+            immatureAtomic = parsed.immatureAtomic,
+            lockedAtomic = lockedBi,
+            totalAtomic = parsed.totalAtomic,
+            tipHeight = parsed.tipHeight,
+            tipId = parsed.tipId,
+            sourceNodeId = parsed.sourceNodeId,
+            sourceRole = parsed.sourceRole,
+            fetchedAtUtc = parsed.fetchedAtUtc,
+            staleReason = parsed.staleReason,
+            observationConfidence = parsed.observationConfidence,
+            recoveryHint = parsed.recoveryHint,
+            dataState = WalletDataState.STALE_CACHED,
+            canSpend = false,
+            isLoaded = true,
+            isStale = true,
+            error = null,
+        )
+    }.getOrNull()
 
     fun bootstrap() {
         runCatching { WalletKeyProtector.reconcileOrphanedPending(appContext) }
@@ -345,12 +416,14 @@ class UpowAppState(private val appContext: Context) {
             readInFlight = false
             readQueued = false
         }
+        val activeAcct = withActive.firstOrNull { it.id == nextActiveId }
+        val cachedBal = if (activeChanged && activeAcct != null) loadBalanceCache(activeAcct) else null
         _ui.update {
             it.copy(
                 accounts = withActive,
                 activeAccountId = nextActiveId,
                 watchOnlyCount = watchItems.size,
-                balance = if (activeChanged) BalanceBreakdown() else it.balance,
+                balance = if (activeChanged) (cachedBal ?: BalanceBreakdown()) else it.balance,
                 activity = if (activeChanged) emptyList() else it.activity,
                 pendingDraft = if (activeChanged) null else it.pendingDraft,
                 latestReceipt = if (activeChanged) null else it.latestReceipt,
@@ -369,11 +442,12 @@ class UpowAppState(private val appContext: Context) {
         readEpoch++
         readInFlight = false
         readQueued = false
+        val cachedBal = loadBalanceCache(target)
         _ui.update { s ->
             s.copy(
                 activeAccountId = id,
                 accounts = s.accounts.map { it.copy(isActive = it.id == id) },
-                balance = BalanceBreakdown(),
+                balance = cachedBal ?: BalanceBreakdown(),
                 activity = emptyList(),
                 pendingDraft = null,
                 latestReceipt = null,
@@ -390,8 +464,13 @@ class UpowAppState(private val appContext: Context) {
     }
 
     fun createAccount(label: String, manualPass: String, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
-        if (_ui.value.walletBusy) return
+        if (!createImportLock.compareAndSet(false, true)) return
+        if (_ui.value.walletBusy) {
+            createImportLock.set(false)
+            return
+        }
         if (manualPass.isNotEmpty() && manualPass.length < 8) {
+            createImportLock.set(false)
             onDone(false, "Use at least 8 characters or leave blank for Android Keystore.")
             return
         }
@@ -416,6 +495,7 @@ class UpowAppState(private val appContext: Context) {
                 out
             }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "create failed").toString() }
             mainHandler.post {
+                createImportLock.set(false)
                 _ui.update { it.copy(walletBusy = false) }
                 val parsed = runCatching { JSONObject(resRaw) }.getOrNull()
                 if (parsed?.optBoolean("ok") == true) {
@@ -484,8 +564,15 @@ class UpowAppState(private val appContext: Context) {
         _ui.update { it.copy(isRefreshing = true, historyLoading = it.activity.isEmpty()) }
 
         Thread {
-            val res = runCatching {
-                GatewayClient.get("$base/api/wallet/${acct.ownerHex}/summary", tok, connectMs = 4500, readMs = 5500)
+            // Bounded retry (up to 3 attempts) on HTTP 409 pinned_state_moved
+            var res: Result<Pair<Int, String>> = Result.failure(IllegalStateException("no attempt"))
+            for (attempt in 0 until 3) {
+                res = runCatching {
+                    GatewayClient.get("$base/api/wallet/${acct.ownerHex}/summary", tok, connectMs = 4500, readMs = 5500)
+                }
+                val code = res.getOrNull()?.first ?: -1
+                if (code != 409) break
+                if (attempt < 2) runCatching { Thread.sleep(250L * (attempt + 1)) }
             }
             mainHandler.post {
                 readInFlight = false
@@ -498,52 +585,76 @@ class UpowAppState(private val appContext: Context) {
                 }
                 val pair = res.getOrNull()
                 if (pair == null || pair.first !in 200..299) {
-                    val msg = when {
-                        pair?.first == 401 || pair?.first == 403 -> "Gateway read access denied."
-                        pair?.first == 404 -> "Wallet API unavailable on gateway."
-                        pair != null -> "Gateway returned HTTP ${pair.first}."
-                        else -> "Gateway unreachable. Check internet connection."
+                    val (dState, msg) = when {
+                        pair?.first == 401 || pair?.first == 403 -> WalletDataState.PROVIDER_OUTAGE to "Gateway read access denied."
+                        pair?.first == 404 -> WalletDataState.PROVIDER_OUTAGE to "Wallet API unavailable on gateway."
+                        pair != null -> WalletDataState.PROVIDER_OUTAGE to "Gateway returned HTTP ${pair.first}."
+                        else -> WalletDataState.OFFLINE to "Gateway unreachable. Showing last cached balance if available."
                     }
                     _ui.update {
                         it.copy(
                             isRefreshing = false,
                             historyLoading = false,
-                            balance = it.balance.copy(isStale = true, error = msg),
+                            balance = it.balance.copy(
+                                isStale = true,
+                                canSpend = false,
+                                dataState = if (it.balance.isLoaded) WalletDataState.STALE_CACHED else dState,
+                                error = msg,
+                            ),
                         )
                     }
                     return@post
                 }
                 val body = runCatching { JSONObject(pair.second) }.getOrNull()
                 val bal = body?.optJSONObject("balance")
-                val totalBi = bal?.optString("total_atomic", "")?.toBigIntegerOrNull()
-                val spendBi = bal?.optString("spendable_atomic", "")?.toBigIntegerOrNull()
-                val immBi = bal?.optString("immature_atomic", "")?.toBigIntegerOrNull()
                 val tipObj = body?.optJSONObject("active_tip")
-                val tipH = tipObj?.optLong("height", -1L) ?: -1L
-                val tipId = tipObj?.optString("id", "").orEmpty()
-                if (body == null || bal == null || body.optBoolean("stale", true) ||
-                    body.optString("owner_hex") != acct.ownerHex ||
-                    body.optString("chain_id") != EXPECTED_CHAIN_ID ||
-                    body.optString("genesis_id") != EXPECTED_GENESIS_ID ||
-                    totalBi == null || spendBi == null || immBi == null ||
-                    tipH < 0 || !tipId.matches(Regex("[0-9a-fA-F]{96}")) ||
-                    spendBi > totalBi || totalBi.subtract(spendBi) != immBi
-                ) {
+                val parsed = validateBalanceSnapshotFields(
+                    expectedOwnerHex = acct.ownerHex,
+                    ownerHex = body?.optString("owner_hex"),
+                    chainId = body?.optString("chain_id"),
+                    genesisId = body?.optString("genesis_id"),
+                    totalStr = bal?.optString("total_atomic"),
+                    spendableStr = bal?.optString("spendable_atomic"),
+                    immatureStr = bal?.optString("immature_atomic"),
+                    tipHeight = tipObj?.optLong("height", -1L) ?: -1L,
+                    tipId = tipObj?.optString("id"),
+                    stale = body?.optBoolean("stale", true) ?: true,
+                    staleReason = body?.optString("stale_reason", "").orEmpty(),
+                    sourceNodeId = body?.optString("source_node_id", "gateway").orEmpty(),
+                    sourceRole = body?.optString("source_role", "remote").orEmpty(),
+                    fetchedAtUtc = body?.optString("fetched_at_utc", "—").orEmpty(),
+                    observationConfidence = body?.optString("observation_confidence", "").orEmpty(),
+                    recoveryHint = body?.optString("recovery_hint", "").orEmpty(),
+                )
+                if (body == null || bal == null || !parsed.ok) {
                     _ui.update {
                         it.copy(
                             isRefreshing = false,
                             historyLoading = false,
-                            balance = it.balance.copy(isStale = true, error = "Invalid gateway balance response."),
+                            balance = it.balance.copy(
+                                isStale = true,
+                                canSpend = false,
+                                dataState = if (it.balance.isLoaded) WalletDataState.STALE_CACHED else parsed.dataState,
+                                error = parsed.error ?: "Invalid gateway balance response.",
+                            ),
                         )
                     }
                     return@post
                 }
+                val totalBi = parsed.totalAtomic
+                val spendBi = parsed.spendableAtomic
+                val immBi = parsed.immatureAtomic
+                val tipH = parsed.tipHeight
+                val tipId = parsed.tipId
                 val lockedBi = if (acct.isWatchOnly) {
                     BigInteger.ZERO
                 } else {
                     TxJournalStore.pendingOutgoingTotal(appContext, EXPECTED_CHAIN_ID, acct.id).min(spendBi)
                 }
                 val availBi = spendBi.subtract(lockedBi)
+                val staleNotice = if (parsed.stale) {
+                    "Read-only snapshot (${parsed.staleReason.ifBlank { "stale" }}). Spending paused until peer agreement recovers."
+                } else null
                 val breakdown = BalanceBreakdown(
                     availableAtomic = availBi,
                     spendableAtomic = spendBi,
@@ -552,13 +663,19 @@ class UpowAppState(private val appContext: Context) {
                     totalAtomic = totalBi,
                     tipHeight = tipH,
                     tipId = tipId,
-                    sourceNodeId = body.optString("source_node_id", "gateway"),
-                    sourceRole = body.optString("source_role", "remote"),
-                    fetchedAtUtc = body.optString("fetched_at_utc", "—"),
+                    sourceNodeId = parsed.sourceNodeId,
+                    sourceRole = parsed.sourceRole,
+                    fetchedAtUtc = parsed.fetchedAtUtc,
+                    staleReason = parsed.staleReason,
+                    observationConfidence = parsed.observationConfidence,
+                    recoveryHint = parsed.recoveryHint,
+                    dataState = parsed.dataState,
+                    canSpend = !parsed.stale && !acct.isWatchOnly,
                     isLoaded = true,
-                    isStale = false,
-                    error = null,
+                    isStale = parsed.stale,
+                    error = staleNotice,
                 )
+                saveBalanceCache(acct.ownerHex, breakdown)
 
                 val page = body.optJSONObject("recent_activity")?.takeIf {
                     it.optString("owner") == acct.ownerHex &&
@@ -1060,11 +1177,14 @@ class UpowAppState(private val appContext: Context) {
     }
 
     fun importBackup(rawCodeOrJson: String, recoveryPass: String, label: String, localPass: String) {
+        if (!createImportLock.compareAndSet(false, true)) return
         if (rawCodeOrJson.isBlank() || recoveryPass.isBlank()) {
+            createImportLock.set(false)
             postMessage("Recovery code/file and password are required.")
             return
         }
         if (localPass.isNotEmpty() && localPass.length < 8) {
+            createImportLock.set(false)
             postMessage("Local password must be at least 8 characters.")
             return
         }
@@ -1097,6 +1217,7 @@ class UpowAppState(private val appContext: Context) {
                 }
             }
             mainHandler.post {
+                createImportLock.set(false)
                 _ui.update { it.copy(walletBusy = false) }
                 if (parsed?.optBoolean("ok") == true) {
                     val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()

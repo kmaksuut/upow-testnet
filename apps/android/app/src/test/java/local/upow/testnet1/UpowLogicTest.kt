@@ -8,6 +8,11 @@ import local.upow.testnet1.data.formatUpowAtomic
 import local.upow.testnet1.data.groupActivitiesByDate
 import local.upow.testnet1.data.isAllowedGatewayUrl
 import local.upow.testnet1.data.mergeAndDeduplicateActivity
+import local.upow.testnet1.data.EXPECTED_CHAIN_ID
+import local.upow.testnet1.data.EXPECTED_GENESIS_ID
+import local.upow.testnet1.data.WalletDataState
+import local.upow.testnet1.data.parseStrictNonNegativeBigInt
+import local.upow.testnet1.data.validateBalanceSnapshotFields
 import local.upow.testnet1.qr.QrCodeBitmap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,5 +120,74 @@ class UpowLogicTest {
         assertEquals(128 * 128, mat.size)
         val darkCount = mat.count { it }
         assertTrue("Expected non-trivial QR dark modules, got $darkCount", darkCount in 2000..14000)
+    }
+
+    @Test
+    fun parsesStaleAndIsolatedSnapshotsWithoutRejectingAsInvalid() {
+        val owner = "11".repeat(48)
+        val tipId = "22".repeat(48)
+        val iso = validateBalanceSnapshotFields(
+            expectedOwnerHex = owner,
+            ownerHex = owner,
+            chainId = EXPECTED_CHAIN_ID,
+            genesisId = EXPECTED_GENESIS_ID,
+            totalStr = "100000000000",
+            spendableStr = "80000000000",
+            immatureStr = "20000000000",
+            tipHeight = 740L,
+            tipId = tipId,
+            stale = true,
+            staleReason = "no_peers",
+            sourceNodeId = "node-1",
+            sourceRole = "archive",
+            fetchedAtUtc = "2026-12-30T12:00:00Z",
+        )
+        assertTrue(iso.ok)
+        assertEquals(WalletDataState.ISOLATED_SNAPSHOT, iso.dataState)
+        assertTrue(iso.stale)
+
+        // Fresh zero is distinct from unavailable/stale
+        val zero = validateBalanceSnapshotFields(
+            expectedOwnerHex = owner,
+            ownerHex = owner,
+            chainId = EXPECTED_CHAIN_ID,
+            genesisId = EXPECTED_GENESIS_ID,
+            totalStr = "0",
+            spendableStr = "0",
+            immatureStr = "0",
+            tipHeight = 740L,
+            tipId = tipId,
+            stale = false,
+            staleReason = "fresh",
+            sourceNodeId = "node-1",
+            sourceRole = "archive",
+            fetchedAtUtc = "2026-12-30T12:00:00Z",
+        )
+        assertTrue(zero.ok)
+        assertEquals(WalletDataState.FRESH_ZERO, zero.dataState)
+    }
+
+    @Test
+    fun validatesBigIntBeyondJsSafeIntegerAndRejectsBadMath() {
+        val u64Max = "18446744073709551615"
+        assertEquals(BigInteger(u64Max), parseStrictNonNegativeBigInt(u64Max))
+        assertEquals(null, parseStrictNonNegativeBigInt("-1"))
+        assertEquals(null, parseStrictNonNegativeBigInt("01"))
+        assertEquals(null, parseStrictNonNegativeBigInt("12.3"))
+
+        val owner = "11".repeat(48)
+        val tipId = "22".repeat(48)
+        // Wrong network
+        val badNet = validateBalanceSnapshotFields(owner, owner, "00".repeat(32), EXPECTED_GENESIS_ID, "10", "10", "0", 1L, tipId, false, "fresh", "n", "r", "t")
+        assertFalse(badNet.ok)
+        assertEquals(WalletDataState.WRONG_NETWORK, badNet.dataState)
+        // Wrong owner
+        val badOwner = validateBalanceSnapshotFields(owner, "aa".repeat(48), EXPECTED_CHAIN_ID, EXPECTED_GENESIS_ID, "10", "10", "0", 1L, tipId, false, "fresh", "n", "r", "t")
+        assertFalse(badOwner.ok)
+        assertEquals(WalletDataState.INVALID_DATA, badOwner.dataState)
+        // Spendable > total
+        val badMath = validateBalanceSnapshotFields(owner, owner, EXPECTED_CHAIN_ID, EXPECTED_GENESIS_ID, "10", "11", "0", 1L, tipId, false, "fresh", "n", "r", "t")
+        assertFalse(badMath.ok)
+        assertEquals(WalletDataState.INVALID_DATA, badMath.dataState)
     }
 }

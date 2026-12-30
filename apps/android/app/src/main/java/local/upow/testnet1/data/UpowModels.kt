@@ -22,6 +22,18 @@ data class WalletAccountItem(
     val isActive: Boolean = false,
 )
 
+enum class WalletDataState {
+    LOADING,
+    FRESH_ZERO,
+    FRESH,
+    STALE_CACHED,
+    ISOLATED_SNAPSHOT,
+    OFFLINE,
+    WRONG_NETWORK,
+    PROVIDER_OUTAGE,
+    INVALID_DATA,
+}
+
 data class BalanceBreakdown(
     val availableAtomic: BigInteger = BigInteger.ZERO,
     val spendableAtomic: BigInteger = BigInteger.ZERO,
@@ -33,10 +45,119 @@ data class BalanceBreakdown(
     val sourceNodeId: String = "",
     val sourceRole: String = "",
     val fetchedAtUtc: String = "",
+    val staleReason: String = "",
+    val observationConfidence: String = "",
+    val recoveryHint: String = "",
+    val dataState: WalletDataState = WalletDataState.LOADING,
+    val canSpend: Boolean = false,
     val isLoaded: Boolean = false,
     val isStale: Boolean = false,
     val error: String? = null,
 )
+
+data class ParsedBalanceSnapshot(
+    val ok: Boolean,
+    val dataState: WalletDataState,
+    val totalAtomic: BigInteger = BigInteger.ZERO,
+    val spendableAtomic: BigInteger = BigInteger.ZERO,
+    val immatureAtomic: BigInteger = BigInteger.ZERO,
+    val tipHeight: Long = -1L,
+    val tipId: String = "",
+    val sourceNodeId: String = "",
+    val sourceRole: String = "",
+    val fetchedAtUtc: String = "",
+    val stale: Boolean = true,
+    val staleReason: String = "",
+    val observationConfidence: String = "",
+    val recoveryHint: String = "",
+    val error: String? = null,
+)
+
+private val HEX96_RE = Regex("^[0-9a-fA-F]{96}$")
+private val CANONICAL_UINT_RE = Regex("^(0|[1-9][0-9]*)$")
+
+fun parseStrictNonNegativeBigInt(raw: String?): BigInteger? {
+    val s = raw?.trim().orEmpty()
+    if (!CANONICAL_UINT_RE.matches(s)) return null
+    return s.toBigIntegerOrNull()?.takeIf { it >= BigInteger.ZERO }
+}
+
+/**
+ * Validates gateway balance snapshot structure separately from freshness so an
+ * isolated-but-healthy node's valid stale snapshot is displayed clearly as read-only
+ * instead of being rejected as "Invalid gateway balance response."
+ */
+fun validateBalanceSnapshotFields(
+    expectedOwnerHex: String,
+    ownerHex: String?,
+    chainId: String?,
+    genesisId: String?,
+    totalStr: String?,
+    spendableStr: String?,
+    immatureStr: String?,
+    tipHeight: Long,
+    tipId: String?,
+    stale: Boolean,
+    staleReason: String,
+    sourceNodeId: String,
+    sourceRole: String,
+    fetchedAtUtc: String,
+    observationConfidence: String = "",
+    recoveryHint: String = "",
+): ParsedBalanceSnapshot {
+    if (chainId != EXPECTED_CHAIN_ID || genesisId != EXPECTED_GENESIS_ID) {
+        return ParsedBalanceSnapshot(
+            ok = false,
+            dataState = WalletDataState.WRONG_NETWORK,
+            staleReason = "wrong_network",
+            error = "Gateway reported a different network or genesis.",
+        )
+    }
+    if (ownerHex.isNullOrBlank() || !ownerHex.equals(expectedOwnerHex, ignoreCase = true)) {
+        return ParsedBalanceSnapshot(
+            ok = false,
+            dataState = WalletDataState.INVALID_DATA,
+            staleReason = "owner_mismatch",
+            error = "Gateway returned balance for a different wallet owner.",
+        )
+    }
+    val totalBi = parseStrictNonNegativeBigInt(totalStr)
+    val spendBi = parseStrictNonNegativeBigInt(spendableStr)
+    val immBi = parseStrictNonNegativeBigInt(immatureStr)
+    if (totalBi == null || spendBi == null || immBi == null ||
+        tipHeight < 0L || tipId.isNullOrBlank() || !HEX96_RE.matches(tipId) ||
+        spendBi > totalBi || totalBi.subtract(spendBi) != immBi
+    ) {
+        return ParsedBalanceSnapshot(
+            ok = false,
+            dataState = WalletDataState.INVALID_DATA,
+            staleReason = "invalid_snapshot_math",
+            error = "Gateway balance payload failed integrity checks.",
+        )
+    }
+    val state = when {
+        stale && staleReason == "no_peers" -> WalletDataState.ISOLATED_SNAPSHOT
+        stale -> WalletDataState.STALE_CACHED
+        totalBi == BigInteger.ZERO -> WalletDataState.FRESH_ZERO
+        else -> WalletDataState.FRESH
+    }
+    return ParsedBalanceSnapshot(
+        ok = true,
+        dataState = state,
+        totalAtomic = totalBi,
+        spendableAtomic = spendBi,
+        immatureAtomic = immBi,
+        tipHeight = tipHeight,
+        tipId = tipId.lowercase(),
+        sourceNodeId = sourceNodeId.ifBlank { "gateway" },
+        sourceRole = sourceRole.ifBlank { "remote" },
+        fetchedAtUtc = fetchedAtUtc.ifBlank { "—" },
+        stale = stale,
+        staleReason = staleReason,
+        observationConfidence = observationConfidence,
+        recoveryHint = recoveryHint,
+    )
+}
 
 enum class ActivityKind {
     RECEIVED,

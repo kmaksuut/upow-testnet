@@ -514,13 +514,20 @@ impl NodeHandle {
             .unwrap_or(false);
         let isolated = st.peer_count == 0;
         let syncing = branch_diverged || isolated;
-        let ready = st.ready && !syncing;
+        let work_ready = if st.health.schema.is_empty() {
+            st.ready && !syncing
+        } else {
+            st.health.work_ready
+        };
+        let ready = st.ready && !syncing && work_ready;
         let ready_reason = if !st.ready {
             "storage_not_ready".to_string()
         } else if isolated {
             "no_connected_peers".to_string()
         } else if branch_diverged {
             "syncing_candidate_branch".to_string()
+        } else if !work_ready && !st.health.stale_reason.is_empty() {
+            st.health.stale_reason.clone()
         } else {
             "ready".to_string()
         };
@@ -566,6 +573,11 @@ impl NodeHandle {
         if st.peer_count == 0 {
             return Err(NodeError::Sync(crate::sync::SyncError::ArchiveReplay(
                 "no_connected_peers".into(),
+            )));
+        }
+        if !st.health.schema.is_empty() && !st.health.work_ready {
+            return Err(NodeError::Sync(crate::sync::SyncError::ArchiveReplay(
+                st.health.stale_reason.clone(),
             )));
         }
         let epoch = self.scheduler.current_mining_epoch();

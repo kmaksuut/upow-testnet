@@ -47,9 +47,19 @@ fn pong_challenge_and_quiet_chain_agreement_keep_peer_fresh() {
     assert!(!reg.record_pong(remote_id, 0xDEAD, t_unmatched + Duration::from_secs(1), 1_800_000_201));
     assert!(reg.record_pong(remote_id, 0xABCD, t_unmatched + Duration::from_secs(2), 1_800_000_202));
 
-    // Compatible empty Headers response to an in-flight GetHeaders probe refreshes chain agreement.
+    // Without a recent pong, advancing 44,908s MUST mark transport unresponsive (fail-safe).
     let t_chain = t0 + Duration::from_secs(44_908);
-    reg.record_chain_check_agreement(remote_id, t_chain, 1_800_044_908, true);
+    assert!(!reg.has_responsive_peer(t_chain, Duration::from_secs(180)));
+
+    // Once the quiet peer answers a matched ping AND confirms compatible empty Headers,
+    // both transport liveness and chain agreement are fresh even with zero new blocks.
+    reg.issue_ping(remote_id, 0x1234, t_chain);
+    assert!(reg.record_pong(remote_id, 0x1234, t_chain + Duration::from_secs(1), 1_800_044_909));
+    reg.record_chain_check_agreement(remote_id, t_chain + Duration::from_secs(1), 1_800_044_909, true);
     assert!(reg.has_responsive_peer(t_chain + Duration::from_secs(5), Duration::from_secs(180)));
     assert!(reg.has_fresh_chain_agreement(t_chain + Duration::from_secs(5), Duration::from_secs(180)));
+
+    // Verify stale detection after 181s of silence with no new pong.
+    assert!(!reg.has_responsive_peer(t_chain + Duration::from_secs(182), Duration::from_secs(180)));
+    assert!(!reg.has_fresh_chain_agreement(t_chain + Duration::from_secs(182), Duration::from_secs(180)));
 }

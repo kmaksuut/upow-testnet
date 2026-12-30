@@ -12,8 +12,12 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+EXPECTED_NETWORK = "UPOW-TESTNET-2"
+EXPECTED_CHAIN_ID = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf"
+EXPECTED_GENESIS_ID = "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6"
+
 READ = re.compile(
-    r"/api/(?:wallet/[0-9a-fA-F]{96}/(?:summary|utxos)|tx/[0-9a-fA-F]{96}|pilot-status|network/hashrate)(?:\?[A-Za-z0-9_=&.%-]*)?"
+    r"/api/(?:wallet/[0-9a-fA-F]{96}/(?:summary|utxos)|tx/[0-9a-fA-F]{96}|status|pilot-status|network/hashrate)(?:\?[A-Za-z0-9_=&.%-]*)?"
 )
 WRITE = {"/api/tx/submit-signed", "/api/work/lease", "/api/work/submit"}
 LIMIT = 4 * 1024 * 1024
@@ -60,23 +64,80 @@ class Router:
                 self.expires = time.monotonic() + 4.0
             return self.healthy
 
+    def _evaluate_get_payload(self, body: bytes) -> tuple[int, dict | None]:
+        """Rank GET payloads by semantic health, network identity, and freshness.
+        Returns (rank, parsed_json). Higher rank is better; -1 means reject."""
+        try:
+            obj = json.loads(body.decode("utf-8"))
+        except Exception:
+            return 0, None
+        if not isinstance(obj, dict):
+            return 0, None
+        if obj.get("network") not in (None, EXPECTED_NETWORK):
+            return -1, obj
+        if obj.get("chain_id") not in (None, EXPECTED_CHAIN_ID):
+            return -1, obj
+        if obj.get("genesis_id") not in (None, EXPECTED_GENESIS_ID):
+            return -1, obj
+        health = obj.get("health") if isinstance(obj.get("health"), dict) else {}
+        stale = obj.get("stale")
+        read_ready = health.get("read_ready", True)
+        conf = str(health.get("observation_confidence") or "")
+        if stale is False:
+            return 3 if conf == "verified_peer_agreement" else 2, obj
+        if read_ready is True:
+            return 1, obj
+        return 0, obj
+
     def forward(self, method, path, data, headers):
         if not ((method == "GET" and READ.fullmatch(path)) or (method == "POST" and path in WRITE)):
             return 404, b'{"error":"route"}', {}
+        if method != "GET":
+            for port in self.candidates():
+                try:
+                    res = self.request(port, method, path, data, headers)
+                    status, body = res[0], res[1]
+                    rheaders = res[2] if len(res) > 2 and isinstance(res[2], dict) else {}
+                    if status < 500:
+                        return status, body, rheaders
+                except (OSError, ValueError, http.client.HTTPException):
+                    pass
+                with self.lock:
+                    self.expires = 0.0
+                # Never auto-replay POST requests (avoid ambiguous duplicate commits).
+                return 502, b'{"error":"outcome_unknown_check_status"}', {}
+            return 503, b'{"error":"no_ready_gateway"}', {}
+
+        # Health-aware GET failover: a reachable stale HTTP 200 provider must NOT suppress
+        # a healthier fresh provider. Tracks distinct logical source_node_ids.
+        best = None  # (rank, tip_height, status, body, rheaders)
+        seen_sources = set()
         for port in self.candidates():
             try:
                 res = self.request(port, method, path, data, headers)
                 status, body = res[0], res[1]
                 rheaders = res[2] if len(res) > 2 and isinstance(res[2], dict) else {}
-                if status < 500:
+                if 200 <= status < 300:
+                    rank, parsed = self._evaluate_get_payload(body)
+                    if rank < 0:
+                        continue
+                    src_id = (parsed or {}).get("source_node_id")
+                    if src_id:
+                        seen_sources.add(src_id)
+                    tip_h = int((parsed or {}).get("tip_height") or ((parsed or {}).get("active_tip") or {}).get("height") or 0)
+                    cand = (rank, tip_h, status, body, rheaders)
+                    if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+                        best = cand
+                    if rank >= 3:
+                        return status, body, rheaders
+                elif status < 500:
                     return status, body, rheaders
             except (OSError, ValueError, http.client.HTTPException):
-                pass
-            with self.lock:
-                self.expires = 0.0
-            # Never auto-replay POST requests (avoid ambiguous duplicate commits).
-            if method != "GET":
-                return 502, b'{"error":"outcome_unknown_check_status"}', {}
+                with self.lock:
+                    self.expires = 0.0
+                continue
+        if best is not None:
+            return best[2], best[3], best[4]
         return 503, b'{"error":"no_ready_gateway"}', {}
 
 

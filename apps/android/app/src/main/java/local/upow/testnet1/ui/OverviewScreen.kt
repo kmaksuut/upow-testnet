@@ -154,10 +154,11 @@ fun OverviewScreen(
                         color = UpowColors.Warn,
                     )
                 } else if (ui.balance.isLoaded) {
+                    val freshnessLabel = if (ui.balance.isStale) "Dated / read-only" else "Fresh · gateway (unverified locally)"
                     Text(
-                        text = "Tip #${ui.balance.tipHeight} · Reported by gateway (unverified)",
+                        text = "Tip #${ui.balance.tipHeight} · $freshnessLabel",
                         style = MaterialTheme.typography.labelSmall,
-                        color = UpowColors.Subtle,
+                        color = if (ui.balance.isStale) UpowColors.Warn else UpowColors.Subtle,
                     )
                 }
 
@@ -169,7 +170,7 @@ fun OverviewScreen(
                     PrimaryActionButton(
                         label = "Send",
                         icon = UpowIcons.Send,
-                        enabled = !acct.isWatchOnly,
+                        enabled = !acct.isWatchOnly && ui.balance.canSpend,
                         onClick = onGoSend,
                         modifier = Modifier.weight(1f),
                     )

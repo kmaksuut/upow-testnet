@@ -32,7 +32,9 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-GATEWAY_VERSION = "1.0.4"
+GATEWAY_VERSION = "1.0.5-dev"
+BUILD_GIT_REV = os.environ.get("UPOW_BUILD_GIT_SHA", "staging")
+HEALTH_SCHEMA_V1 = "upow-health-v1"
 EXPECTED_NETWORK = "UPOW-TESTNET-2"
 EXPECTED_CHAIN_ID = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf"
 EXPECTED_GENESIS_ID = "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6"
@@ -250,21 +252,164 @@ def testnet_ready(code, status, expected_chain_id=EXPECTED_CHAIN_ID, expected_ge
     )
 
 
-def compute_is_stale(status: dict, now_unix: int | None = None) -> tuple[bool, str]:
+def _valid_past_unix(ts, now_u: int, max_future_skew: int = 300) -> int | None:
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return None
+    val = int(ts)
+    if val <= 0 or val > now_u + max_future_skew:
+        return None
+    return val
+
+
+def compute_health(status: dict, now_unix: int | None = None, max_fresh_secs: int = 180) -> dict:
+    """Unified upow-health-v1 contract evaluator separating storage, transport pong,
+    validated chain agreement, and last accepted block age."""
     now_u = int(time.time()) if now_unix is None else int(now_unix)
-    if not status:
-        return True, "status_unavailable"
-    if status.get("ready") is not True:
-        return True, "node_not_ready"
-    if int(status.get("peer_count", 0)) <= 0:
-        return True, "no_peers"
-    if status.get("stalled") is True:
-        return True, "node_stalled"
-    last_contact = status.get("last_fresh_contact_unix")
-    if isinstance(last_contact, (int, float)) and last_contact > 0:
-        if now_u - int(last_contact) > 180:
-            return True, "peer_contact_stale"
-    return False, "fresh"
+    base = {
+        "schema": HEALTH_SCHEMA_V1,
+        "read_ready": False,
+        "tx_ready": False,
+        "work_ready": False,
+        "stale": True,
+        "stale_reason": "status_unavailable",
+        "recovery_hint": "Check local node connectivity.",
+        "observation_confidence": "degraded",
+        "local_storage_health": "unknown",
+        "candidate_diverged": False,
+        "archive_coverage": "unknown",
+        "clock_skew_secs": None,
+        "build_version": GATEWAY_VERSION,
+        "git_revision": BUILD_GIT_REV,
+    }
+    if not status or not isinstance(status, dict):
+        return base
+
+    storage_health = str(status.get("storage_health") or ("healthy" if status.get("ready") is True else "unknown"))
+    pruned_below = int(status.get("pruned_below_height") or 0)
+    archive_cov = "full_archive" if pruned_below == 0 else f"pruned_below_{pruned_below}"
+    read_ready = status.get("ready") is True and storage_health != "poisoned" and status.get("poisoned") is not True
+    base["local_storage_health"] = storage_health
+    base["archive_coverage"] = archive_cov
+    base["read_ready"] = read_ready
+
+    if not read_ready:
+        base["stale_reason"] = "storage_unhealthy" if storage_health == "poisoned" else "node_not_ready"
+        base["recovery_hint"] = "Verify local database health before serving fresh reads or work."
+        return base
+
+    # Check candidate divergence
+    active_tip = status.get("active_tip") or {}
+    cand_tip = status.get("candidate_header_tip")
+    candidate_diverged = bool(
+        isinstance(cand_tip, dict)
+        and cand_tip.get("id")
+        and active_tip.get("id")
+        and cand_tip.get("id") != active_tip.get("id")
+    )
+    base["candidate_diverged"] = candidate_diverged
+
+    peer_count = int(status.get("peer_count") or 0)
+    if peer_count <= 0:
+        base["stale_reason"] = "no_peers"
+        base["observation_confidence"] = "isolated_local_only"
+        base["recovery_hint"] = "Serving dated read-only snapshot; connect at least one validator peer for fresh status or work."
+        return base
+
+    if status.get("stalled") is True or candidate_diverged:
+        base["stale_reason"] = "candidate_diverged" if candidate_diverged else "node_stalled"
+        base["observation_confidence"] = "degraded"
+        base["recovery_hint"] = "Node is converging on a candidate branch; wait for tip agreement."
+        return base
+
+    # Prefer structured upow-health-v1 telemetry when emitted by node
+    node_health = status.get("health") if isinstance(status.get("health"), dict) else None
+    pong_ts = _valid_past_unix(status.get("last_transport_pong_unix"), now_u)
+    chain_ts = _valid_past_unix(status.get("last_chain_check_unix"), now_u)
+    raw_contact = status.get("last_fresh_contact_unix")
+    valid_contact = _valid_past_unix(raw_contact, now_u)
+
+    if node_health and node_health.get("schema") == HEALTH_SCHEMA_V1:
+        skew = node_health.get("clock_skew_secs")
+        base["clock_skew_secs"] = skew
+        if isinstance(skew, (int, float)) and abs(skew) > 300:
+            base["stale_reason"] = "clock_skew_invalid"
+            base["observation_confidence"] = "transport_only"
+            base["recovery_hint"] = "System UTC clock differs from peer advisory by over 300s."
+            return base
+        if pong_ts is not None and chain_ts is not None:
+            pong_fresh = (now_u - pong_ts) <= max_fresh_secs
+            chain_fresh = (now_u - chain_ts) <= max_fresh_secs
+            if not pong_fresh:
+                base["stale_reason"] = "peer_unresponsive"
+                base["observation_confidence"] = "isolated_local_only"
+                base["recovery_hint"] = "Connected peer did not answer recent Ping challenge."
+                return base
+            if not chain_fresh:
+                base["stale_reason"] = "chain_check_stale"
+                base["observation_confidence"] = "transport_only"
+                base["tx_ready"] = True
+                base["recovery_hint"] = "Peer responds to Ping; waiting for compatible chain check."
+                return base
+            base["stale"] = False
+            base["stale_reason"] = "fresh"
+            base["tx_ready"] = True
+            base["work_ready"] = True
+            base["observation_confidence"] = "verified_peer_agreement"
+            base["recovery_hint"] = "Healthy peer agreement."
+            return base
+        # Trust node's explicit monotonic evaluation when timestamps absent only if clearly fresh
+        if node_health.get("stale") is False and node_health.get("work_ready") is True:
+            base["stale"] = False
+            base["stale_reason"] = "fresh"
+            base["tx_ready"] = True
+            base["work_ready"] = True
+            base["observation_confidence"] = str(node_health.get("observation_confidence") or "verified_peer_agreement")
+            base["recovery_hint"] = "Healthy peer agreement."
+            return base
+        base["stale_reason"] = str(node_health.get("stale_reason") or "timestamp_unknown")
+        base["observation_confidence"] = str(node_health.get("observation_confidence") or "isolated_local_only")
+        base["tx_ready"] = bool(node_health.get("tx_ready"))
+        base["recovery_hint"] = str(node_health.get("recovery_hint") or "Verify peer connectivity.")
+        return base
+
+    # Quiet healthy peer reporting separate pong + chain check timestamps (compatible with v1.0.5 nodes & tests)
+    if pong_ts is not None and chain_ts is not None:
+        if (now_u - pong_ts) <= max_fresh_secs and (now_u - chain_ts) <= max_fresh_secs:
+            base["stale"] = False
+            base["stale_reason"] = "fresh"
+            base["tx_ready"] = True
+            base["work_ready"] = True
+            base["observation_confidence"] = "verified_peer_agreement"
+            base["recovery_hint"] = "Healthy peer agreement."
+            return base
+        base["stale_reason"] = "peer_unresponsive" if (now_u - pong_ts) > max_fresh_secs else "chain_check_stale"
+        base["observation_confidence"] = "transport_only" if (now_u - pong_ts) <= max_fresh_secs else "isolated_local_only"
+        base["recovery_hint"] = "Peer did not complete recent liveness or chain-agreement check."
+        return base
+
+    # Legacy fallback: treat missing, zero, negative, or impossible future timestamps as UNKNOWN (stale!)
+    if valid_contact is None:
+        base["stale_reason"] = "timestamp_unknown"
+        base["observation_confidence"] = "isolated_local_only"
+        base["recovery_hint"] = "Peer contact timestamp is missing, zero, or out of valid UTC bounds."
+        return base
+    if now_u - valid_contact > max_fresh_secs:
+        base["stale_reason"] = "peer_contact_stale"
+        base["observation_confidence"] = "isolated_local_only"
+        base["recovery_hint"] = "Legacy node peer contact expired; upgrade node for active Ping/chain-check probes."
+        return base
+    base["stale"] = False
+    base["stale_reason"] = "fresh"
+    base["tx_ready"] = True
+    base["work_ready"] = True
+    base["observation_confidence"] = "limited_legacy"
+    base["recovery_hint"] = "Fresh under legacy peer-contact metric."
+    return base
+
+
+def compute_is_stale(status: dict, now_unix: int | None = None) -> tuple[bool, str]:
+    h = compute_health(status, now_unix=now_unix)
+    return bool(h["stale"]), str(h["stale_reason"])
 
 
 class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
@@ -439,7 +584,16 @@ def make_handler(
                     rows = page["items"]
                     if len(rows) > 256 or (not rows and page.get("next_cursor")):
                         raise RuntimeError("invalid_page")
+                    seen_outpoints = getattr(self, "_tmp_seen_ops", None)
+                    if cursor is None:
+                        seen_outpoints = set()
+                        self._tmp_seen_ops = seen_outpoints
                     for u in rows:
+                        op_key = (str(u.get("txid", "")).lower(), int(u.get("vout", -1)))
+                        if op_key[0] and op_key[1] >= 0:
+                            if op_key in seen_outpoints:
+                                raise RuntimeError("duplicate_outpoint")
+                            seen_outpoints.add(op_key)
                         amount = int(u["amount_atomic"])
                         if amount < 0:
                             raise RuntimeError("invalid_amount")
@@ -520,20 +674,23 @@ def make_handler(
                     self._send_json(503, {"error": "node_unavailable", "fetched_at_utc": now_utc})
                 return
 
-            if path == "/api/pilot-status":
+            if path in ("/api/status", "/api/pilot-status"):
                 if not self._authorized_read():
                     self._send_json(401, {"error": "unauthorized_read"})
                     return
                 try:
                     _, st = self._fetch_node("/v1/status")
-                    is_stale, stale_reason = compute_is_stale(st)
-                    self._send_json(200, {
+                    health = compute_health(st)
+                    is_stale, stale_reason = bool(health["stale"]), str(health["stale_reason"])
+                    resp = {
                         "version": GATEWAY_VERSION,
+                        "git_revision": BUILD_GIT_REV,
                         "source_node_id": node_id,
                         "source_role": role,
                         "fetched_at_utc": now_utc,
                         "stale": is_stale,
                         "stale_reason": stale_reason,
+                        "health": health,
                         "trust_notice": "Gateway client does not validate blocks independently",
                         "network": st.get("network"),
                         "chain_id": st.get("chain_id"),
@@ -544,13 +701,21 @@ def make_handler(
                         "active_nodes_scope": st.get("active_nodes_scope", "directly_connected_to_this_node"),
                         "best_peer_work_hex": st.get("best_peer_work_hex"),
                         "last_fresh_contact_unix": st.get("last_fresh_contact_unix"),
+                        "last_transport_pong_unix": st.get("last_transport_pong_unix"),
+                        "last_chain_check_unix": st.get("last_chain_check_unix"),
+                        "last_accepted_block_unix": st.get("last_accepted_block_unix"),
+                        "responsive_peer_count": st.get("responsive_peer_count"),
                         "storage_health": st.get("storage_health"),
                         "stalled": st.get("stalled", False),
                         "target_block_spacing_secs": st.get("target_block_spacing_secs", TARGET_BLOCK_SPACING_SECS),
                         "ready": st.get("ready"),
                         "pruned_below_height": st.get("pruned_below_height"),
                         "prune_error_count": st.get("prune_error_count", 0),
-                    })
+                    }
+                    if path == "/api/pilot-status":
+                        resp["deprecated_alias"] = True
+                        resp["canonical_path"] = "/api/status"
+                    self._send_json(200, resp)
                 except Exception:
                     self._send_json(503, {
                         "version": GATEWAY_VERSION,
@@ -593,7 +758,8 @@ def make_handler(
                         self._send_json(409, {"error": "pinned_state_moved", "fetched_at_utc": now_utc})
                         return
                     st, pinned_tip, pinned_sv, tip_height, utxos, total_atomic, immature_atomic, count = snap
-                    is_stale, stale_reason = compute_is_stale(st)
+                    health = compute_health(st)
+                    is_stale, stale_reason = bool(health["stale"]), str(health["stale_reason"])
                     _, mp = self._fetch_node("/v1/mempool/status")
                     if mp.get("tip_id") != pinned_tip:
                         mp = {}
@@ -608,6 +774,10 @@ def make_handler(
                         "fetched_at_utc": now_utc,
                         "stale": is_stale,
                         "stale_reason": stale_reason,
+                        "health": health,
+                        "observation_confidence": health["observation_confidence"],
+                        "spendable_status": "stale_read_only" if is_stale else "fresh",
+                        "recovery_hint": health["recovery_hint"],
                         "network": st.get("network"),
                         "chain_id": st.get("chain_id"),
                         "genesis_id": st.get("genesis_id"),
@@ -669,7 +839,8 @@ def make_handler(
                         self._send_json(409, {"error": "pinned_state_moved", "fetched_at_utc": now_utc})
                         return
                     st, pinned_tip, pinned_sv, tip_height, utxos, total_atomic, immature_atomic, count = snap
-                    is_stale, stale_reason = compute_is_stale(st)
+                    health = compute_health(st)
+                    is_stale, stale_reason = bool(health["stale"]), str(health["stale_reason"])
                     recent_activity = None
                     try:
                         _, act = self._fetch_node(f"/v1/owners/{owner_hex}/activity?direction=all&offset=0&limit=25")
@@ -687,6 +858,10 @@ def make_handler(
                         "fetched_at_utc": now_utc,
                         "stale": is_stale,
                         "stale_reason": stale_reason,
+                        "health": health,
+                        "observation_confidence": health["observation_confidence"],
+                        "spendable_status": "stale_read_only" if is_stale else "fresh",
+                        "recovery_hint": health["recovery_hint"],
                         "network": st.get("network"),
                         "chain_id": st.get("chain_id"),
                         "genesis_id": st.get("genesis_id"),
@@ -731,22 +906,29 @@ def make_handler(
                     self._send_json(400, {"error": "invalid_txid"})
                     return
                 try:
+                    _, st = self._fetch_node("/v1/status")
+                    health = compute_health(st)
                     _, tx = self._fetch_node(f"/v1/tx/{txid}/status")
                     self._send_json(200, {
                         "source_node_id": node_id,
                         "source_role": role,
                         "fetched_at_utc": now_utc,
-                        "stale": False,
+                        "stale": bool(health["stale"]),
+                        "stale_reason": str(health["stale_reason"]),
+                        "health": health,
+                        "archive_coverage": health["archive_coverage"],
                         "tx": tx,
                     })
                 except urllib.error.HTTPError as e:
-                    # Preserve upstream 404/4xx status instead of rewriting to 503.
+                    # Preserve upstream 404/4xx status and annotate missing history vs pruned.
                     self._send_json(e.code, {
                         "source_node_id": node_id,
                         "source_role": role,
                         "fetched_at_utc": now_utc,
                         "stale": e.code >= 500,
                         "error": "tx_not_found" if e.code == 404 else "node_error",
+                        "reason": "tx_not_found_or_pruned" if e.code == 404 else "node_error",
+                        "note": "HTTP 404 may indicate missing history on a pruned node or an unknown transaction." if e.code == 404 else "",
                     })
                 except Exception:
                     self._send_json(503, {

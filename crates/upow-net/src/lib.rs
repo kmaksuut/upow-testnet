@@ -8,7 +8,7 @@ pub mod transport;
 pub mod wire;
 
 pub use identity::{IdentityError, NodeIdentity, PeerId, NOISE_PARAMS};
-pub use peer::{AbuseKind, AdmissionError, PeerLimits, PeerRegistry};
+pub use peer::{AbuseKind, AdmissionError, ChainEvidenceKind, PeerLimits, PeerObservation, PeerRegistry};
 pub use transport::{
     NoiseReader, NoiseTransport, NoiseWriter, TransportError, BODY_MSG_TIMEOUT, HANDSHAKE_TIMEOUT,
     IDLE_TIMEOUT, MAX_APP_FRAME_BYTES, SMALL_MSG_TIMEOUT,

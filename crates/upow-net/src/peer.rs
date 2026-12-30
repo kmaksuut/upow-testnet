@@ -76,6 +76,26 @@ impl AbuseKind {
     }
 }
 
+/// Evidence class for the most recent chain-agreement check with a peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainEvidenceKind {
+    None,
+    LimitedLegacy,
+    CompatibleEmptyHeaders,
+    VerifiedTipOrHeaders,
+}
+
+impl ChainEvidenceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChainEvidenceKind::None => "none",
+            ChainEvidenceKind::LimitedLegacy => "limited_legacy",
+            ChainEvidenceKind::CompatibleEmptyHeaders => "compatible_empty_headers",
+            ChainEvidenceKind::VerifiedTipOrHeaders => "verified_tip_or_headers",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerObservation {
     pub peer_id: PeerId,
@@ -84,6 +104,14 @@ pub struct PeerObservation {
     pub tip_height: u64,
     pub tip_work: upow_primitives::U512,
     pub last_fresh_contact_unix: u64,
+    pub last_transport_pong_unix: Option<u64>,
+    pub last_transport_pong_instant: Option<Instant>,
+    pub last_chain_check_unix: Option<u64>,
+    pub last_chain_check_instant: Option<Instant>,
+    pub last_accepted_block_unix: Option<u64>,
+    pub chain_evidence: ChainEvidenceKind,
+    pub clock_skew_advisory_secs: Option<i64>,
+    pub pending_ping: Option<(u64, Instant)>,
 }
 
 struct ScoreEntry {
@@ -217,6 +245,11 @@ impl PeerRegistry {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let clock_skew = if hello.unix_time_advisory > 0 && now_unix > 0 {
+            Some((hello.unix_time_advisory as i128 - now_unix as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+        } else {
+            None
+        };
         self.observations.insert(
             peer_id,
             PeerObservation {
@@ -226,6 +259,14 @@ impl PeerRegistry {
                 tip_height: hello.tip_height,
                 tip_work: hello.tip_work,
                 last_fresh_contact_unix: now_unix,
+                last_transport_pong_unix: Some(now_unix),
+                last_transport_pong_instant: Some(now),
+                last_chain_check_unix: Some(now_unix),
+                last_chain_check_instant: Some(now),
+                last_accepted_block_unix: None,
+                chain_evidence: ChainEvidenceKind::LimitedLegacy,
+                clock_skew_advisory_secs: clock_skew,
+                pending_ping: None,
             },
         );
         self.ip_groups.insert(grp, cnt + 1);
@@ -285,6 +326,7 @@ impl PeerRegistry {
     }
 
     /// Refreshes a connected peer's fresh-contact timestamp and optionally raises observed tip.
+    /// Call ONLY after validated block acceptance or validated header agreement — never on raw unvalidated bytes.
     pub fn record_peer_contact(
         &mut self,
         peer_id: PeerId,
@@ -300,6 +342,202 @@ impl PeerRegistry {
                 }
             }
         }
+    }
+
+    /// Records an active outbound Ping challenge token for this peer session.
+    pub fn issue_ping(&mut self, peer_id: PeerId, token: u64, now: Instant) {
+        if let Some(obs) = self.observations.get_mut(&peer_id) {
+            obs.pending_ping = Some((token, now));
+        }
+    }
+
+    /// Verifies an incoming Pong matches the active challenge token for this peer session.
+    /// Unmatched or duplicate Pongs return `false` and NEVER refresh transport liveness.
+    pub fn record_pong(
+        &mut self,
+        peer_id: PeerId,
+        token: u64,
+        now: Instant,
+        now_unix: u64,
+    ) -> bool {
+        let Some(obs) = self.observations.get_mut(&peer_id) else {
+            return false;
+        };
+        let Some((expected, _sent)) = obs.pending_ping else {
+            return false;
+        };
+        if expected != token {
+            return false;
+        }
+        obs.pending_ping = None;
+        obs.last_transport_pong_instant = Some(now);
+        if now_unix > 0 {
+            obs.last_transport_pong_unix = Some(
+                obs.last_transport_pong_unix
+                    .map_or(now_unix, |prev| prev.max(now_unix)),
+            );
+        }
+        true
+    }
+
+    /// Returns peer IDs whose in-flight Ping exceeded `deadline`.
+    pub fn timed_out_ping_peers(&self, now: Instant, deadline: Duration) -> Vec<PeerId> {
+        self.observations
+            .values()
+            .filter(|o| {
+                o.pending_ping
+                    .is_some_and(|(_, sent)| now.saturating_duration_since(sent) >= deadline)
+            })
+            .map(|o| o.peer_id)
+            .collect()
+    }
+
+    /// Records a validated chain-agreement check (either validated non-empty headers/accepted block
+    /// or a compatible empty `Headers` reply matched to our in-flight `GetHeaders` request).
+    pub fn record_chain_check_agreement(
+        &mut self,
+        peer_id: PeerId,
+        now: Instant,
+        now_unix: u64,
+        compatible_empty: bool,
+    ) {
+        if let Some(obs) = self.observations.get_mut(&peer_id) {
+            obs.last_chain_check_instant = Some(now);
+            if now_unix > 0 {
+                obs.last_chain_check_unix = Some(
+                    obs.last_chain_check_unix
+                        .map_or(now_unix, |prev| prev.max(now_unix)),
+                );
+                obs.last_fresh_contact_unix = obs.last_fresh_contact_unix.max(now_unix);
+            }
+            obs.chain_evidence = if compatible_empty {
+                ChainEvidenceKind::CompatibleEmptyHeaders
+            } else {
+                ChainEvidenceKind::VerifiedTipOrHeaders
+            };
+        }
+    }
+
+    /// Records a validated block accepted from this peer (updates both chain check & accepted block time).
+    pub fn record_validated_block_from_peer(
+        &mut self,
+        peer_id: PeerId,
+        height: u64,
+        work: upow_primitives::U512,
+        now: Instant,
+        now_unix: u64,
+    ) {
+        if let Some(obs) = self.observations.get_mut(&peer_id) {
+            obs.last_accepted_block_unix = Some(
+                obs.last_accepted_block_unix
+                    .map_or(now_unix, |prev| prev.max(now_unix)),
+            );
+            obs.last_chain_check_instant = Some(now);
+            obs.last_chain_check_unix = Some(
+                obs.last_chain_check_unix
+                    .map_or(now_unix, |prev| prev.max(now_unix)),
+            );
+            obs.last_fresh_contact_unix = obs.last_fresh_contact_unix.max(now_unix);
+            obs.chain_evidence = ChainEvidenceKind::VerifiedTipOrHeaders;
+            if work > obs.tip_work || (work == obs.tip_work && height > obs.tip_height) {
+                obs.tip_height = height;
+                obs.tip_work = work;
+            }
+        }
+    }
+
+    /// True if at least one peer answered a matched Ping within `max_age` (monotonic clock).
+    pub fn has_responsive_peer(&self, now: Instant, max_age: Duration) -> bool {
+        self.observations.values().any(|o| {
+            o.last_transport_pong_instant
+                .is_some_and(|t| now.saturating_duration_since(t) <= max_age)
+        })
+    }
+
+    /// Number of connected peers with a matched Pong within `max_age` (monotonic clock).
+    pub fn responsive_peer_count(&self, now: Instant, max_age: Duration) -> usize {
+        self.observations
+            .values()
+            .filter(|o| {
+                o.last_transport_pong_instant
+                    .is_some_and(|t| now.saturating_duration_since(t) <= max_age)
+            })
+            .count()
+    }
+
+    /// True if at least one peer completed a validated chain check within `max_age` (monotonic clock).
+    pub fn has_fresh_chain_agreement(&self, now: Instant, max_age: Duration) -> bool {
+        self.observations.values().any(|o| {
+            o.last_chain_check_instant
+                .is_some_and(|t| now.saturating_duration_since(t) <= max_age)
+        })
+    }
+
+    pub fn last_transport_pong_unix(&self) -> Option<u64> {
+        self.observations
+            .values()
+            .filter_map(|o| o.last_transport_pong_unix)
+            .max()
+    }
+
+    pub fn last_transport_pong_age_ms(&self, now: Instant) -> Option<u64> {
+        self.observations
+            .values()
+            .filter_map(|o| {
+                o.last_transport_pong_instant
+                    .map(|t| now.saturating_duration_since(t).as_millis() as u64)
+            })
+            .min()
+    }
+
+    pub fn last_chain_check_unix(&self) -> Option<u64> {
+        self.observations
+            .values()
+            .filter_map(|o| o.last_chain_check_unix)
+            .max()
+    }
+
+    pub fn last_chain_check_age_ms(&self, now: Instant) -> Option<u64> {
+        self.observations
+            .values()
+            .filter_map(|o| {
+                o.last_chain_check_instant
+                    .map(|t| now.saturating_duration_since(t).as_millis() as u64)
+            })
+            .min()
+    }
+
+    pub fn last_accepted_block_unix(&self) -> Option<u64> {
+        self.observations
+            .values()
+            .filter_map(|o| o.last_accepted_block_unix)
+            .max()
+    }
+
+    pub fn best_chain_evidence(&self) -> ChainEvidenceKind {
+        let mut best = ChainEvidenceKind::None;
+        for o in self.observations.values() {
+            match (best, o.chain_evidence) {
+                (_, ChainEvidenceKind::VerifiedTipOrHeaders) => {
+                    return ChainEvidenceKind::VerifiedTipOrHeaders;
+                }
+                (ChainEvidenceKind::None | ChainEvidenceKind::LimitedLegacy, ChainEvidenceKind::CompatibleEmptyHeaders) => {
+                    best = ChainEvidenceKind::CompatibleEmptyHeaders;
+                }
+                (ChainEvidenceKind::None, ChainEvidenceKind::LimitedLegacy) => {
+                    best = ChainEvidenceKind::LimitedLegacy;
+                }
+                _ => {}
+            }
+        }
+        best
+    }
+
+    pub fn max_abs_clock_skew_secs(&self) -> Option<i64> {
+        self.observations
+            .values()
+            .filter_map(|o| o.clock_skew_advisory_secs)
+            .max_by_key(|v| v.unsigned_abs())
     }
 
     pub fn observations(&self) -> Vec<PeerObservation> {
@@ -325,6 +563,10 @@ impl PeerRegistry {
     pub fn has_fresh_peer(&self, now_unix: u64, max_age_secs: u64) -> bool {
         self.observations
             .values()
-            .any(|o| now_unix.saturating_sub(o.last_fresh_contact_unix) <= max_age_secs)
+            .any(|o| {
+                o.last_fresh_contact_unix > 0
+                    && o.last_fresh_contact_unix <= now_unix.saturating_add(300)
+                    && now_unix.saturating_sub(o.last_fresh_contact_unix) <= max_age_secs
+            })
     }
 }
