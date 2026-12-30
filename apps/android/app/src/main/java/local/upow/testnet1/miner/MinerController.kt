@@ -368,9 +368,9 @@ object MinerController {
                 lastStopReason = reason,
             )
         }
+        activeSessionGen = -1L
         appendEvent("info", "Miner stopped ($reason).")
         stopForegroundService(context)
-        runCatching { UpowNative.nativeSignalStopRemoteMiner() }
         Thread { runCatching { UpowNative.nativeStopRemoteMiner() } }.start()
     }
 

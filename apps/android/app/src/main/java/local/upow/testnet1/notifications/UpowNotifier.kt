@@ -116,6 +116,18 @@ object UpowNotifier {
             .build()
     }
 
+    private fun safeNotify(context: Context, notificationId: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
     fun updateMiningNotification(
         context: Context,
         statusLabel: String,
@@ -125,7 +137,7 @@ object UpowNotifier {
     ) {
         if (!hasNotificationPermission(context)) return
         val n = buildMiningNotification(context, statusLabel, hps, dutyPct, tempC)
-        runCatching { NotificationManagerCompat.from(context).notify(NOTIF_ID_MINING, n) }
+        safeNotify(context, NOTIF_ID_MINING, n)
     }
 
     private fun markOnce(dedupKey: String): Boolean = synchronized(seenLock) {
@@ -155,7 +167,7 @@ object UpowNotifier {
             .setPublicVersion(publicVer)
             .setContentIntent(openAppIntent(context, "miner", 903))
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(dedupKey.hashCode(), n) }
+        safeNotify(context, dedupKey.hashCode(), n)
     }
 
     fun notifyIncomingTransfer(
@@ -184,6 +196,6 @@ object UpowNotifier {
             .setPublicVersion(publicVer)
             .setContentIntent(openAppIntent(context, "activity", 904))
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify("$accountId:$txid".hashCode(), n) }
+        safeNotify(context, "$accountId:$txid".hashCode(), n)
     }
 }
