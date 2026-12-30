@@ -199,6 +199,10 @@ impl PriorityQueues {
     }
 }
 
+const MAX_VERIFIED_CACHE_ENTRIES: usize = 2048;
+
+type VerifiedCacheKey = ([u8; upow_primitives::HEADER_ENCODED_LEN], [u8; 32], [u8; 32], [u8; 32]);
+
 struct SchedulerState {
     shutdown: bool,
     sync_q: PriorityQueues,
@@ -209,6 +213,9 @@ struct SchedulerState {
     waiters: HashMap<Hash384, Vec<VerifyWaiter>>,
     peer_queued: HashMap<PeerId, usize>,
     peer_buckets: HashMap<PeerId, PeerBucket>,
+    verified_cache: HashMap<VerifiedCacheKey, VerifiedHeaderToken>,
+    verified_cache_order: VecDeque<VerifiedCacheKey>,
+    verified_cache_hits: u64,
     queued_count: usize,
     completed_verifications: u64,
     rejected_queue_full: u64,
@@ -230,6 +237,9 @@ impl SchedulerState {
             waiters: HashMap::new(),
             peer_queued: HashMap::new(),
             peer_buckets: HashMap::new(),
+            verified_cache: HashMap::new(),
+            verified_cache_order: VecDeque::new(),
+            verified_cache_hits: 0,
             queued_count: 0,
             completed_verifications: 0,
             rejected_queue_full: 0,
@@ -238,6 +248,21 @@ impl SchedulerState {
             mining_attempts: 0,
             verify_waits_ms: VecDeque::with_capacity(64),
         }
+    }
+
+    fn cache_insert(&mut self, key: VerifiedCacheKey, tok: VerifiedHeaderToken) {
+        if self.verified_cache.contains_key(&key) {
+            return;
+        }
+        while self.verified_cache.len() >= MAX_VERIFIED_CACHE_ENTRIES {
+            if let Some(old) = self.verified_cache_order.pop_front() {
+                self.verified_cache.remove(&old);
+            } else {
+                break;
+            }
+        }
+        self.verified_cache_order.push_back(key);
+        self.verified_cache.insert(key, tok);
     }
 
     fn pop_next_verify(&mut self) -> Option<VerifyJob> {
@@ -373,10 +398,24 @@ impl PowScheduler {
             return Err(PowScheduleError::WorkerStopped);
         }
         let bid = block_id(&header.encode());
+        let cache_key: VerifiedCacheKey = (
+            header.encode(),
+            expected_target.0,
+            pow_limit.0,
+            expected_chain_id.0,
+        );
         let (tx, rx) = oneshot::channel();
         let mut st = self.shared.mu.lock().unwrap_or_else(|e| e.into_inner());
         if st.shutdown {
             return Err(PowScheduleError::WorkerStopped);
+        }
+
+        // Fast-path: bounded in-process cache hit bound to exact (header_bytes, target, pow_limit, chain_id).
+        // Never accepts external tokens; callers still recheck all contextual consensus rules.
+        if let Some(tok) = st.verified_cache.get(&cache_key).cloned() {
+            st.verified_cache_hits = st.verified_cache_hits.saturating_add(1);
+            let _ = tx.send(Ok(tok));
+            return Ok(rx);
         }
 
         // Coalesce duplicate in-flight BlockIDs without spending extra queue quota or Argon2d work.
@@ -628,8 +667,17 @@ fn worker_loop(shared: Arc<Shared>, mut scratch: ConsensusPowScratch) {
                 )
                 .map_err(PowScheduleError::InvalidPow);
 
+                let cache_key: VerifiedCacheKey = (
+                    vj.header.encode(),
+                    vj.expected_target.0,
+                    vj.pow_limit.0,
+                    vj.expected_chain_id.0,
+                );
                 let ws = {
                     let mut st = shared.mu.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Ok(ref tok) = res {
+                        st.cache_insert(cache_key, tok.clone());
+                    }
                     st.completed_verifications = st.completed_verifications.saturating_add(1);
                     if st.verify_waits_ms.len() >= 64 {
                         st.verify_waits_ms.pop_front();

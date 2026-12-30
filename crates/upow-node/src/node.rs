@@ -2325,7 +2325,17 @@ fn store_actor_loop(
         let sync = sync_slot.as_mut().expect("sync_slot always populated");
         match cmd {
             ActorCmd::Shutdown => {
-                let _ = mempool.save_snapshot(&mempool_snapshot_path);
+                if let Err(e) = mempool.save_snapshot(&mempool_snapshot_path) {
+                    event_log.lock().unwrap_or_else(|e| e.into_inner()).push(
+                        &boot_id,
+                        "storage_warning",
+                        serde_json::json!({
+                            "component": "mempool_snapshot",
+                            "phase": "shutdown",
+                            "error": e.to_string(),
+                        }),
+                    );
+                }
                 let _ = store.checkpoint_wal();
                 break;
             }
@@ -2353,7 +2363,17 @@ fn store_actor_loop(
                     last_wal_checkpoint = Instant::now();
                 }
                 if last_mempool_save.elapsed() >= Duration::from_secs(60) {
-                    let _ = mempool.save_snapshot(&mempool_snapshot_path);
+                    if let Err(e) = mempool.save_snapshot(&mempool_snapshot_path) {
+                        event_log.lock().unwrap_or_else(|e| e.into_inner()).push(
+                            &boot_id,
+                            "storage_warning",
+                            serde_json::json!({
+                                "component": "mempool_snapshot",
+                                "phase": "periodic",
+                                "error": e.to_string(),
+                            }),
+                        );
+                    }
                     last_mempool_save = Instant::now();
                 }
             }
