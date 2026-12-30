@@ -1,5 +1,5 @@
 // Authoritative UPOW-TESTNET-2 network invariants matching crates/upow-primitives & crates/upow-consensus/src/next.rs.
-export const APP_VERSION = "1.0.4";
+export const APP_VERSION = "1.0.5-dev";
 export const NETWORK_NAME = "UPOW-TESTNET-2";
 export const WIRE_MAGIC = "UPT2";
 export const WIRE_PROTOCOL_VERSION = 1;

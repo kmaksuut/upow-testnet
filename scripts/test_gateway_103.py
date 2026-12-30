@@ -60,7 +60,7 @@ class TestGatewayAndExplorer103(unittest.TestCase):
 
     def test_version_and_hashrate_normalizer(self):
         self.assertEqual(self.gw.GATEWAY_VERSION, "1.0.5-dev")
-        self.assertEqual(self.exp.APP_VERSION, "1.0.4")
+        self.assertEqual(self.exp.APP_VERSION, "1.0.5-dev")
         live = self.exp.normalize_hashrate({"display_state": "live", "estimated_hps": 94.43, "source_health": "healthy"})
         self.assertEqual(live["display_state"], "live")
         self.assertEqual(live["estimated_hps"], 94.43)

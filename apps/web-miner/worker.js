@@ -1,12 +1,63 @@
-// U-PoW 1.0.3 Resilient Solo Mining Web Worker (UPOW-TESTNET-2).
-// - Preserves lossless u64 decimal string nonces (K08).
-// - Distinguishes 429 (honoring Retry-After), 409 (tip changed), 5xx/offline/timeout (bounded backoff 1,2,4,8,16,30s + jitter).
+// U-PoW 1.0.5-dev Fail-Closed Solo Mining Web Worker (UPOW-TESTNET-2).
+// - Preserves lossless u64 decimal string nonces (K08) and checks end <= 2^64.
+// - Fails closed on missing/mismatched payout_address, wrong chain_id/genesis_id, missing/expired
+//   expires_at_unix (ZERO fallback grace window!), missing/failing coinbase proof, or malformed header.
+// - Distinguishes 429 (honoring Retry-After), 409 (tip changed), 5xx/offline/timeout (bounded backoff).
 // - Never auto-repeats POST /submit on ambiguous timeout (records uncertain outcome).
 // - Immediate hard stop on wrong network/chain_id/payout, invalid PoW header, OOM, or explicit Stop message.
 const CHAIN_ID = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf";
+const GENESIS_ID = "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6";
+const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BECH32M_CONST = 0x2bc830a3;
+const EXPIRY_SAFETY_MARGIN_MS = 2000;
+const FETCH_TIMEOUT_MS = 10000;
+const U64_EXCLUSIVE_MAX = 18446744073709551616n;
 let abortCtrl = null;
 let stopped = true;
 let sessionGen = 0;
+
+function bech32Polymod(values) {
+  const gen = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  let chk = 1;
+  for (const v of values) {
+    const b = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) {
+      if ((b >>> i) & 1) chk ^= gen[i];
+    }
+  }
+  return chk >>> 0;
+}
+
+function decodeUt21OwnerBytes(addr) {
+  const s = String(addr || "").trim();
+  if (s.length !== 89 || !s.startsWith("ut21") || s !== s.toLowerCase()) {
+    throw new Error("invalid_ut21_address");
+  }
+  const data = [];
+  for (const ch of s.slice(4)) {
+    const idx = BECH32_CHARSET.indexOf(ch);
+    if (idx < 0) throw new Error("invalid_bech32m_char");
+    data.push(idx);
+  }
+  const hrpExp = [3, 3, 1, 0, 21, 20, 18];
+  if (bech32Polymod(hrpExp.concat(data)) !== BECH32M_CONST) {
+    throw new Error("bad_bech32m_checksum");
+  }
+  let acc = 0, bits = 0;
+  const out = [];
+  for (const v of data.slice(0, -6)) {
+    acc = ((acc << 5) | v) & 0xfff;
+    bits += 5;
+    while (bits >= 8) {
+      bits -= 8;
+      out.push((acc >>> bits) & 0xff);
+    }
+  }
+  if (bits >= 5 || ((acc << (8 - bits)) & 0xff)) throw new Error("invalid_bech32m_padding");
+  if (out.length !== 49 || out[0] !== 1) throw new Error("invalid_address_version");
+  return new Uint8Array(out.slice(1));
+}
 
 function sleepAbortable(ms, signal) {
   return new Promise((resolve) => {
@@ -33,21 +84,30 @@ function backoffMs(attempt, retryAfterHeader) {
 }
 
 async function postWork(path, body, signal) {
-  const r = await fetch(`/api/browser-work/${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-    cache: "no-store",
-  });
-  const retryAfter = r.headers.get("Retry-After");
-  let data = {};
+  const timeoutCtrl = new AbortController();
+  const onOuterAbort = () => timeoutCtrl.abort();
+  signal?.addEventListener("abort", onOuterAbort, { once: true });
+  const timer = setTimeout(() => timeoutCtrl.abort(), FETCH_TIMEOUT_MS);
   try {
-    data = await r.json();
-  } catch {
-    data = {};
+    const r = await fetch(`/api/browser-work/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: timeoutCtrl.signal,
+      cache: "no-store",
+    });
+    const retryAfter = r.headers.get("Retry-After");
+    let data = {};
+    try {
+      data = await r.json();
+    } catch {
+      data = {};
+    }
+    return { status: r.status, ok: r.ok, data, retryAfter };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onOuterAbort);
   }
-  return { status: r.status, ok: r.ok, data, retryAfter };
 }
 
 function hexBytes(hex) {
@@ -204,13 +264,52 @@ self.onmessage = async ({ data }) => {
 
     retryAttempt = 0;
     const job = res.data;
+    if (!job || typeof job !== "object") {
+      postMessage({ type: "fatal", error: "Malformed work lease response." });
+      break;
+    }
     if (job.chain_id_hex !== CHAIN_ID) {
       postMessage({ type: "fatal", error: "Wrong network chain_id from work provider." });
       break;
     }
-    if (job.payout_address && job.payout_address !== address) {
-      postMessage({ type: "fatal", error: "Provider returned mismatched payout address." });
+    if (job.genesis_id_hex && job.genesis_id_hex !== GENESIS_ID) {
+      postMessage({ type: "fatal", error: "Wrong genesis_id from work provider." });
       break;
+    }
+    // Fail closed: payout_address MUST be present and match the requested address!
+    if (typeof job.payout_address !== "string" || job.payout_address.trim() !== address) {
+      postMessage({ type: "fatal", error: "Missing or mismatched payout address in work lease." });
+      break;
+    }
+    if (typeof job.job_id !== "string" || !job.job_id.trim()) {
+      postMessage({ type: "fatal", error: "Missing opaque job_id in work lease." });
+      break;
+    }
+    // Fail closed: independent coinbase payout proof is mandatory for public work.
+    if (typeof job.coinbase_tx_hex !== "string" || !job.coinbase_tx_hex.trim()) {
+      postMessage({ type: "fatal", error: "Unverified work lease rejected (missing coinbase proof)." });
+      break;
+    }
+
+    // Fail closed: expires_at_unix MUST be a finite future timestamp (NO +28s fallback!).
+    const rawExpires = Number(job.expires_at_unix);
+    if (!Number.isFinite(rawExpires) || rawExpires <= 0) {
+      postMessage({ type: "fatal", error: "Missing or invalid expires_at_unix in work lease." });
+      break;
+    }
+    const expiresMs = rawExpires * 1000;
+    const nowUnixMs = Date.now();
+    const leaseLeftMs = expiresMs - nowUnixMs - EXPIRY_SAFETY_MARGIN_MS;
+    if (leaseLeftMs <= 0) {
+      expiredCount++;
+      postMessage({
+        type: "status",
+        state: "waiting_work",
+        lastError: "Work lease already expired on arrival",
+        attempts, wins, staleCount, expiredCount, rejectedCount, uncertainCount,
+      });
+      await sleepAbortable(350, abortCtrl.signal);
+      continue;
     }
 
     let hdr, startNonce, nonceCount;
@@ -219,6 +318,9 @@ self.onmessage = async ({ data }) => {
       if (hdr.length !== 234) throw new Error("header_len");
       startNonce = parseLosslessU64(job.nonce_start_str ?? job.nonce_start);
       nonceCount = parseLosslessU64(job.nonce_count_str ?? job.nonce_count);
+      if (nonceCount <= 0n || nonceCount > 1024n || startNonce + nonceCount > U64_EXCLUSIVE_MAX) {
+        throw new Error("nonce_range");
+      }
     } catch {
       postMessage({ type: "fatal", error: "Malformed mining job payload." });
       break;
@@ -226,16 +328,60 @@ self.onmessage = async ({ data }) => {
 
     const mem = new Uint8Array(wasm.memory.buffer);
     mem.set(hdr, wasm.header_ptr() >>> 0);
-    const expiresMs = (Number(job.expires_at_unix) || 0) * 1000;
-    const nowUnixMs = Date.now();
-    const leaseLeftMs = expiresMs > nowUnixMs ? expiresMs - nowUnixMs : 28000;
-    const deadline = performance.now() + Math.min(leaseLeftMs, 28000);
+
+    // Verify coinbase payout inclusion inside WASM BEFORE hashing a single nonce.
+    if (typeof wasm.verify_job_payout === "function") {
+      if (typeof wasm.proof_buf_ptr === "function" && typeof wasm.proof_buf_cap === "function") {
+        let localOwner, cbBytes, branchList;
+        try {
+          localOwner = decodeUt21OwnerBytes(address);
+          cbBytes = hexBytes(job.coinbase_tx_hex);
+          const rawBranch = Array.isArray(job.coinbase_merkle_branch) ? job.coinbase_merkle_branch : [];
+          branchList = rawBranch.map((h) => {
+            const b = hexBytes(h);
+            if (b.length !== 48) throw new Error("branch_len");
+            return b;
+          });
+        } catch {
+          postMessage({ type: "fatal", error: "Malformed coinbase payout proof or payout address." });
+          break;
+        }
+        const txCount = Number(job.tx_count ?? 1);
+        const cap = wasm.proof_buf_cap() >>> 0;
+        const needed = 48 + cbBytes.length + branchList.length * 48;
+        if (!Number.isInteger(txCount) || txCount < 1 || needed > cap) {
+          postMessage({ type: "fatal", error: "Coinbase proof exceeds verification buffer or invalid tx_count." });
+          break;
+        }
+        const pPtr = wasm.proof_buf_ptr() >>> 0;
+        mem.set(localOwner, pPtr);
+        mem.set(cbBytes, pPtr + 48);
+        let pos = pPtr + 48 + cbBytes.length;
+        for (const h of branchList) {
+          mem.set(h, pos);
+          pos += 48;
+        }
+        const proofOk = wasm.verify_job_payout(cbBytes.length, branchList.length, txCount);
+        if (proofOk !== 1) {
+          postMessage({ type: "fatal", error: "Coinbase payout proof failed verification." });
+          break;
+        }
+      } else {
+        const proofOk = wasm.verify_job_payout();
+        if (proofOk !== 1) {
+          postMessage({ type: "fatal", error: "Coinbase payout proof failed verification." });
+          break;
+        }
+      }
+    }
+    const boundedMs = Math.min(leaseLeftMs, 28000);
+    const deadline = performance.now() + boundedMs;
 
     postMessage({
       type: "job",
       height: job.height,
       jobId: job.job_id,
-      leaseExpiresAtMs: Date.now() + Math.min(leaseLeftMs, 28000),
+      leaseExpiresAtMs: Date.now() + boundedMs,
       latencyMs,
       provider: job.source_node_id || "default",
     });

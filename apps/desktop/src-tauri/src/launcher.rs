@@ -403,9 +403,14 @@ fn is_regular_file(p: &Path) -> bool {
 pub fn load_or_create_profile(data_dir: &Path) -> Result<DesktopProfileConfig, String> {
     let profile_path = data_dir.join("profile.json");
     if !profile_path.exists() {
+        // First launch offers immediate wallet use without forced syncing; existing chain.db keeps its role.
         let default_cfg = DesktopProfileConfig {
-            app_mode: if data_dir.join("node-data/chain.db").exists() { None } else { Some("pruned_validator".into()) },
-            serve_peers: true,
+            app_mode: if data_dir.join("node-data/chain.db").exists() {
+                None
+            } else {
+                Some("wallet".into())
+            },
+            serve_peers: false,
             ..DesktopProfileConfig::default()
         };
         let json = serde_json::to_vec_pretty(&default_cfg).map_err(|e| e.to_string())?;

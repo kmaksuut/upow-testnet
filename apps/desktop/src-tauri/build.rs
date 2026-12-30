@@ -1,4 +1,16 @@
 fn main() {
+    if let Ok(out) = std::process::Command::new("git")
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .output()
+    {
+        if out.status.success() {
+            let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !sha.is_empty() {
+                println!("cargo:rustc-env=UPOW_BUILD_GIT_SHA={sha}");
+            }
+        }
+    }
+    println!("cargo:rerun-if-changed=../../../.git/HEAD");
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
             "fetch_network_hashrate",

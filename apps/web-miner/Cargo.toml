@@ -10,6 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+upow-crypto = { path = "../../crates/upow-crypto" }
 upow-pow = { path = "../../crates/upow-pow" }
 upow-primitives = { features = ["public-testnet"], path = "../../crates/upow-primitives" }
 

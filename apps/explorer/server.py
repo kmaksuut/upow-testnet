@@ -34,7 +34,8 @@ BASE32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32M = 0x2BC830A3
 # UPOW-TESTNET-2 constants (smooth-6y-annual, DAA-03-6H, uncapped duration).
 NETWORK_NAME = "UPOW-TESTNET-2"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5-dev"
+BUILD_GIT_REV = os.environ.get("UPOW_BUILD_GIT_SHA", "staging")
 TARGET_BLOCK_SECONDS = 120
 MEMPOOL_PAGE_SIZE = 25
 WEB_MINER_DIR = HERE.parent / "web-miner"
@@ -930,12 +931,37 @@ class Explorer:
             subsidy = max(0, payout - full_fees)
             totals_scope = "full_block"
             net_supply = str(subsidy - full_burned)
-            util_pct = f"{(int(row['body_bytes']) * 100.0) / 8388608:.2f}"
+            used_bytes = int(row["body_bytes"])
+            used_normal_txs = sum(1 for tx in txs if tx[3] != 0)
+            used_inputs = sum(len(tx[4]) for tx in txs if tx[3] != 0)
+            used_outputs = sum(len(tx[5]) for tx in txs)
+            util_pct = f"{(used_bytes * 100.0) / 8388608:.2f}"
+            ratios = [
+                ("bytes", used_bytes / 8388608),
+                ("normal_txs", used_normal_txs / 2048),
+                ("inputs", used_inputs / 4096),
+                ("outputs", used_outputs / 3000),
+            ]
+            first_limiting = max(ratios, key=lambda kv: kv[1])[0] if used_normal_txs > 0 else "none"
+            capacity_breakdown = {
+                "bytes_used": used_bytes,
+                "bytes_cap": 8388608,
+                "normal_txs_used": used_normal_txs,
+                "normal_txs_cap": 2048,
+                "inputs_used": used_inputs,
+                "inputs_cap": 4096,
+                "outputs_used_incl_coinbase": used_outputs,
+                "outputs_cap": 3000,
+                "auth_groups_cap": 2048,
+                "first_limiting_resource": first_limiting,
+                "scope": "canonical_block",
+            }
         else:
             full_fees = full_burned = burn_ops = payout = subsidy = None
             totals_scope = "body_unavailable"
             net_supply = None
             util_pct = None
+            capacity_breakdown = None
         rel_diff = relative_difficulty_str(row["target"])
         page_items = []
         for tx in txs[offset:offset+100]:
@@ -965,6 +991,7 @@ class Explorer:
             "burn_op_count": burn_ops,
             "net_supply_change_atomic": net_supply,
             "utilization_pct": util_pct,
+            "capacity": capacity_breakdown,
             "relative_difficulty": rel_diff,
             "next_offset": offset + 100 if offset + 100 < len(txs) else None,
             "transactions": page_items,
@@ -1318,7 +1345,32 @@ def make_handler(explorer):
                 self.send(200, json.dumps({"ok": bool(gw_port), "network": NETWORK_NAME, "version": APP_VERSION}).encode(), "application/json")
                 return
             if url.path.startswith("/mine/"):
-                rel = url.path[len("/mine/"):] or "index.html"
+                rel = url.path[len("/mine/"):]
+                # Unify /mine/ UI: serve the canonical React SPA shell with COOP/COEP headers.
+                if rel in ("", "index.html"):
+                    spa_index = SPA_DIST_DIR / "index.html"
+                    if spa_index.is_file():
+                        html_bytes = seo.render_ssr_html(
+                            spa_index.read_text(encoding="utf-8"),
+                            "/mine/",
+                            origin,
+                            APP_VERSION,
+                            NETWORK_NAME,
+                            _current_tip_height(),
+                        )
+                        self.send(
+                            200,
+                            html_bytes,
+                            "text/html",
+                            cache_control="no-store",
+                            extra_headers={
+                                "Cross-Origin-Opener-Policy": "same-origin",
+                                "Cross-Origin-Embedder-Policy": "require-corp",
+                                "Cross-Origin-Resource-Policy": "same-origin",
+                            },
+                        )
+                        return
+                    rel = "index.html"
                 if ".." in rel or "\\" in rel or rel.startswith("/"):
                     self.send(400, b'{"error":"bad_path"}', "application/json")
                     return
@@ -1341,6 +1393,7 @@ def make_handler(explorer):
                     self.send(200, candidate.read_bytes(), mime, extra_headers={
                         "Cross-Origin-Opener-Policy": "same-origin",
                         "Cross-Origin-Embedder-Policy": "require-corp",
+                        "Cross-Origin-Resource-Policy": "same-origin",
                     })
                     return
                 self.send(404, b'{"error":"not_found"}', "application/json")

@@ -948,6 +948,23 @@ export function App() {
                     <MetricCard label="Size" value={formatBytes(Number(searchRes.bytes))} sub={searchRes.utilization_pct ? `${searchRes.utilization_pct}% of 8 MiB` : undefined} />
                     <MetricCard label="Fees" value={searchRes.total_fees_atomic ? `${formatAtomic(String(searchRes.total_fees_atomic), 8)}` : "Unavailable"} />
                   </div>
+                  {searchRes.capacity && typeof searchRes.capacity === "object" && (() => {
+                    const cap = searchRes.capacity as Record<string, unknown>;
+                    return (
+                      <div style={{ display: "grid", gap: 6, fontSize: 12, marginBottom: 14, padding: "10px 12px", borderRadius: 10, background: "rgba(255,255,255,0.03)", border: "1px solid var(--border)" }}>
+                        <div style={{ fontWeight: 600, color: "var(--muted)" }}>
+                          Block Capacity Breakdown · First limiting: <span style={{ color: "var(--fg)" }}>{String(cap.first_limiting_resource ?? "none")}</span>
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 14 }} className="tabular">
+                          <span>Bytes: {Number(cap.bytes_used ?? 0).toLocaleString("en-US")} / {Number(cap.bytes_cap ?? 8388608).toLocaleString("en-US")}</span>
+                          <span>Normal txs: {String(cap.normal_txs_used ?? 0)} / {String(cap.normal_txs_cap ?? 2048)}</span>
+                          <span>Inputs: {String(cap.inputs_used ?? 0)} / {String(cap.inputs_cap ?? 4096)}</span>
+                          <span>Outputs (incl. coinbase): {String(cap.outputs_used_incl_coinbase ?? 0)} / {String(cap.outputs_cap ?? 3000)}</span>
+                          <span>Auth group cap: {String(cap.auth_groups_cap ?? 2048)}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div style={{ display: "grid", gap: 6, fontSize: 13, marginBottom: 16 }}>
                     <div>
                       <span style={{ color: "var(--muted)" }}>Block ID: </span>
@@ -1446,7 +1463,7 @@ export function App() {
 
             <div>
               <label className="upow-label" htmlFor="web-miner-duty">
-                CPU Duty ({minerDuty}%)
+                Work / Rest Duty Ratio ({minerDuty}%)
               </label>
               <select
                 id="web-miner-duty"
