@@ -1,11 +1,12 @@
 //! Authoritative `UPOW-TESTNET-2` emission schedule (6-Year Smooth Annual Step-Down).
 //!
-//! - Target block interval: 120 seconds (`262_980` blocks per 365.25-day year).
-//! - Six annual eras: 1,000 → 700 → 500 → 350 → 240 → 160 UPOW (max annual step-down 33.3%,
-//!   avoiding 50% halving cliffs).
-//! - Permanent tail subsidy: 100 UPOW starting at height `1_577_881` (year 7).
+//! - Target block interval: 120 seconds (`262_980` blocks per approximate 365.25-day year).
+//! - Six annual eras: 1,000 → 700 → 500 → 350 → 240 → 160 UPOW (max 33.3% step-down applies
+//!   strictly between the first six eras; the era 6 → tail transition 160 → 100 is 37.5%).
+//! - Permanent tail subsidy: 100 UPOW starting at height `1_577_881` (year 7 onward, uncapped).
+//! - First fixed tail era adds ~3.39% (`26,298,000 / 775,791,000`) relative to pre-tail gross supply.
 //! - Pre-tail gross issuance (`issued(1_577_880)`): `775,791,000 UPOW` (`77,579,100,000,000,000 uni`).
-//! - Zero premine, zero founder allocation, uncapped duration.
+//! - Zero premine, zero founder allocation, uncapped duration; fees do not increase issuance and burns reduce net supply.
 use upow_primitives::COIN;
 
 /// Blocks per emission era (`365.25 * 86400 / 120 = 262,980` = 1 year).

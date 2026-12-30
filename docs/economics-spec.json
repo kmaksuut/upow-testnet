@@ -1,0 +1,36 @@
+{
+  "schema": "upow-economics-spec-v1",
+  "network": "UPOW-TESTNET-2",
+  "schedule_id": "smooth-6y-annual",
+  "coin_atomic_units": 100000000,
+  "unit_name": "uni",
+  "target_block_spacing_secs": 120,
+  "era_blocks": 262980,
+  "approx_era_days": 365.25,
+  "coinbase_maturity_blocks": 100,
+  "min_fee_rule": "ceil(framed_bytes / 4096) uni",
+  "max_supply": "uncapped",
+  "zero_premine": true,
+  "daa": {
+    "algorithm": "DAA-03-6H",
+    "half_life_secs": 21600,
+    "max_mtp_step_secs": 10800,
+    "mtp_window_blocks": 11,
+    "initial_expected_attempts": 960
+  },
+  "eras": [
+    { "era": 0, "start_height": 0, "end_height": 0, "subsidy_upow": 0, "cumulative_gross_end_upow": 0 },
+    { "era": 1, "start_height": 1, "end_height": 262980, "subsidy_upow": 1000, "cumulative_gross_end_upow": 262980000 },
+    { "era": 2, "start_height": 262981, "end_height": 525960, "subsidy_upow": 700, "cumulative_gross_end_upow": 447066000 },
+    { "era": 3, "start_height": 525961, "end_height": 788940, "subsidy_upow": 500, "cumulative_gross_end_upow": 578556000 },
+    { "era": 4, "start_height": 788941, "end_height": 1051920, "subsidy_upow": 350, "cumulative_gross_end_upow": 670599000 },
+    { "era": 5, "start_height": 1051921, "end_height": 1314900, "subsidy_upow": 240, "cumulative_gross_end_upow": 733714200 },
+    { "era": 6, "start_height": 1314901, "end_height": 1577880, "subsidy_upow": 160, "cumulative_gross_end_upow": 775791000 },
+    { "era": 7, "start_height": 1577881, "end_height": null, "subsidy_upow": 100, "annual_gross_tail_upow": 26298000, "first_tail_era_ratio_pct": 3.39 }
+  ],
+  "notes": [
+    "Step-down rates: 30.0% (1000->700), 28.6% (700->500), 30.0% (500->350), 31.4% (350->240), 33.3% (240->160), 37.5% (160->100).",
+    "Fixed base subsidy does not imply fixed total miner payout (fees vary) or fixed aggregate supply (uncapped tail minus burns).",
+    "Calendar durations are approximate based on 120s long-term average block spacing; transitions are strictly height-based."
+  ]
+}
