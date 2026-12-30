@@ -2,7 +2,7 @@
 
 [package]
 name = "upow-desktop"
-version = "1.0.6"
+version = "1.0.7"
 edition = "2021"
 license = "Apache-2.0 OR MIT"
 
@@ -21,11 +21,11 @@ hex = "0.4"
 thiserror = "2.0"
 tempfile = "3"
 rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
-upow-primitives = { features = ["public-testnet"], version = "1.0.6", path = "../../../crates/upow-primitives" }
-upow-crypto = { version = "1.0.6", path = "../../../crates/upow-crypto" }
-upow-consensus = { version = "1.0.6", path = "../../../crates/upow-consensus" }
-upow-wallet = { version = "1.0.6", path = "../../../crates/upow-wallet" }
-upow-ipc = { version = "1.0.6", path = "../../../crates/upow-ipc" }
+upow-primitives = { features = ["public-testnet"], version = "1.0.7", path = "../../../crates/upow-primitives" }
+upow-crypto = { version = "1.0.7", path = "../../../crates/upow-crypto" }
+upow-consensus = { version = "1.0.7", path = "../../../crates/upow-consensus" }
+upow-wallet = { version = "1.0.7", path = "../../../crates/upow-wallet" }
+upow-ipc = { version = "1.0.7", path = "../../../crates/upow-ipc" }
 
 [profile.release]
 opt-level = 3

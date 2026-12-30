@@ -1521,7 +1521,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "upow-api"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "axum",
  "hex",
@@ -1538,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "upow-cli"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "serde_json",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "upow-consensus"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "rand",
@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "upow-crypto"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "fips204",
  "hex",
@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "upow-ipc"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "rand",
@@ -1597,7 +1597,7 @@ dependencies = [
 
 [[package]]
 name = "upow-mempool"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "serde",
@@ -1610,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "upow-miner"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "serde",
@@ -1630,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "upow-net"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "snow",
@@ -1646,7 +1646,7 @@ dependencies = [
 
 [[package]]
 name = "upow-node"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "rand",
@@ -1668,7 +1668,7 @@ dependencies = [
 
 [[package]]
 name = "upow-pow"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "argon2",
  "hex",
@@ -1679,7 +1679,7 @@ dependencies = [
 
 [[package]]
 name = "upow-primitives"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "thiserror",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "upow-solo"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "serde_json",
@@ -1700,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "upow-storage"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "hex",
  "rand",
@@ -1718,7 +1718,7 @@ dependencies = [
 
 [[package]]
 name = "upow-wallet"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",

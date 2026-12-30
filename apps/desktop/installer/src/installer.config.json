@@ -1,8 +1,8 @@
 {
   "appName": "U-PoW Desktop",
   "appId": "local.upow.testnet1.desktop",
-  "appVersion": "1.0.6",
+  "appVersion": "1.0.7",
   "publisher": "U-PoW Network",
   "executableName": "upow-desktop.exe",
-  "requiredBytes": 23243264
+  "requiredBytes": 23425536
 }

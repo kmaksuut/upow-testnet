@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-GATEWAY_VERSION = "1.0.6"
+GATEWAY_VERSION = "1.0.7"
 BUILD_GIT_REV = os.environ.get("UPOW_BUILD_GIT_SHA", "staging")
 HEALTH_SCHEMA_V1 = "upow-health-v1"
 EXPECTED_NETWORK = "UPOW-TESTNET-2"
