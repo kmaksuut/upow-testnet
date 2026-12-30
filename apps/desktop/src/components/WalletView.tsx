@@ -29,6 +29,8 @@ import type {
   AccountSigningCapabilityDto,
   BalanceHistoryDto,
   ContactEntry,
+  FeeTierEstimateDto,
+  TrackedTransferItemDto,
   WalletAccount,
   WalletBalanceDto,
   WalletSubTab,
@@ -104,6 +106,11 @@ export function WalletView({
   const [maxEstimate, setMaxEstimate] = useState<MaxTransferEstimateDto | null>(null);
   const [signingBusy, setSigningBusy] = useState(false);
 
+  const [feeTiers, setFeeTiers] = useState<FeeTierEstimateDto | null>(null);
+  const [feeTierChoice, setFeeTierChoice] = useState<"economy" | "normal" | "priority">("economy");
+  const [trackedMap, setTrackedMap] = useState<Record<string, TrackedTransferItemDto>>({});
+  const [speedUpBusyTxid, setSpeedUpBusyTxid] = useState<string | null>(null);
+
   const [contactLabel, setContactLabel] = useState("");
   const [contactAddr, setContactAddr] = useState("");
   const [editingContactId, setEditingContactId] = useState<string | null>(null);
@@ -133,19 +140,78 @@ export function WalletView({
   const syncHistoryRemote = useCallback(async (acct: WalletAccount, r: BalanceRange) => {
     setHistorySyncing(true);
     try {
-      const h = await callBackend<BalanceHistoryDto>("fetch_wallet_balance_history", {
-        address: acct.address,
-        accountId: acct.id,
-        range: r,
-      });
+      const [h, tracked] = await Promise.all([
+        callBackend<BalanceHistoryDto>("fetch_wallet_balance_history", {
+          address: acct.address,
+          accountId: acct.id,
+          range: r,
+        }),
+        callBackend<TrackedTransferItemDto[]>("list_tracked_transfers").catch(() => []),
+      ]);
       setHistory(h);
       setHistoryError("");
+      const nextMap: Record<string, TrackedTransferItemDto> = {};
+      for (const t of tracked) {
+        if (t?.txid) nextMap[t.txid] = t;
+      }
+      setTrackedMap(nextMap);
     } catch (e) {
       setHistoryError(String(e));
     } finally {
       setHistorySyncing(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (subTab !== "send") return;
+    callBackend<FeeTierEstimateDto>("fetch_mempool_fee_tiers", { framedBytes: 4096 })
+      .then(setFeeTiers)
+      .catch(() => setFeeTiers(null));
+  }, [subTab, mempoolTxCount]);
+
+  const uniToDecimal = (uni: number): string => {
+    const n = BigInt(Math.max(0, Math.floor(uni)));
+    const whole = n / 100_000_000n;
+    const frac = (n % 100_000_000n).toString().padStart(8, "0");
+    return `${whole}.${frac}`;
+  };
+
+  const handleSpeedUp = async (txid: string) => {
+    if (!activeAcct || speedUpBusyTxid) return;
+    if (isWatchOnly) {
+      onNotify("bad", "Watch-only wallets cannot sign RBF replacements.");
+      return;
+    }
+    let pass: string | null = null;
+    if (requiresPassphrase) {
+      const entered = window.prompt("Enter wallet password to sign Strict Fee-Bump RBF (+25%):");
+      if (!entered) return;
+      pass = entered;
+    }
+    setSpeedUpBusyTxid(txid);
+    try {
+      const res = await callBackend<{ status: string; txid: string; message: string }>(
+        "speed_up_pending_transfer",
+        {
+          accountId: activeAcct.id,
+          txid,
+          passphrase: pass,
+          bumpPct: 25,
+        }
+      );
+      if (res.status === "mempool_accepted") {
+        onNotify("ok", `Sped up (+25%) → ${res.txid.slice(0, 12)}…`);
+        onRefreshWallet();
+        void syncHistoryRemote(activeAcct, range);
+      } else {
+        onNotify("warn", res.message || `Speed-up status: ${res.status}`);
+      }
+    } catch (e) {
+      onNotify("bad", String(e));
+    } finally {
+      setSpeedUpBusyTxid(null);
+    }
+  };
 
   useEffect(() => {
     if (!acctMenuOpen) return;
@@ -267,6 +333,12 @@ export function WalletView({
   const handlePrepareSend = async (overrideTo?: string, overrideAmount?: string) => {
     const recipient = (overrideTo ?? sendTo).trim();
     const amount = (overrideAmount ?? sendAmount).trim();
+    const chosenFee =
+      feeTierChoice === "economy" || !feeTiers
+        ? "auto"
+        : feeTierChoice === "normal"
+          ? uniToDecimal(feeTiers.normal_uni)
+          : uniToDecimal(feeTiers.priority_uni);
     try {
       const res = await callBackend<{
         plan_json: string;
@@ -278,7 +350,7 @@ export function WalletView({
         senderAddress: activeAcct.address,
         recipientAddress: recipient,
         amount,
-        fee: "auto",
+        fee: chosenFee,
         burn: "0",
         outPlanPath: null,
       });
@@ -852,6 +924,17 @@ export function WalletView({
                           <div className="mm-tx-title">
                             <span>{label}</span>
                             {!ev.confirmed && <StatusBadge tone="warn">Mempool</StatusBadge>}
+                            {!ev.confirmed && trackedMap[ev.txid]?.can_speed_up && !isWatchOnly && (
+                              <button
+                                type="button"
+                                className="upow-btn sm"
+                                style={{ padding: "2px 8px", fontSize: 11, minHeight: 22 }}
+                                disabled={speedUpBusyTxid === ev.txid}
+                                onClick={() => void handleSpeedUp(ev.txid)}
+                              >
+                                {speedUpBusyTxid === ev.txid ? "Bumping…" : "Speed Up +25%"}
+                              </button>
+                            )}
                           </div>
                           <div className="mm-tx-sub tabular">
                             {ev.confirmed && ev.block_height > 0
@@ -992,6 +1075,39 @@ export function WalletView({
                       Max
                     </button>
                   </div>
+                </div>
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 8, flexWrap: "wrap" }}>
+                    <span className="upow-label" style={{ margin: 0 }}>Fee Priority (Strict RBF-ready)</span>
+                    {feeTiers && (
+                      <span style={{ fontSize: 11.5, color: "var(--muted)" }} className="tabular">
+                        Mempool {feeTiers.occupancy_pct}% full
+                      </span>
+                    )}
+                  </div>
+                  <div className="wallet-range-pills" role="radiogroup" aria-label="Fee priority">
+                    {(
+                      [
+                        ["economy", `Economy${feeTiers ? ` (${feeTiers.economy_uni} uni)` : ""}`],
+                        ["normal", `Normal${feeTiers ? ` (${feeTiers.normal_uni} uni)` : ""}`],
+                        ["priority", `Priority${feeTiers ? ` (${feeTiers.priority_uni} uni)` : ""}`],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        role="radio"
+                        aria-checked={feeTierChoice === id}
+                        className={`wallet-range-btn${feeTierChoice === id ? " active" : ""}`}
+                        onClick={() => setFeeTierChoice(id)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {feeTiers?.note && (
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>{feeTiers.note}</div>
+                  )}
                 </div>
                 <div>
                   <button

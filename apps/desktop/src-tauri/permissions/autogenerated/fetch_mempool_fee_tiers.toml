@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fetch-mempool-fee-tiers"
+description = "Enables the fetch_mempool_fee_tiers command without any pre-configured scope."
+commands.allow = ["fetch_mempool_fee_tiers"]
+
+[[permission]]
+identifier = "deny-fetch-mempool-fee-tiers"
+description = "Denies the fetch_mempool_fee_tiers command without any pre-configured scope."
+commands.deny = ["fetch_mempool_fee_tiers"]

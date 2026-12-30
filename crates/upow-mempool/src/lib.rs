@@ -42,6 +42,9 @@ const ENTRY_OVERHEAD_BYTES: usize = 512;
 const PER_INPUT_OVERHEAD_BYTES: usize = 96;
 const MAX_MEMPOOL_EVENTS: usize = 512;
 
+/// Mainnet-grade mempool eviction TTL (72 hours; bounded by max_bytes/max_tx_count + fee eviction).
+pub const DEFAULT_MEMPOOL_TTL_SECS: u64 = 72 * 3600;
+
 /// Mempool v2 unconfirmed package chaining & strict fee-bump RBF limits.
 pub const MAX_ANCESTOR_COUNT: usize = 25;
 pub const MAX_DESCENDANT_COUNT: usize = 25;
@@ -83,7 +86,7 @@ impl MempoolConfig {
             max_tx_count: 2048,
             min_fee_per_byte_num: upow_primitives::minimum_fee(1),
             min_fee_per_byte_den: if upow_primitives::PUBLIC_TESTNET { upow_primitives::FEE_QUANTUM_BYTES as u64 } else { 1 },
-            ttl: Duration::from_secs(3600),
+            ttl: Duration::from_secs(DEFAULT_MEMPOOL_TTL_SECS),
             max_txs_per_peer_window: 64,
             peer_window: Duration::from_secs(10),
         }
@@ -95,7 +98,7 @@ impl MempoolConfig {
             max_tx_count: 4096,
             min_fee_per_byte_num: upow_primitives::minimum_fee(1),
             min_fee_per_byte_den: if upow_primitives::PUBLIC_TESTNET { upow_primitives::FEE_QUANTUM_BYTES as u64 } else { 1 },
-            ttl: Duration::from_secs(3600),
+            ttl: Duration::from_secs(DEFAULT_MEMPOOL_TTL_SECS),
             max_txs_per_peer_window: 128,
             peer_window: Duration::from_secs(10),
         }
@@ -107,7 +110,7 @@ impl MempoolConfig {
             max_tx_count: 8192,
             min_fee_per_byte_num: upow_primitives::minimum_fee(1),
             min_fee_per_byte_den: if upow_primitives::PUBLIC_TESTNET { upow_primitives::FEE_QUANTUM_BYTES as u64 } else { 1 },
-            ttl: Duration::from_secs(3600),
+            ttl: Duration::from_secs(DEFAULT_MEMPOOL_TTL_SECS),
             max_txs_per_peer_window: 256,
             peer_window: Duration::from_secs(10),
         }
@@ -1290,25 +1293,17 @@ impl Mempool {
         .0
     }
 
-    /// Selects mempool entries strictly parent-before-child using Kahn's algorithm with `outranks`
-    /// tie-breaking, respecting all 5 consensus block caps. Skipped parents never unlock their children.
+    /// Selects mempool entries using **CPFP ancestor-package fee-rate scoring** (Bitcoin Core style):
+    /// each candidate is scored by `(unconfirmed ancestor fees + own fee) / (unconfirmed ancestor bytes + own bytes)`
+    /// using checked `u128` cross-products. Winning packages are emitted strictly parents-before-children.
+    /// Skipped packages never unlock their children, preventing orphan transactions inside blocks.
     fn select_topological_entries(
         &self,
         base_bytes: usize,
         base_outputs: usize,
     ) -> (Vec<Transaction>, TemplateCapacityReport, u64) {
-        let mut remaining_parents: HashMap<Hash384, usize> =
-            HashMap::with_capacity(self.entries.len());
-        let mut ready: Vec<Hash384> = Vec::new();
-        for (&tid, e) in &self.entries {
-            let cnt = e.parents.iter().filter(|p| self.entries.contains_key(p)).count();
-            if cnt == 0 {
-                ready.push(tid);
-            } else {
-                remaining_parents.insert(tid, cnt);
-            }
-        }
-
+        let mut included: HashSet<Hash384> = HashSet::with_capacity(self.entries.len());
+        let mut skipped: HashSet<Hash384> = HashSet::new();
         let mut selected = Vec::new();
         let mut bytes_used = base_bytes;
         let mut inputs_used = 0usize;
@@ -1317,22 +1312,82 @@ impl Mempool {
         let mut selected_fees = 0u64;
         let mut report = TemplateCapacityReport::default();
 
-        while !ready.is_empty() {
-            let mut best_idx = 0usize;
-            for i in 1..ready.len() {
-                let a = &self.entries[&ready[i]];
-                let b = &self.entries[&ready[best_idx]];
-                if a.outranks(b) {
-                    best_idx = i;
+        loop {
+            let mut best: Option<(Hash384, u128, u128, Vec<Hash384>)> = None;
+            for &tid in self.entries.keys() {
+                if included.contains(&tid) || skipped.contains(&tid) {
+                    continue;
+                }
+                // Gather unincluded ancestors of `tid` plus `tid` itself.
+                let mut pkg_set: HashSet<Hash384> = HashSet::new();
+                let mut stack = vec![tid];
+                let mut blocked_by_skipped = false;
+                while let Some(cur) = stack.pop() {
+                    if included.contains(&cur) || !pkg_set.insert(cur) {
+                        continue;
+                    }
+                    if skipped.contains(&cur) {
+                        blocked_by_skipped = true;
+                        break;
+                    }
+                    if let Some(e) = self.entries.get(&cur) {
+                        for &p in &e.parents {
+                            if self.entries.contains_key(&p) && !included.contains(&p) {
+                                stack.push(p);
+                            }
+                        }
+                    }
+                }
+                if blocked_by_skipped {
+                    skipped.insert(tid);
+                    continue;
+                }
+                let mut pkg_fee = 0u128;
+                let mut pkg_bytes = 0u128;
+                for id in &pkg_set {
+                    if let Some(e) = self.entries.get(id) {
+                        pkg_fee = pkg_fee.saturating_add(u128::from(e.fee));
+                        pkg_bytes = pkg_bytes.saturating_add(u128::from(e.raw_bytes.len().max(1) as u64));
+                    }
+                }
+                let pkg_bytes = pkg_bytes.max(1);
+                let better = match &best {
+                    None => true,
+                    Some((best_tid, best_fee, best_bytes, _)) => {
+                        let lhs = pkg_fee.saturating_mul(*best_bytes);
+                        let rhs = (*best_fee).saturating_mul(pkg_bytes);
+                        lhs > rhs || (lhs == rhs && tid.0 < best_tid.0)
+                    }
+                };
+                if better {
+                    let pkg_vec: Vec<Hash384> = pkg_set.into_iter().collect();
+                    best = Some((tid, pkg_fee, pkg_bytes, pkg_vec));
                 }
             }
-            let tid = ready.swap_remove(best_idx);
-            let e = &self.entries[&tid];
-            let cap_tx = selected.len() >= MAX_NORMAL_TX_PER_BLOCK;
-            let cap_bytes = bytes_used.saturating_add(e.raw_bytes.len()) > MAX_BLOCK_BYTES;
-            let cap_in = inputs_used.saturating_add(e.input_count) > MAX_INPUTS_PER_BLOCK;
-            let cap_out = outputs_used.saturating_add(e.output_count) > MAX_OUTPUTS_PER_BLOCK;
-            let cap_grp = groups_used.saturating_add(e.auth_group_count) > MAX_AUTH_GROUPS_PER_BLOCK;
+
+            let Some((best_tid, _pkg_fee, _pkg_bytes, pkg_vec)) = best else {
+                break;
+            };
+
+            let mut pkg_raw_bytes = 0usize;
+            let mut pkg_in = 0usize;
+            let mut pkg_out = 0usize;
+            let mut pkg_grp = 0usize;
+            let mut pkg_fee_u64 = 0u64;
+            for id in &pkg_vec {
+                let e = &self.entries[id];
+                pkg_raw_bytes = pkg_raw_bytes.saturating_add(e.raw_bytes.len());
+                pkg_in = pkg_in.saturating_add(e.input_count);
+                pkg_out = pkg_out.saturating_add(e.output_count);
+                pkg_grp = pkg_grp.saturating_add(e.auth_group_count);
+                pkg_fee_u64 = pkg_fee_u64.saturating_add(e.fee);
+            }
+
+            let cap_tx = selected.len().saturating_add(pkg_vec.len()) > MAX_NORMAL_TX_PER_BLOCK;
+            let cap_bytes = bytes_used.saturating_add(pkg_raw_bytes) > MAX_BLOCK_BYTES;
+            let cap_in = inputs_used.saturating_add(pkg_in) > MAX_INPUTS_PER_BLOCK;
+            let cap_out = outputs_used.saturating_add(pkg_out) > MAX_OUTPUTS_PER_BLOCK;
+            let cap_grp = groups_used.saturating_add(pkg_grp) > MAX_AUTH_GROUPS_PER_BLOCK;
             let hit_count = usize::from(cap_tx)
                 + usize::from(cap_bytes)
                 + usize::from(cap_in)
@@ -1371,28 +1426,54 @@ impl Mempool {
                     }
                     .to_string();
                 }
-                // Do NOT unlock children when a parent does not fit in this block.
+                skipped.insert(best_tid);
                 continue;
             }
-            // Note: `e.raw_bytes` is already canonical framed tx encoding (no extra +4 prefix in Block::encode!).
-            bytes_used = bytes_used.saturating_add(e.raw_bytes.len());
-            inputs_used = inputs_used.saturating_add(e.input_count);
-            outputs_used = outputs_used.saturating_add(e.output_count);
-            groups_used = groups_used.saturating_add(e.auth_group_count);
-            selected_fees = selected_fees.saturating_add(e.fee);
-            selected.push(e.tx.clone());
 
-            if let Some(ch) = self.children.get(&tid) {
-                for &c in ch {
-                    if let Some(cnt) = remaining_parents.get_mut(&c) {
-                        *cnt = cnt.saturating_sub(1);
-                        if *cnt == 0 {
-                            remaining_parents.remove(&c);
-                            ready.push(c);
+            // Order `pkg_vec` strictly parent-before-child via Kahn's algorithm.
+            let pkg_set: HashSet<Hash384> = pkg_vec.iter().copied().collect();
+            let mut rem: HashMap<Hash384, usize> = HashMap::with_capacity(pkg_vec.len());
+            let mut ready: Vec<Hash384> = Vec::new();
+            for &id in &pkg_vec {
+                let cnt = self.entries[&id]
+                    .parents
+                    .iter()
+                    .filter(|p| pkg_set.contains(p))
+                    .count();
+                if cnt == 0 {
+                    ready.push(id);
+                } else {
+                    rem.insert(id, cnt);
+                }
+            }
+            while !ready.is_empty() {
+                let mut best_i = 0usize;
+                for i in 1..ready.len() {
+                    if self.entries[&ready[i]].outranks(&self.entries[&ready[best_i]]) {
+                        best_i = i;
+                    }
+                }
+                let id = ready.swap_remove(best_i);
+                let e = &self.entries[&id];
+                included.insert(id);
+                selected.push(e.tx.clone());
+                if let Some(ch) = self.children.get(&id) {
+                    for &c in ch {
+                        if let Some(cnt) = rem.get_mut(&c) {
+                            *cnt = cnt.saturating_sub(1);
+                            if *cnt == 0 {
+                                rem.remove(&c);
+                                ready.push(c);
+                            }
                         }
                     }
                 }
             }
+            bytes_used = bytes_used.saturating_add(pkg_raw_bytes);
+            inputs_used = inputs_used.saturating_add(pkg_in);
+            outputs_used = outputs_used.saturating_add(pkg_out);
+            groups_used = groups_used.saturating_add(pkg_grp);
+            selected_fees = selected_fees.saturating_add(pkg_fee_u64);
         }
 
         report.bytes_used = bytes_used;
@@ -1434,12 +1515,31 @@ impl Mempool {
         (blk, report)
     }
 
-    /// Computes transparent size-based fee tiers from local mempool occupancy (never skewed by outliers).
+    /// Computes transparent, outlier-resistant quantile fee tiers scaled to `framed_bytes`.
+    /// When the mempool fits cleanly in a single block (< 50% occupancy), returns the consensus minimum
+    /// so users never overpay on quiet networks. Under congestion, uses the next-block cutoff and 25th
+    /// percentile rank quantiles (immune to single-tx outlier fees).
     pub fn estimate_fee_tiers(&self, framed_bytes: usize) -> FeeTierEstimate {
         let min_f = upow_primitives::minimum_fee(framed_bytes);
         let occ_cnt = (self.entries.len().saturating_mul(100)) / self.cfg.max_tx_count.max(1);
         let occ_bytes = (self.tracked_bytes.saturating_mul(100)) / self.cfg.max_bytes.max(1);
         let occ = occ_cnt.max(occ_bytes).min(100) as u8;
+        let total_raw: usize = self.entries.values().map(|e| e.raw_bytes.len()).sum();
+        let overflows_block = self.entries.len() > MAX_NORMAL_TX_PER_BLOCK
+            || exact_block_base_bytes(1).saturating_add(total_raw) > MAX_BLOCK_BYTES;
+
+        if !overflows_block && occ < 50 {
+            return FeeTierEstimate {
+                framed_bytes,
+                min_consensus_uni: min_f,
+                economy_uni: min_f,
+                normal_uni: min_f,
+                priority_uni: min_f,
+                occupancy_pct: occ,
+                note: "Uncongested mempool — consensus minimum fee enters the very next block.".into(),
+            };
+        }
+
         let (normal_mult, prio_mult) = if occ >= 80 {
             (2u64, 4u64)
         } else if occ >= 50 {
@@ -1447,14 +1547,58 @@ impl Mempool {
         } else {
             (1u64, 1u64)
         };
+
+        let mut ranked: Vec<&MempoolEntry> = self.entries.values().collect();
+        ranked.sort_by(|a, b| {
+            if a.txid == b.txid {
+                std::cmp::Ordering::Equal
+            } else if a.outranks(b) {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            }
+        });
+
+        let mut used = exact_block_base_bytes(1);
+        let mut prefix_len = 0usize;
+        for e in &ranked {
+            if prefix_len >= MAX_NORMAL_TX_PER_BLOCK
+                || used.saturating_add(e.raw_bytes.len()) > MAX_BLOCK_BYTES
+            {
+                break;
+            }
+            used = used.saturating_add(e.raw_bytes.len());
+            prefix_len += 1;
+        }
+        let scale_uni = |e: &MempoolEntry| -> u64 {
+            let num = u128::from(e.fee).saturating_mul(u128::from(framed_bytes.max(1) as u64));
+            let den = u128::from(e.raw_bytes.len().max(1) as u64);
+            num.div_ceil(den).min(u128::from(u64::MAX)) as u64
+        };
+        let (cutoff_uni, top25_uni) = if prefix_len > 0 {
+            let cut = scale_uni(ranked[prefix_len - 1]);
+            let t25 = scale_uni(ranked[prefix_len / 4]);
+            (cut, t25)
+        } else {
+            (min_f, min_f)
+        };
+
+        let economy_uni = min_f.max(cutoff_uni);
+        let normal_uni = economy_uni
+            .max(cutoff_uni.saturating_mul(115) / 100)
+            .max(min_f.saturating_mul(normal_mult));
+        let priority_uni = normal_uni
+            .max(top25_uni.saturating_mul(125) / 100)
+            .max(min_f.saturating_mul(prio_mult));
+
         FeeTierEstimate {
             framed_bytes,
             min_consensus_uni: min_f,
-            economy_uni: min_f,
-            normal_uni: min_f.saturating_mul(normal_mult),
-            priority_uni: min_f.saturating_mul(prio_mult),
+            economy_uni,
+            normal_uni,
+            priority_uni,
             occupancy_pct: occ,
-            note: "Higher fees only improve template ordering under congestion; they never restart an idle chain or speed up empty blocks.".into(),
+            note: "Quantile-based fee tiers derived from current mempool congestion (outlier-resistant).".into(),
         }
     }
 

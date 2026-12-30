@@ -688,6 +688,10 @@ enum ActorCmd {
     MempoolStatus {
         reply: oneshot::Sender<Result<MempoolStatus, NodeError>>,
     },
+    MempoolFeeTiers {
+        framed_bytes: usize,
+        reply: oneshot::Sender<Result<upow_mempool::FeeTierEstimate, NodeError>>,
+    },
     SubmitRawTx {
         raw: Vec<u8>,
         source_peer: Option<PeerId>,
@@ -1608,6 +1612,17 @@ impl NodeHandle {
     pub async fn mempool_status(&self) -> Result<MempoolStatus, NodeError> {
         self.send_cmd(|reply| ActorCmd::MempoolStatus { reply })
             .await
+    }
+
+    pub async fn mempool_fee_tiers(
+        &self,
+        framed_bytes: usize,
+    ) -> Result<upow_mempool::FeeTierEstimate, NodeError> {
+        self.send_cmd(|reply| ActorCmd::MempoolFeeTiers {
+            framed_bytes,
+            reply,
+        })
+        .await
     }
 
     pub async fn submit_raw_tx(
@@ -3441,6 +3456,13 @@ fn store_actor_loop(
             }
             ActorCmd::MempoolStatus { reply } => {
                 let _ = reply.send(Ok(mempool.status()));
+            }
+            ActorCmd::MempoolFeeTiers {
+                framed_bytes,
+                reply,
+            } => {
+                let clamped = framed_bytes.clamp(128, upow_primitives::MAX_TX_FRAME_BYTES);
+                let _ = reply.send(Ok(mempool.estimate_fee_tiers(clamped)));
             }
             ActorCmd::SubmitRawTx {
                 raw,

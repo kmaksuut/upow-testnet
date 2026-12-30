@@ -336,6 +336,40 @@ async fn sign_and_submit_bound_plan(
 }
 
 #[tauri::command]
+async fn fetch_mempool_fee_tiers(
+    state: tauri::State<'_, AppState>,
+    framed_bytes: Option<usize>,
+) -> Result<adapter::FeeTierEstimateDto, String> {
+    let cfg = current_cfg(&state).await?;
+    Ok(adapter::fetch_mempool_fee_tiers(cfg.api_addr, framed_bytes.unwrap_or(4096)).await)
+}
+
+#[tauri::command]
+async fn speed_up_pending_transfer(
+    state: tauri::State<'_, AppState>,
+    account_id: Option<String>,
+    txid: String,
+    passphrase: Option<String>,
+    bump_pct: Option<u64>,
+) -> Result<adapter::SignedSubmitResultDto, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let cfg = current_cfg(&state).await?;
+    let acct_id = match account_id.filter(|s| !s.trim().is_empty()) {
+        Some(id) => id,
+        None => wallet_manager::list_wallet_accounts(&data_dir)?.active_account_id,
+    };
+    wallet_manager::speed_up_pending_transfer(
+        &data_dir,
+        &cfg,
+        &acct_id,
+        txid.trim(),
+        passphrase,
+        bump_pct,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn list_tracked_transfers(
     state: tauri::State<'_, AppState>,
     account_id: Option<String>,
@@ -1504,6 +1538,8 @@ fn main() {
             fetch_chain_block_detail,
             fetch_explorer_tx_status,
             fetch_mempool_txs,
+            fetch_mempool_fee_tiers,
+            speed_up_pending_transfer,
             trigger_node_prune,
             get_connection_profile,
             add_node_peer,

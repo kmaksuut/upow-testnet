@@ -511,3 +511,120 @@ fn new_tip_reconciles_mined_parent_vs_shifted_height_child() {
     assert_eq!(ev.event, "evicted");
     assert_eq!(ev.reason, "unconfirmed_parent_height_shifted");
 }
+
+#[test]
+fn cpfp_high_fee_child_pulls_low_fee_parent_ahead_of_medium_tx() {
+    let mut view = TestView::new(50);
+    let alice = kp(10);
+    let bob = kp(11);
+    let carol = kp(12);
+    let miner = kp(98);
+    let (root_a, rec_a) = view.seed(0xF1, alice.owner(), 1_000_000, 10);
+    let (root_c, rec_c) = view.seed(0xF2, carol.owner(), 1_000_000, 10);
+    let mut mp = Mempool::new(MempoolConfig::desktop(), view.tip().block_id, view.tip().height);
+    let now = Instant::now();
+    let prospective_h = view.tip().height + 1;
+
+    // Low-fee parent (fee 100)
+    let tx_parent = build_signed_tx(
+        view.manifest().chain_id,
+        vec![(root_a, &alice, &rec_a)],
+        vec![
+            TxOutput { amount: 100_000, owner: bob.owner() },
+            TxOutput { amount: 899_900, owner: alice.owner() },
+        ],
+        100,
+        0,
+    );
+    let tid_parent = txid_of(&tx_parent);
+    mp.admit_raw_tx(&view, &tx_parent.encode_framed().unwrap(), None, now).unwrap();
+
+    // High-fee CPFP child (fee 50_000 -> package fee = 50_100 over 2 txs ≈ 25_050/tx!)
+    let op_p = OutPoint { txid: tid_parent, output_index: 1 };
+    let rec_p = UtxoRecord {
+        amount: 899_900,
+        owner: alice.owner(),
+        created_height: prospective_h,
+        is_coinbase: false,
+    };
+    let tx_child = build_signed_tx(
+        view.manifest().chain_id,
+        vec![(op_p, &alice, &rec_p)],
+        vec![TxOutput { amount: 849_900, owner: bob.owner() }],
+        50_000,
+        0,
+    );
+    let tid_child = txid_of(&tx_child);
+    mp.admit_raw_tx(&view, &tx_child.encode_framed().unwrap(), None, now).unwrap();
+
+    // Independent medium-fee tx (fee 2_000 — higher than parent alone, much lower than CPFP package!)
+    let tx_med = build_signed_tx(
+        view.manifest().chain_id,
+        vec![(root_c, &carol, &rec_c)],
+        vec![TxOutput { amount: 998_000, owner: bob.owner() }],
+        2_000,
+        0,
+    );
+    let tid_med = txid_of(&tx_med);
+    mp.admit_raw_tx(&view, &tx_med.encode_framed().unwrap(), None, now).unwrap();
+
+    let (tpl, report) = mp.build_mining_template_with_report(
+        &view,
+        &view.recent_timestamps().unwrap(),
+        miner.owner(),
+        1,
+        view.tip().timestamp + 120,
+    );
+    assert_eq!(report.normal_txs_used, 3);
+    let order: Vec<Hash384> = tpl.transactions.iter().skip(1).map(txid_of).collect();
+    assert_eq!(order, vec![tid_parent, tid_child, tid_med]);
+
+    // Replay all 3 sequentially to confirm consensus validity.
+    let mut replay = TestView::new(50);
+    replay.seed(0xF1, alice.owner(), 1_000_000, 10);
+    replay.seed(0xF2, carol.owner(), 1_000_000, 10);
+    for tx in tpl.transactions.iter().skip(1) {
+        replay.apply_tx(tx, prospective_h);
+    }
+}
+
+#[test]
+fn fee_tiers_scale_cleanly_under_congestion_without_outlier_skew() {
+    let mut view = TestView::new(60);
+    let sender = kp(13);
+    let recip = kp(14);
+    let now = Instant::now();
+
+    // Tight config (max_tx_count = 6) so 5 txs triggers >= 80% occupancy congestion path.
+    let mut cfg = MempoolConfig::low_mem_1gib();
+    cfg.max_tx_count = 6;
+    assert_eq!(cfg.ttl.as_secs(), upow_mempool::DEFAULT_MEMPOOL_TTL_SECS);
+    let mut mp = Mempool::new(cfg, view.tip().block_id, view.tip().height);
+
+    // Empty mempool -> consensus minimum across all 3 tiers.
+    let empty_est = mp.estimate_fee_tiers(4096);
+    assert_eq!(empty_est.economy_uni, empty_est.min_consensus_uni);
+    assert_eq!(empty_est.normal_uni, empty_est.min_consensus_uni);
+    assert_eq!(empty_est.priority_uni, empty_est.min_consensus_uni);
+
+    // Admit 4 normal txs (fee 100) + 1 extreme outlier tx (fee 500_000).
+    for (i, fee) in [100u64, 100, 100, 100, 500_000].into_iter().enumerate() {
+        let (op, rec) = view.seed(0x60 + i as u8, sender.owner(), 1_000_000, 10);
+        let tx = build_signed_tx(
+            view.manifest().chain_id,
+            vec![(op, &sender, &rec)],
+            vec![TxOutput { amount: 1_000_000 - fee, owner: recip.owner() }],
+            fee,
+            0,
+        );
+        mp.admit_raw_tx(&view, &tx.encode_framed().unwrap(), None, now).unwrap();
+    }
+
+    let est = mp.estimate_fee_tiers(4096);
+    assert!(est.occupancy_pct >= 80);
+    assert!(est.min_consensus_uni <= est.economy_uni);
+    assert!(est.economy_uni <= est.normal_uni);
+    assert!(est.normal_uni <= est.priority_uni);
+    // Single 500_000 outlier must NOT dominate the 25th-percentile priority estimate!
+    assert!(est.priority_uni < 50_000, "outlier skewed priority tier: {}", est.priority_uni);
+}

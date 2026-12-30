@@ -234,6 +234,7 @@ pub fn build_router(node: NodeHandle, cfg: &ApiConfig) -> Router {
         .route("/v1/owners/{owner}/utxos", get(list_owner_utxos_v1))
         .route("/v1/owners/{owner}/activity", get(list_owner_activity_v1))
         .route("/v1/mempool/status", get(mempool_status_v1))
+        .route("/v1/mempool/fee-tiers", get(mempool_fee_tiers_v1))
         .route("/v1/mempool/txs", get(list_mempool_txs_v1))
         .route("/v1/tx/submit", post(submit_tx_v1))
         .route("/v1/peers/connect", post(connect_peer_v1))
@@ -770,6 +771,30 @@ async fn mempool_status_v1(State(st): State<ApiState>) -> Response {
     };
     match tokio::time::timeout(st.request_timeout, st.node.mempool_status()).await {
         Ok(Ok(ms)) => (StatusCode::OK, Json(ms)).into_response(),
+        Ok(Err(e)) => map_node_err(e),
+        Err(_) => json_err(StatusCode::GATEWAY_TIMEOUT, "timeout", "request timed out"),
+    }
+}
+
+#[derive(Deserialize)]
+struct FeeTiersQuery {
+    bytes: Option<usize>,
+}
+
+async fn mempool_fee_tiers_v1(
+    State(st): State<ApiState>,
+    Query(q): Query<FeeTiersQuery>,
+) -> Response {
+    let Ok(_permit) = st.light_sem.try_acquire() else {
+        return json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "busy",
+            "concurrency cap reached",
+        );
+    };
+    let framed_bytes = q.bytes.unwrap_or(4096).clamp(128, MAX_TX_FRAME_BYTES);
+    match tokio::time::timeout(st.request_timeout, st.node.mempool_fee_tiers(framed_bytes)).await {
+        Ok(Ok(est)) => (StatusCode::OK, Json(est)).into_response(),
         Ok(Err(e)) => map_node_err(e),
         Err(_) => json_err(StatusCode::GATEWAY_TIMEOUT, "timeout", "request timed out"),
     }

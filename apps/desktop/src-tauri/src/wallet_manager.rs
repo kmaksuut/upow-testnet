@@ -705,6 +705,10 @@ pub struct TrackedTxRecord {
     pub archived_branch_records: Vec<ArchivedBranchRecord>,
     #[serde(default)]
     pub reorg_events: Vec<TxReorgEvent>,
+    #[serde(default)]
+    pub plan_json: Option<String>,
+    #[serde(default)]
+    pub replaced_by_txid: Option<String>,
     pub message: String,
 }
 
@@ -732,6 +736,10 @@ pub struct TxLifecycleDto {
     pub mempool_last_event: Option<String>,
     #[serde(default)]
     pub mempool_last_reason: Option<String>,
+    #[serde(default)]
+    pub can_speed_up: bool,
+    #[serde(default)]
+    pub replaced_by_txid: Option<String>,
 }
 
 pub fn tracked_txs_path(data_dir: &Path) -> PathBuf {
@@ -883,6 +891,8 @@ pub fn record_submitted_transfer_for_account(
         archived_other_branch: false,
         archived_branch_records: Vec::new(),
         reorg_events: Vec::new(),
+        plan_json: serde_json::to_string(plan).ok(),
+        replaced_by_txid: None,
         message: res.message.clone(),
     };
     items.insert(0, rec);
@@ -1193,6 +1203,158 @@ pub async fn sign_and_submit_bound_plan_for_account(
     Ok(res)
 }
 
+/// Replaces a pending transaction using Strict Fee-Bump Only RBF:
+/// preserves every input, burn amount, and non-sender recipient output, and bumps the fee
+/// by at least `RBF_MIN_FEE_BUMP_PCT` (20%, default 25%) from change or a spare mature UTXO.
+pub async fn speed_up_pending_transfer(
+    data_dir: &Path,
+    cfg: &ConnectionConfig,
+    account_id: &str,
+    txid: &str,
+    optional_passphrase: Option<String>,
+    bump_pct: Option<u64>,
+) -> Result<SignedSubmitResultDto, String> {
+    let mut items = load_tracked_txs(data_dir);
+    let idx = items
+        .iter()
+        .position(|r| r.txid == txid)
+        .ok_or_else(|| "Pending transaction not found in local wallet history.".to_string())?;
+    let (old_plan_json, rec_acct) = {
+        let rec = &items[idx];
+        if rec.status != "pending" {
+            return Err(format!("Transaction cannot be sped up in state '{}'.", rec.status));
+        }
+        let pj = rec
+            .plan_json
+            .clone()
+            .ok_or_else(|| "Original transfer plan unavailable for RBF speed-up.".to_string())?;
+        (pj, rec.account_id.clone())
+    };
+    if let Some(ref ra) = rec_acct {
+        if ra != account_id {
+            return Err("Transaction belongs to a different wallet account.".into());
+        }
+    }
+
+    let old_plan: UnsignedTransferPlan =
+        serde_json::from_str(&old_plan_json).map_err(|e| format!("Invalid stored plan: {e}"))?;
+    let pct = bump_pct.unwrap_or(25).clamp(20, 500);
+    let recs = old_plan.effective_recipients().map_err(|e| e.to_string())?;
+    let old_out_count = recs.len() + usize::from(old_plan.change_amount > 0);
+    let old_bytes = old_plan
+        .estimated_frame_bytes
+        .max(upow_wallet::framed_v1_tx_len(old_plan.inputs.len(), old_out_count))
+        .max(1);
+    let min_bump = (old_plan.fee / 5)
+        .max(upow_primitives::minimum_fee(old_bytes))
+        .max(1);
+    let mut delta_fee = (old_plan.fee.saturating_mul(pct) / 100).max(min_bump);
+    let mut new_plan = old_plan.clone();
+    new_plan.fee_source = format!("rbf_speed_up_+{pct}pct");
+
+    if old_plan.change_amount >= delta_fee {
+        let next_change = old_plan.change_amount - delta_fee;
+        let next_out_count = recs.len() + usize::from(next_change > 0);
+        let next_bytes = upow_wallet::framed_v1_tx_len(new_plan.inputs.len(), next_out_count).max(1);
+        let mut next_fee = old_plan.fee.saturating_add(delta_fee);
+        // Ensure strictly higher fee rate against `next_bytes`.
+        let min_rate_fee = (u128::from(old_plan.fee) * u128::from(next_bytes as u64)
+            / u128::from(old_bytes as u64))
+        .saturating_add(1) as u64;
+        if next_fee < min_rate_fee {
+            let extra = min_rate_fee - next_fee;
+            if next_change < extra {
+                return Err("Insufficient change to meet strict RBF fee-rate increase.".into());
+            }
+            next_fee = min_rate_fee;
+            new_plan.change_amount = next_change - extra;
+        } else {
+            new_plan.change_amount = next_change;
+        }
+        new_plan.fee = next_fee;
+        new_plan.estimated_frame_bytes = next_bytes;
+    } else {
+        // Zero/small change (e.g. Max-Send): pull smallest spare spendable UTXO.
+        let sender_owner = upow_primitives::Hash384::from_hex(&old_plan.change_owner_hex)
+            .map_err(|e| format!("Invalid sender owner: {e}"))?;
+        let (_tip_id, tip_h, _sv, utxos) =
+            adapter::fetch_spendable_owner_utxos(cfg.api_addr, sender_owner).await?;
+        let used: HashSet<(String, u32)> = old_plan
+            .inputs
+            .iter()
+            .map(|i| (i.txid_hex.clone(), i.output_index))
+            .collect();
+        let spend_h = tip_h.saturating_add(1);
+        let mut candidates: Vec<_> = utxos
+            .into_iter()
+            .filter(|(op, rec)| {
+                rec.owner == sender_owner
+                    && !used.contains(&(op.txid.to_hex(), op.output_index))
+                    && (!rec.is_coinbase
+                        || spend_h.saturating_sub(rec.created_height)
+                            >= upow_primitives::COINBASE_MATURITY)
+            })
+            .collect();
+        candidates.sort_by_key(|(_, rec)| rec.amount);
+
+        let mut added_sum = 0u64;
+        let mut funded = false;
+        for (op, rec) in candidates {
+            if new_plan.inputs.len() >= upow_primitives::MAX_TX_ITEMS {
+                break;
+            }
+            new_plan.inputs.push(upow_wallet::PlanInput {
+                txid_hex: op.txid.to_hex(),
+                output_index: op.output_index,
+                amount: rec.amount,
+                owner_hex: rec.owner.to_hex(),
+                created_height: rec.created_height,
+                is_coinbase: rec.is_coinbase,
+            });
+            added_sum = added_sum.saturating_add(rec.amount);
+            let avail = old_plan.change_amount.saturating_add(added_sum);
+            let next_bytes = upow_wallet::framed_v1_tx_len(new_plan.inputs.len(), recs.len() + 1).max(1);
+            let min_rate_fee = (u128::from(old_plan.fee) * u128::from(next_bytes as u64)
+                / u128::from(old_bytes as u64))
+            .saturating_add(1) as u64;
+            let req_bump = min_bump.max(upow_primitives::minimum_fee(next_bytes));
+            delta_fee = delta_fee.max(req_bump);
+            let target_fee = old_plan.fee.saturating_add(delta_fee).max(min_rate_fee);
+            let needed = target_fee.saturating_sub(old_plan.fee);
+            if avail >= needed {
+                new_plan.fee = target_fee;
+                new_plan.change_amount = avail - needed;
+                new_plan.estimated_frame_bytes = next_bytes;
+                funded = true;
+                break;
+            }
+        }
+        if !funded {
+            return Err("Insufficient change or spare mature UTXO to pay RBF fee bump.".into());
+        }
+    }
+
+    let ks = load_verified_account_keystore(data_dir, account_id, &new_plan, optional_passphrase)?;
+    let pkt = sign_transfer_plan(ks.keypair(), &new_plan).map_err(|e| e.to_string())?;
+    let pkt_json = serde_json::to_string(&pkt).map_err(|e| e.to_string())?;
+    let (tx_bytes, tid, wid) = adapter::verify_signed_packet_against_plan(&pkt_json, &new_plan)?;
+    let res = adapter::submit_verified_tx_bytes(cfg, tx_bytes, tid, wid).await?;
+    if res.status == "mempool_accepted" {
+        let new_txid = res.txid.clone().unwrap_or_default();
+        let short_new: String = new_txid.chars().take(12).collect();
+        if let Some(old_rec) = items.get_mut(idx) {
+            old_rec.status = "replaced".into();
+            old_rec.replaced_by_txid = (!new_txid.is_empty()).then_some(new_txid);
+            old_rec.mempool_last_event = Some("replaced".into());
+            old_rec.mempool_last_reason = Some("rbf_fee_bump".into());
+            old_rec.message = format!("Replaced by higher-fee tx {short_new}…");
+        }
+        let _ = save_tracked_txs(data_dir, &items);
+        let _ = record_submitted_transfer_for_account(data_dir, Some(account_id), &new_plan, &res);
+    }
+    Ok(res)
+}
+
 #[derive(Deserialize)]
 struct NodeTxStatusResp {
     status: String,
@@ -1260,6 +1422,8 @@ fn record_to_dto(rec: &TrackedTxRecord, stale: bool) -> TxLifecycleDto {
         first_confirmed_unix_ms: rec.first_confirmed_unix_ms,
         mempool_last_event: rec.mempool_last_event.clone(),
         mempool_last_reason: rec.mempool_last_reason.clone(),
+        can_speed_up: rec.status == "pending" && rec.plan_json.is_some(),
+        replaced_by_txid: rec.replaced_by_txid.clone(),
     }
 }
 
@@ -1414,6 +1578,8 @@ async fn check_tx_lifecycle_inner(
                 archived_other_branch: false,
                 archived_branch_records: Vec::new(),
                 reorg_events: Vec::new(),
+                plan_json: None,
+                replaced_by_txid: None,
                 message: "Awaiting verification".into(),
             },
         );

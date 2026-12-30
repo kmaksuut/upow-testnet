@@ -260,3 +260,22 @@ export interface PrereleaseUpdateCheckDto {
   mining_active: boolean;
   reason: string;
 }
+
+export interface FeeTierEstimateDto {
+  framed_bytes: number;
+  min_consensus_uni: number;
+  economy_uni: number;
+  normal_uni: number;
+  priority_uni: number;
+  occupancy_pct: number;
+  note: string;
+}
+
+export interface TrackedTransferItemDto {
+  txid: string;
+  status: string;
+  confirmations: number;
+  can_speed_up?: boolean;
+  replaced_by_txid?: string | null;
+  message?: string;
+}

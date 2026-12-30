@@ -744,6 +744,21 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
+        "fee-tiers" => {
+            let api_addr = parse_addr(&require_flag(sub, "--api")?)?;
+            let bytes: usize = get_flag(sub, "--bytes")
+                .map(|s| s.parse::<usize>().map_err(|_| "invalid --bytes".to_string()))
+                .transpose()?
+                .unwrap_or(4096);
+            verify_api_network(api_addr)?;
+            let path = format!("/v1/mempool/fee-tiers?bytes={bytes}");
+            let (code, body) = http_request_loopback(api_addr, "GET", &path, None, None, b"")?;
+            if code != 200 {
+                return Err(format!("HTTP {code}: {body}"));
+            }
+            println!("{body}");
+            Ok(())
+        }
         other => Err(format!("unknown wallet subcommand '{other}'")),
     }
 }

@@ -48,6 +48,8 @@ fn main() {
             "fetch_chain_block_detail",
             "fetch_explorer_tx_status",
             "fetch_mempool_txs",
+            "fetch_mempool_fee_tiers",
+            "speed_up_pending_transfer",
             "trigger_node_prune",
             "get_connection_profile",
             "add_node_peer",

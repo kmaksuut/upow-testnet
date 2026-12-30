@@ -44,6 +44,8 @@
     "allow-fetch-chain-block-detail",
     "allow-fetch-explorer-tx-status",
     "allow-fetch-mempool-txs",
+    "allow-fetch-mempool-fee-tiers",
+    "allow-speed-up-pending-transfer",
     "allow-trigger-node-prune",
     "allow-get-connection-profile",
     "allow-add-node-peer",

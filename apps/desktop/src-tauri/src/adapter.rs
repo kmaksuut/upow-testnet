@@ -1124,6 +1124,46 @@ pub async fn fetch_wallet_activity_with_explorer(
     Ok(activity)
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FeeTierEstimateDto {
+    pub framed_bytes: usize,
+    pub min_consensus_uni: u64,
+    pub economy_uni: u64,
+    pub normal_uni: u64,
+    pub priority_uni: u64,
+    pub occupancy_pct: u8,
+    pub note: String,
+}
+
+pub async fn fetch_mempool_fee_tiers(
+    api_addr: SocketAddr,
+    framed_bytes: usize,
+) -> FeeTierEstimateDto {
+    let clamped = framed_bytes.clamp(128, upow_primitives::MAX_TX_FRAME_BYTES);
+    if let Ok((200, body)) = http_loopback_get(
+        api_addr,
+        &format!("/v1/mempool/fee-tiers?bytes={clamped}"),
+        Duration::from_secs(3),
+    )
+    .await
+    {
+        if let Ok(dto) = serde_json::from_str::<FeeTierEstimateDto>(&body) {
+            return dto;
+        }
+    }
+    let (num, den) = fetch_mempool_fee_policy(api_addr).await;
+    let min_f = upow_wallet::effective_min_fee(clamped, num, den);
+    FeeTierEstimateDto {
+        framed_bytes: clamped,
+        min_consensus_uni: min_f,
+        economy_uni: min_f,
+        normal_uni: min_f,
+        priority_uni: min_f,
+        occupancy_pct: 0,
+        note: "Fallback estimate from connected node fee policy.".into(),
+    }
+}
+
 pub async fn fetch_mempool_fee_policy(api_addr: SocketAddr) -> (u64, u64) {
     let default_policy = (1u64, upow_primitives::FEE_QUANTUM_BYTES as u64);
     let Ok((200, body)) =
