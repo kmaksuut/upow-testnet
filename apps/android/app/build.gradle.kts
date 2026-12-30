@@ -31,8 +31,8 @@ android {
         applicationId = "local.upow.testnet1"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10005
-        versionName = "1.0.4"
+        versionCode = 10006
+        versionName = "1.0.5"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

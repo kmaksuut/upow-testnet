@@ -10,7 +10,9 @@ import local.upow.testnet1.data.isAllowedGatewayUrl
 import local.upow.testnet1.data.mergeAndDeduplicateActivity
 import local.upow.testnet1.data.EXPECTED_CHAIN_ID
 import local.upow.testnet1.data.EXPECTED_GENESIS_ID
+import local.upow.testnet1.data.AppUpdater
 import local.upow.testnet1.data.WalletDataState
+import local.upow.testnet1.miner.MinerController
 import local.upow.testnet1.data.parseStrictNonNegativeBigInt
 import local.upow.testnet1.data.validateBalanceSnapshotFields
 import local.upow.testnet1.qr.QrCodeBitmap
@@ -189,5 +191,38 @@ class UpowLogicTest {
         val badMath = validateBalanceSnapshotFields(owner, owner, EXPECTED_CHAIN_ID, EXPECTED_GENESIS_ID, "10", "11", "0", 1L, tipId, false, "fresh", "n", "r", "t")
         assertFalse(badMath.ok)
         assertEquals(WalletDataState.INVALID_DATA, badMath.dataState)
+    }
+
+    @Test
+    fun selectsOnlyNewerPublishedPrereleaseApkAndChecksSums() {
+        val json = """
+            [
+              {"tag_name":"v1.0.6","draft":false,"prerelease":false,"assets":[{"name":"upow-android-1.0.6-arm64-v8a.apk","browser_download_url":"https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.6/upow-android-1.0.6-arm64-v8a.apk"}]},
+              {"tag_name":"v1.0.7","draft":true,"prerelease":true,"assets":[{"name":"upow-android-1.0.7-arm64-v8a.apk","browser_download_url":"https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.7/upow-android-1.0.7-arm64-v8a.apk"}]},
+              {"tag_name":"v1.0.5","draft":false,"prerelease":true,"body":"notes","assets":[
+                {"name":"upow-android-1.0.5-arm64-v8a.apk","browser_download_url":"https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.5/upow-android-1.0.5-arm64-v8a.apk"},
+                {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.5/SHA256SUMS.txt"}
+              ]}
+            ]
+        """.trimIndent()
+        val picked = AppUpdater.selectLatestPrereleaseApk(json, "1.0.4")
+        assertTrue(picked != null)
+        assertEquals("v1.0.5", picked!!.tagName)
+        assertEquals("upow-android-1.0.5-arm64-v8a.apk", picked.assetName)
+        assertEquals(null, AppUpdater.selectLatestPrereleaseApk(json, "1.0.5"))
+        val sums = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  upow-android-1.0.5-arm64-v8a.apk\n"
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            AppUpdater.parseSha256Sums(sums, "upow-android-1.0.5-arm64-v8a.apk"),
+        )
+    }
+
+    @Test
+    fun minerBackgroundVsCloseStopDecisions() {
+        assertTrue(MinerController.shouldStopOnHostStopped(isRunning = true, backgroundOptIn = false, hasNotifPermission = true))
+        assertTrue(MinerController.shouldStopOnHostStopped(isRunning = true, backgroundOptIn = true, hasNotifPermission = false))
+        assertFalse(MinerController.shouldStopOnHostStopped(isRunning = true, backgroundOptIn = true, hasNotifPermission = true))
+        assertTrue(MinerController.shouldStopOnHostDestroyed(isRunning = true, isFinishing = true, isChangingConfigurations = false))
+        assertFalse(MinerController.shouldStopOnHostDestroyed(isRunning = true, isFinishing = true, isChangingConfigurations = true))
     }
 }

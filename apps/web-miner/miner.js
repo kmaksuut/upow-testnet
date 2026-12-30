@@ -61,6 +61,14 @@ el("start").onclick = () => {
     };
     active.onmessage = ({ data }) => {
       if (worker !== active || !data) return;
+      if (data.type === "ping") {
+        try {
+          active.postMessage({ type: "pong", ts: data.ts });
+        } catch {
+          stop("Stopped · Worker channel closed.");
+        }
+        return;
+      }
       if (data.height !== undefined && el("height")) el("height").textContent = String(data.height);
       if (data.attempts !== undefined && el("attempts")) el("attempts").textContent = String(data.attempts);
       if (data.hps !== undefined && el("rate")) el("rate").textContent = Number(data.hps).toFixed(2);
@@ -108,4 +116,7 @@ function leave() {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) leave();
 });
+document.addEventListener("freeze", leave);
 window.addEventListener("pagehide", leave);
+window.addEventListener("beforeunload", leave);
+window.addEventListener("unload", leave);

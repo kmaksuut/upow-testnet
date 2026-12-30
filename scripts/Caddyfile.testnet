@@ -23,7 +23,7 @@
         reverse_proxy 127.0.0.1:48800
     }
 
-    @gateway path /api/wallet/* /api/tx/* /api/work/* /api/pilot-status /api/network/hashrate
+    @gateway path /api/wallet/* /api/tx/* /api/work/* /api/status /api/pilot-status /api/network/hashrate
     handle @gateway {
         reverse_proxy 127.0.0.1:48808 {
             header_up -Tailscale-User-Login

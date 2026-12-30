@@ -62,7 +62,7 @@ ROUTE_META: dict[str, dict[str, str]] = {
         "description": "Start CPU solo mining on UPOW-TESTNET-2 directly from your browser using Argon2d WebAssembly (128 MiB per worker) with explicit consent and CPU duty controls.",
     },
     "/guide": {
-        "title": "Integration & Operator Guide — U-PoW v1.0.4",
+        "title": "Integration & Operator Guide — U-PoW v1.0.5",
         "description": "Complete technical integration guide for U-PoW: network identity, DAA-03-6H difficulty, smooth-6y-annual halving schedule, CLI wallet, solo mining, and REST APIs.",
     },
     "/whitepaper": {

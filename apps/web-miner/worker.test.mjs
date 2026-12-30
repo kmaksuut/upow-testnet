@@ -19,10 +19,23 @@ const GENESIS_ID = "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac
 const PAYOUT = "ut21q8ph8ccf6rsp5tjhgycpaam0faxn3fszcf96kvesqls3843kzyadkjsy5ree43auumpmv7st7wltlusdpkapp";
 const DUMMY_HDR = "00".repeat(234);
 
-async function runWorkerScenario(leasePayload, { attemptReturn = 0, submitResp = { status: "committed" }, verifyPayoutReturn = 1 } = {}) {
+async function runWorkerScenario(
+  leasePayload,
+  {
+    attemptReturn = 0,
+    submitResp = { status: "committed" },
+    verifyPayoutReturn = 1,
+    heartbeat = false,
+    heartbeatTimeoutMs = 90,
+    replyToPing = true,
+    advancePerfPerTickMs = 0,
+  } = {}
+) {
   const messages = [];
   const fetchCalls = [];
   let attemptCalls = 0;
+  let closed = false;
+  let pingCount = 0;
   let nowUnixMs = 1_800_000_000_000;
   let perfNowMs = 0;
   const memBuf = new ArrayBuffer(1024);
@@ -38,6 +51,7 @@ async function runWorkerScenario(leasePayload, { attemptReturn = 0, submitResp =
   };
 
   let stopAfterFirstPost = false;
+  let ticks = 0;
   const sandbox = {
     console,
     Uint8Array,
@@ -53,8 +67,14 @@ async function runWorkerScenario(leasePayload, { attemptReturn = 0, submitResp =
     Date: { now: () => nowUnixMs },
     performance: { now: () => perfNowMs },
     setTimeout: (fn, ms) => {
-      // Stop loop cleanly when worker backs off after rejecting expired lease
-      if (stopAfterFirstPost && ms >= 300) {
+      if (heartbeat && advancePerfPerTickMs > 0) {
+        perfNowMs += advancePerfPerTickMs;
+      }
+      ticks++;
+      if (!heartbeat && stopAfterFirstPost && ms >= 300) {
+        sandbox.self.onmessage({ data: { type: "stop" } });
+      }
+      if (ticks > 20) {
         sandbox.self.onmessage({ data: { type: "stop" } });
       }
       return setImmediate(fn);
@@ -90,22 +110,40 @@ async function runWorkerScenario(leasePayload, { attemptReturn = 0, submitResp =
     },
     postMessage: (msg) => {
       messages.push(msg);
+      if (msg.type === "ping") {
+        pingCount++;
+        if (replyToPing) {
+          sandbox.self.onmessage({ data: { type: "pong", ts: msg.ts } });
+        }
+        return;
+      }
       if (msg.type === "fatal" || msg.type === "candidate") {
         sandbox.self.onmessage({ data: { type: "stop" } });
       }
     },
-    self: {},
+    self: {
+      close: () => {
+        closed = true;
+      },
+    },
   };
 
   vm.createContext(sandbox);
   vm.runInContext(WORKER_SRC, sandbox);
 
   await sandbox.self.onmessage({
-    data: { type: "start", address: PAYOUT, duty: 50 },
+    data: {
+      type: "start",
+      address: PAYOUT,
+      duty: 50,
+      heartbeat,
+      heartbeatTimeoutMs,
+      heartbeatIntervalMs: 20,
+    },
   });
 
   const submitCalls = fetchCalls.filter((c) => c.url.endsWith("/submit"));
-  return { messages, fetchCalls, submitCalls, attemptCalls };
+  return { messages, fetchCalls, submitCalls, attemptCalls, closed, pingCount };
 }
 
 function validBaseJob(overrides = {}) {
@@ -189,4 +227,37 @@ function validBaseJob(overrides = {}) {
   assert.ok(r.messages.some((m) => m.type === "candidate" && m.outcome === "committed"));
 }
 
-console.log("WEB_MINER_WORKER_TESTS_OK (8/8 passed)");
+// 9. Background tab alive (pong replies active) -> keeps mining and submits normally
+{
+  const r = await runWorkerScenario(validBaseJob({ nonce_count_str: "1" }), {
+    attemptReturn: 1,
+    heartbeat: true,
+    heartbeatTimeoutMs: 120,
+    replyToPing: true,
+    advancePerfPerTickMs: 25,
+  });
+  assert.equal(r.closed, false, "alive tab replying with pong must not self-close");
+  assert.equal(r.attemptCalls, 1);
+  assert.equal(r.submitCalls.length, 1);
+  assert.ok(r.messages.some((m) => m.type === "candidate" && m.outcome === "committed"));
+}
+
+// 10. Closed/frozen host (no pong replies) -> self-stops with host_disconnected and calls self.close()
+{
+  const r = await runWorkerScenario(validBaseJob({ nonce_count_str: "16" }), {
+    attemptReturn: 0,
+    heartbeat: true,
+    heartbeatTimeoutMs: 60,
+    replyToPing: false,
+    advancePerfPerTickMs: 25,
+  });
+  assert.equal(r.closed, true, "disconnected host must trigger self.close()");
+  assert.ok(r.pingCount >= 1, "worker must emit ping before declaring host disconnected");
+  assert.ok(
+    r.messages.some((m) => m.type === "stopped" && m.reason === "host_disconnected"),
+    "worker must emit stopped reason host_disconnected"
+  );
+  assert.equal(r.submitCalls.length, 0);
+}
+
+console.log("WEB_MINER_WORKER_TESTS_OK (10/10 passed)");

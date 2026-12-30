@@ -287,13 +287,22 @@ export function App() {
 
   useEffect(() => {
     const onPageHide = () => stopMiner();
+    const onBeforeUnload = () => stopMiner();
+    const onUnload = () => stopMiner();
+    const onFreeze = () => stopMiner();
     const onVis = () => {
       if (document.hidden && pauseWhenHidden && workerRef.current) stopMiner();
     };
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("unload", onUnload);
+    document.addEventListener("freeze", onFreeze);
     document.addEventListener("visibilitychange", onVis);
     return () => {
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      window.removeEventListener("unload", onUnload);
+      document.removeEventListener("freeze", onFreeze);
       document.removeEventListener("visibilitychange", onVis);
     };
   }, [pauseWhenHidden, stopMiner]);
@@ -403,6 +412,14 @@ export function App() {
         const msg = ev.data as Record<string, unknown>;
         if (!msg || workerRef.current !== worker) return;
         const msgType = String(msg.type ?? "");
+        if (msgType === "ping") {
+          try {
+            worker.postMessage({ type: "pong", ts: msg.ts });
+          } catch {
+            stopMiner();
+          }
+          return;
+        }
         switch (msgType) {
           case "job":
             setMinerState("mining");

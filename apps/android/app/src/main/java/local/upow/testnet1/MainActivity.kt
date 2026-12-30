@@ -249,6 +249,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         pollActive = false
         pollHandler.removeCallbacks(pollTask)
+        MinerController.onHostDestroyed(applicationContext, isFinishing, isChangingConfigurations)
         super.onDestroy()
     }
 }

@@ -50,12 +50,15 @@ class MinerForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        MinerController.stop(applicationContext, "task_removed")
+        MinerController.stopSync(applicationContext, "task_removed")
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        if (MinerController.state.value.isRunning) {
+            MinerController.stopSync(applicationContext, "service_destroyed")
+        }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

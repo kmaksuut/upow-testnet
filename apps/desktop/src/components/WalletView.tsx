@@ -61,6 +61,7 @@ export function WalletView({
   const [subTab, setSubTab] = useState<WalletSubTab>("history");
   const [range, setRange] = useState<BalanceRange>("1M");
   const [history, setHistory] = useState<BalanceHistoryDto | null>(null);
+  const [historySyncing, setHistorySyncing] = useState(false);
   const [historyError, setHistoryError] = useState<string>("");
   const [cap, setCap] = useState<AccountSigningCapabilityDto | null>(null);
 
@@ -90,6 +91,37 @@ export function WalletView({
     setSendPass("");
   }, []);
 
+  const loadCachedHistory = useCallback(async (acct: WalletAccount, r: BalanceRange) => {
+    try {
+      const cached = await callBackend<BalanceHistoryDto>("read_cached_balance_history", {
+        address: acct.address,
+        accountId: acct.id,
+        range: r,
+      });
+      setHistory(cached);
+      setHistoryError("");
+    } catch {
+      // Fallback gracefully if local cache hasn't been initialized yet.
+    }
+  }, []);
+
+  const syncHistoryRemote = useCallback(async (acct: WalletAccount, r: BalanceRange) => {
+    setHistorySyncing(true);
+    try {
+      const h = await callBackend<BalanceHistoryDto>("fetch_wallet_balance_history", {
+        address: acct.address,
+        accountId: acct.id,
+        range: r,
+      });
+      setHistory(h);
+      setHistoryError("");
+    } catch (e) {
+      setHistoryError(String(e));
+    } finally {
+      setHistorySyncing(false);
+    }
+  }, []);
+
   const loadAccountMeta = useCallback(async () => {
     if (!activeAcct) {
       setHistory(null);
@@ -104,35 +136,45 @@ export function WalletView({
     } catch {
       setCap(null);
     }
-    try {
-      const h = await callBackend<BalanceHistoryDto>("fetch_wallet_balance_history", {
-        address: activeAcct.address,
-        accountId: activeAcct.id,
-        range,
-      });
-      setHistory(h);
-      setHistoryError("");
-    } catch (e) {
-      setHistoryError(String(e));
-    }
-  }, [activeAcct, range, balance?.utxo_count, balance?.total_confirmed_atomic, tipHeight, mempoolTxCount]);
+    void loadCachedHistory(activeAcct, range);
+    void syncHistoryRemote(activeAcct, range);
+  }, [activeAcct, range, loadCachedHistory, syncHistoryRemote]);
 
-  // Clear history only when switching wallet accounts so background polls never flicker the chart.
+  // Clear history only when switching wallet accounts so background polls & range switches never flicker.
   useEffect(() => {
     setHistory(null);
     setHistoryError("");
     setMaxEstimate(null);
     clearDraft();
+    if (activeAcct) {
+      void loadCachedHistory(activeAcct, range);
+      callBackend<AccountSigningCapabilityDto>("get_account_signing_capability", {
+        accountId: activeAcct.id,
+      })
+        .then(setCap)
+        .catch(() => setCap(null));
+    } else {
+      setCap(null);
+    }
   }, [activeAcct?.id, clearDraft]);
+
+  // Instant zero-lag local SQLite chart redraw on range switch (no RPC roundtrip).
+  useEffect(() => {
+    if (activeAcct) {
+      void loadCachedHistory(activeAcct, range);
+    }
+  }, [activeAcct, range, loadCachedHistory]);
+
+  // Background incremental RPC sync ONLY on account switch, new tip, or balance change (never on range click).
+  useEffect(() => {
+    if (!activeAcct) return;
+    void syncHistoryRemote(activeAcct, range);
+  }, [activeAcct?.id, balance?.utxo_count, balance?.total_confirmed_atomic, tipHeight, mempoolTxCount]);
 
   // Isolate transfer drafts per sub-tab so Send / Multi-send / Burn previews never bleed across tabs.
   useEffect(() => {
     clearDraft();
   }, [subTab, clearDraft]);
-
-  useEffect(() => {
-    void loadAccountMeta();
-  }, [loadAccountMeta]);
 
   useEffect(() => {
     if (!activeAcct || subTab !== "send") {
@@ -360,73 +402,109 @@ export function WalletView({
     void navigator.clipboard?.writeText(val).then(() => onNotify("ok", `${label} copied`));
   };
 
+  const shortAddr = `${activeAcct.address.slice(0, 10)}…${activeAcct.address.slice(-6)}`;
+  const netIsPos = Boolean(history && !history.net_change_atomic.startsWith("-") && history.net_change_atomic !== "0");
+  const netIsNeg = Boolean(history && history.net_change_atomic.startsWith("-"));
+  const rangeLabel = range === "all" ? "All time" : range;
+
   return (
-    <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
-        <div>
-          <h1 style={{ margin: 0 }}>{activeAcct.label}</h1>
-          <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
-            {isWatchOnly
-              ? "Watch-only account (signing disabled)"
-              : requiresPassphrase
-                ? "Password-protected account (prompts on sign)"
-                : `Auto-unlocked via OS secure vault (${cap?.secure_store_backend ?? "dpapi"})`}
+    <div className="mm-wallet-shell">
+      {/* MetaMask-Style Portfolio Hero Card */}
+      <section className="upow-card mm-hero-card">
+        <div className="mm-hero-top">
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div className="mm-avatar" aria-hidden="true">
+              {activeAcct.label.trim().slice(0, 1).toUpperCase() || "W"}
+            </div>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 16, letterSpacing: "-0.01em" }}>{activeAcct.label}</div>
+              <button
+                type="button"
+                className="mm-addr-chip mono"
+                title="Copy full address"
+                onClick={() => copyText(activeAcct.address, "Address")}
+              >
+                <span>{shortAddr}</span>
+                <Copy size={12} />
+              </button>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {historySyncing && <span className="wallet-sync-pill">Syncing…</span>}
+            <StatusBadge tone={isWatchOnly ? "warn" : requiresPassphrase ? "accent" : "ok"}>
+              {isWatchOnly ? "Watch-only" : requiresPassphrase ? "Protected" : "Ready"}
+            </StatusBadge>
           </div>
         </div>
-        <StatusBadge tone={isWatchOnly ? "warn" : requiresPassphrase ? "accent" : "ok"}>
-          {isWatchOnly ? "Watch-only" : requiresPassphrase ? "Protected" : "Ready"}
-        </StatusBadge>
-      </div>
 
-      {/* Prominent Available to Spend + Separated Buckets (DESK-05 / Section 4.8) */}
-      <div className="upow-metric-grid" style={{ marginBottom: 16 }}>
-        <MetricCard
-          label="Available to Spend"
-          value={balance ? `${formatAtomic(balance.mature_spendable_atomic, 8)}` : "—"}
-          sub="UPOW"
-          tone="ok"
-        />
-        <MetricCard
-          label="Confirmed"
-          value={balance ? `${formatAtomic(balance.total_confirmed_atomic, 8)}` : "—"}
-          sub={`${balance?.utxo_count ?? 0} UTXOs`}
-        />
-        <MetricCard
-          label="Pending"
-          value={history ? formatAtomic(history.pending_atomic, 8) : "0"}
-          sub="Awaiting confirmation"
-          tone={history && history.pending_atomic !== "0" ? "warn" : undefined}
-        />
-        <MetricCard
-          label="Immature"
-          value={balance ? `${formatAtomic(balance.immature_coinbase_atomic, 8)}` : "—"}
-          sub="100-block coinbase lock"
-        />
-      </div>
+        <div className="mm-balance-main">
+          <div className="mm-balance-label">Available to Spend</div>
+          <div className="mm-balance-value tabular">
+            {balance ? formatAtomic(balance.mature_spendable_atomic, 8) : "—"}
+            <span className="mm-balance-unit">UPOW</span>
+          </div>
+          <div className="mm-balance-delta-row">
+            <span
+              className={`mm-delta-pill tabular${netIsPos ? " pos" : netIsNeg ? " neg" : ""}`}
+            >
+              {history
+                ? `${netIsPos ? "+" : ""}${formatAtomic(history.net_change_atomic, 6)} UPOW`
+                : "0 UPOW"}{" "}
+              · {rangeLabel}
+            </span>
+            <span className="mm-meta-sep tabular">
+              Confirmed: <strong>{balance ? formatAtomic(balance.total_confirmed_atomic, 4) : "—"}</strong>
+            </span>
+            {history && history.pending_atomic !== "0" && (
+              <span className="mm-meta-sep tabular" style={{ color: "var(--warn)" }}>
+                Pending: <strong>{formatAtomic(history.pending_atomic, 4)}</strong>
+              </span>
+            )}
+            {balance && balance.immature_coinbase_atomic !== "0" && (
+              <span className="mm-meta-sep tabular">
+                Immature: <strong>{formatAtomic(balance.immature_coinbase_atomic, 4)}</strong>
+              </span>
+            )}
+            <span className="mm-meta-sep tabular">
+              UTXOs: <strong>{balance?.utxo_count ?? 0}</strong>
+            </span>
+          </div>
+        </div>
 
-      <div className="upow-tab-strip" role="tablist" aria-label="Wallet sections" style={{ marginBottom: 16 }}>
-        {(
-          [
-            ["history", "History"],
-            ["send", "Send"],
-            ["multi", "Multi-send"],
-            ["burn", "Burn"],
-            ["receive", "Receive"],
-            ["contacts", "Address Book"],
-          ] as Array<[WalletSubTab, string]>
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            className="upow-tab"
-            aria-selected={subTab === id}
-            onClick={() => setSubTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+        {/* MetaMask-Style Circular Quick Action Bar */}
+        <div className="mm-action-bar" role="tablist" aria-label="Wallet actions">
+          {(
+            [
+              ["history", "Activity", "↺"],
+              ["send", "Send", "↗"],
+              ["receive", "Receive", "↙"],
+              ["multi", "Multi", "⇉"],
+              ["burn", "Burn", "🔥"],
+              ["contacts", "Contacts", "◎"],
+            ] as Array<[WalletSubTab, string, string]>
+          ).map(([id, label, glyph]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={subTab === id}
+              className={`mm-action-btn${subTab === id ? " active" : ""}${id === "burn" ? " burn" : ""}`}
+              onClick={() => setSubTab(id)}
+            >
+              <span className="mm-action-circle" aria-hidden="true">{glyph}</span>
+              <span className="mm-action-label">{label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="mm-vault-foot">
+          {isWatchOnly
+            ? "Watch-only account · signing disabled"
+            : requiresPassphrase
+              ? "Password-protected · prompts only when signing"
+              : `Auto-unlocked via OS secure vault (${cap?.secure_store_backend ?? "dpapi"})`}
+        </div>
+      </section>
 
       {subTab === "history" && (
         <div style={{ display: "grid", gap: 16 }}>
@@ -436,7 +514,7 @@ export function WalletView({
               className="upow-card"
               style={{ borderColor: "var(--bad)", color: "var(--bad)", fontSize: 13 }}
             >
-              Balance history unavailable: {historyError}
+              Balance history sync warning: {historyError}
             </div>
           )}
           <BalanceLineChart
@@ -445,100 +523,136 @@ export function WalletView({
               height: p.height,
               balanceAtomic: p.balance_atomic,
               deltaAtomic: p.delta_atomic,
+              inflowAtomic: p.inflow_atomic,
+              outflowAtomic: p.outflow_atomic,
+              rewardAtomic: p.reward_atomic,
+              feeAtomic: p.fee_atomic,
+              burnAtomic: p.burn_atomic,
+              kind: p.kind,
+              txCount: p.tx_count,
             }))}
             range={range}
             onRangeChange={setRange}
+            syncing={historySyncing}
           />
 
-          <div className="kv-grid">
-            <div className="kv-box">
-              <div className="kv-box-label">Net Change</div>
-              <div className="kv-box-val tabular upow-selectable">
-                {history ? `${formatAtomic(history.net_change_atomic, 8)} UPOW` : "0 UPOW"}
-              </div>
-            </div>
-            <div className="kv-box">
+          <div className="mm-stats-row">
+            <div className="mm-stat-tile">
               <div className="kv-box-label">Total In</div>
-              <div className="kv-box-val tabular upow-selectable" style={{ color: "var(--ok)" }}>
-                {history ? `${formatAtomic(history.total_in_atomic, 8)} UPOW` : "0 UPOW"}
+              <div className="kv-box-val tabular" style={{ color: "var(--ok)" }}>
+                +{history ? formatAtomic(history.total_in_atomic, 4) : "0"} UPOW
               </div>
             </div>
-            <div className="kv-box">
+            <div className="mm-stat-tile">
               <div className="kv-box-label">Total Out</div>
-              <div className="kv-box-val tabular upow-selectable">
-                {history ? `${formatAtomic(history.total_out_atomic, 8)} UPOW` : "0 UPOW"}
+              <div className="kv-box-val tabular" style={{ color: "var(--bad)" }}>
+                -{history ? formatAtomic(history.total_out_atomic, 4) : "0"} UPOW
               </div>
             </div>
-            <div className="kv-box">
+            <div className="mm-stat-tile">
               <div className="kv-box-label">Mining Rewards</div>
-              <div className="kv-box-val tabular upow-selectable">
-                {history ? `${formatAtomic(history.mining_rewards_atomic, 8)} UPOW` : "0 UPOW"}
+              <div className="kv-box-val tabular">
+                {history ? formatAtomic(history.mining_rewards_atomic, 4) : "0"} UPOW
               </div>
             </div>
-            <div className="kv-box">
+            <div className="mm-stat-tile">
               <div className="kv-box-label">Fees Paid</div>
-              <div className="kv-box-val tabular upow-selectable">
-                {history ? `${formatAtomic(history.fees_paid_atomic, 8)} UPOW` : "0 UPOW"}
+              <div className="kv-box-val tabular">
+                {history ? formatAtomic(history.fees_paid_atomic, 6) : "0"} UPOW
               </div>
             </div>
-            <div className="kv-box">
+            <div className="mm-stat-tile">
               <div className="kv-box-label">Burned</div>
-              <div className="kv-box-val tabular upow-selectable">
-                {history ? `${formatAtomic(history.burned_atomic, 8)} UPOW` : "0 UPOW"}
+              <div className="kv-box-val tabular" style={{ color: "var(--warn)" }}>
+                {history ? formatAtomic(history.burned_atomic, 4) : "0"} UPOW
               </div>
             </div>
           </div>
 
-          <div className="upow-card">
-            <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10 }}>Transactions</div>
+          <div className="upow-card mm-activity-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <span style={{ fontWeight: 600, fontSize: 14 }}>Activity</span>
+              <span style={{ fontSize: 12, color: "var(--muted)" }} className="tabular">
+                {(history?.events ?? []).length} events · {rangeLabel}
+              </span>
+            </div>
             {(history?.events ?? []).length === 0 ? (
-              <div style={{ color: "var(--muted)", fontSize: 13 }}>
-                No confirmed transactions recorded for this wallet in the selected timeframe.
+              <div style={{ color: "var(--muted)", fontSize: 13, padding: "18px 0", textAlign: "center" }}>
+                No transactions recorded for this wallet in the selected timeframe.
               </div>
             ) : (
-              <div className="upow-table-wrap">
-                <table className="upow-table">
-                  <thead>
-                    <tr>
-                      <th>Type</th>
-                      <th>Height</th>
-                      <th>Delta (UPOW)</th>
-                      <th>Fee</th>
-                      <th>Tx ID</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(history?.events ?? []).map((ev) => (
-                      <tr key={ev.txid}>
-                        <td>
-                          {!ev.confirmed ? (
-                            <StatusBadge tone="warn">
-                              Pending{ev.is_internal_transfer ? " (Internal)" : ""}
-                            </StatusBadge>
-                          ) : (
-                            <StatusBadge tone={ev.kind === "reward" ? "ok" : ev.kind === "burn" ? "warn" : "default"}>
-                              {ev.is_internal_transfer ? "Internal" : ev.kind}
-                            </StatusBadge>
-                          )}
-                        </td>
-                        <td className="tabular">
+              <div className="mm-activity-list">
+                {(history?.events ?? []).map((ev) => {
+                  const isNeg = ev.delta_atomic.startsWith("-");
+                  const dirClass = !ev.confirmed
+                    ? "pending"
+                    : ev.is_internal_transfer
+                      ? "internal"
+                      : ev.kind === "burn"
+                        ? "burn"
+                        : ev.kind === "reward"
+                          ? "reward"
+                          : isNeg
+                            ? "out"
+                            : "in";
+                  const dirGlyph =
+                    ev.kind === "reward"
+                      ? "⛏"
+                      : ev.kind === "burn"
+                        ? "🔥"
+                        : ev.is_internal_transfer
+                          ? "⇄"
+                          : isNeg
+                            ? "↗"
+                            : "↙";
+                  const label = !ev.confirmed
+                    ? ev.is_internal_transfer
+                      ? "Pending Internal"
+                      : "Pending"
+                    : ev.is_internal_transfer
+                      ? "Internal Transfer"
+                      : ev.kind === "reward"
+                        ? "Mining Reward"
+                        : ev.kind === "burn"
+                          ? "Protocol Burn"
+                          : isNeg
+                            ? "Sent"
+                            : "Received";
+                  return (
+                    <div key={ev.txid} className="mm-activity-row">
+                      <div className={`mm-tx-icon ${dirClass}`} aria-hidden="true">{dirGlyph}</div>
+                      <div className="mm-tx-meta">
+                        <div className="mm-tx-title">
+                          <span>{label}</span>
+                          {!ev.confirmed && <StatusBadge tone="warn">Mempool</StatusBadge>}
+                        </div>
+                        <div className="mm-tx-sub tabular">
                           {ev.confirmed && ev.block_height > 0
-                            ? `#${ev.block_height.toLocaleString("en-US")}`
-                            : "Mempool"}
-                        </td>
-                        <td
-                          className="tabular"
-                          style={{ color: ev.delta_atomic.startsWith("-") ? "var(--bad)" : "var(--ok)" }}
-                        >
-                          {ev.delta_atomic.startsWith("-") ? "" : "+"}
-                          {formatAtomic(ev.delta_atomic, 8)}
-                        </td>
-                        <td className="tabular">{formatAtomic(ev.fee_atomic, 8)}</td>
-                        <td className="mono">{ev.txid.slice(0, 12)}…{ev.txid.slice(-6)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                            ? `Block #${ev.block_height.toLocaleString("en-US")}`
+                            : "Awaiting confirmation"}{" "}
+                          ·{" "}
+                          <button
+                            type="button"
+                            className="mm-txid-btn mono"
+                            title="Copy TxID"
+                            onClick={() => copyText(ev.txid, "Transaction ID")}
+                          >
+                            {ev.txid.slice(0, 10)}…{ev.txid.slice(-6)}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mm-tx-amounts tabular">
+                        <div style={{ fontWeight: 650, color: isNeg ? "var(--bad)" : "var(--ok)" }}>
+                          {isNeg ? "" : "+"}
+                          {formatAtomic(ev.delta_atomic, 6)} UPOW
+                        </div>
+                        {ev.fee_atomic !== "0" && (
+                          <div className="mm-tx-fee">Fee {formatAtomic(ev.fee_atomic, 8)}</div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

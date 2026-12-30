@@ -352,15 +352,27 @@ object MinerController {
         return null
     }
 
+    fun shouldStopOnHostStopped(isRunning: Boolean, backgroundOptIn: Boolean, hasNotifPermission: Boolean): Boolean =
+        isRunning && (!backgroundOptIn || !hasNotifPermission)
+
+    fun shouldStopOnHostDestroyed(isRunning: Boolean, isFinishing: Boolean, isChangingConfigurations: Boolean): Boolean =
+        isRunning && isFinishing && !isChangingConfigurations
+
     fun onHostStopped(context: Context) {
-        if (!_state.value.isRunning) return
-        if (!_state.value.backgroundOptIn || !UpowNotifier.hasNotificationPermission(context)) {
+        if (shouldStopOnHostStopped(_state.value.isRunning, _state.value.backgroundOptIn, UpowNotifier.hasNotificationPermission(context))) {
             stop(context, "app_backgrounded")
         }
     }
 
-    private fun stopInternal(context: Context, reason: String) {
+    fun onHostDestroyed(context: Context, isFinishing: Boolean, isChangingConfigurations: Boolean) {
+        if (shouldStopOnHostDestroyed(_state.value.isRunning, isFinishing, isChangingConfigurations)) {
+            stopSync(context, "app_closed")
+        }
+    }
+
+    private fun stopInternal(context: Context, reason: String, synchronous: Boolean = false) {
         runningFlag = false
+        val t = workerThread
         _state.update {
             it.copy(
                 isRunning = false,
@@ -369,13 +381,22 @@ object MinerController {
             )
         }
         activeSessionGen = -1L
+        t?.interrupt()
         appendEvent("info", "Miner stopped ($reason).")
         stopForegroundService(context)
-        Thread { runCatching { UpowNative.nativeStopRemoteMiner() } }.start()
+        if (synchronous) {
+            runCatching { UpowNative.nativeStopRemoteMiner() }
+        } else {
+            Thread { runCatching { UpowNative.nativeStopRemoteMiner() } }.start()
+        }
     }
 
     fun stop(context: Context, reason: String = "user_stop") {
-        stopInternal(context.applicationContext, reason)
+        stopInternal(context.applicationContext, reason, synchronous = false)
+    }
+
+    fun stopSync(context: Context, reason: String = "app_closed") {
+        stopInternal(context.applicationContext, reason, synchronous = true)
     }
 
     private fun startForegroundService(context: Context) {

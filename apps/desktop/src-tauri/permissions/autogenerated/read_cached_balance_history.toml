@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-cached-balance-history"
+description = "Enables the read_cached_balance_history command without any pre-configured scope."
+commands.allow = ["read_cached_balance_history"]
+
+[[permission]]
+identifier = "deny-read-cached-balance-history"
+description = "Denies the read_cached_balance_history command without any pre-configured scope."
+commands.deny = ["read_cached_balance_history"]

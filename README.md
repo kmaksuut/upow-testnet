@@ -1,14 +1,14 @@
-# U-PoW (`UPOW-TESTNET-2`) · Staging Remediation (`1.0.5-dev`)
+# U-PoW (`UPOW-TESTNET-2`) · Staging Remediation (`1.0.5`)
 
 **U-PoW** is an experimental, CPU-oriented Proof-of-Work blockchain using **Argon2d** (`128 MiB` scratchpad per worker) and **ML-DSA-44** (NIST FIPS 204 post-quantum signatures).
 
-> **Testnet only — Mainnet is not launched.** Testnet tokens have no monetary value. The latest published historical prerelease tag is [`v1.0.4`](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.4) (do not use `/releases/latest`; `1.0.0` and `1.0.1` are incompatible with `UPOW-TESTNET-2`). This `1.0.5-dev` branch is 100% consensus-compatible with `1.0.2`–`1.0.4` — **no chain reset is required**.
+> **Testnet only — Mainnet is not launched.** Testnet tokens have no monetary value. The latest published historical prerelease tag is [`v1.0.4`](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.4) (do not use `/releases/latest`; `1.0.0` and `1.0.1` are incompatible with `UPOW-TESTNET-2`). This `1.0.5` branch is 100% consensus-compatible with `1.0.2`–`1.0.4` — **no chain reset is required**.
 
 ## Authoritative `UPOW-TESTNET-2` Identity
 
 | Parameter | Value |
 | --- | --- |
-| Release version | `1.0.5-dev` (consensus-compatible remediation branch over `v1.0.4`; no chain reset) |
+| Release version | `1.0.5` (consensus-compatible remediation branch over `v1.0.4`; no chain reset) |
 | Network name | `UPOW-TESTNET-2` |
 | Chain ID (SHA3-256) | `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf` |
 | Genesis ID | `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6` |
@@ -29,7 +29,7 @@ upow-solo --payout-address ut21... --cpu-duty 25
 
 `upow-cli miner remote` supports the same `--gateway` / `UPOW_GATEWAY` default. No login, payment, or work token is required on public solo gateways.
 
-## Key Changes in 1.0.5-dev (Staging)
+## Key Changes in 1.0.5 (Staging)
 
 - **Health & P2P liveness (`upow-health-v1`)**: matched Ping/Pong challenges, `GetHeaders` `req_id` tracking, chain-evidence timestamps updated only after validated block ingestion, stale/future timestamp rejection in `scripts/upow-gateway.py` (with `scripts/pilot-gateway.py` compatibility wrapper), health-aware GET routing in `scripts/gateway_router.py`, and Android stale-snapshot read-only balance caching.
 - **Mining payout proofs & failover**: strict independent coinbase/Merkle/subsidy/100%-owner verification in `upow-miner`, `upow-solo`, `apps/android`, and `apps/web-miner/worker.js` (WASM `verify_job_payout`, fail-closed, no `legacy_trusted` fallback), lossless string nonces, provider cooldown/circuit-breaker ranking, and 2/3-node loopback failover tests.

@@ -1,4 +1,4 @@
-// U-PoW 1.0.5-dev Fail-Closed Solo Mining Web Worker (UPOW-TESTNET-2).
+// U-PoW 1.0.5 Fail-Closed Solo Mining Web Worker (UPOW-TESTNET-2).
 // - Preserves lossless u64 decimal string nonces (K08) and checks end <= 2^64.
 // - Fails closed on missing/mismatched payout_address, wrong chain_id/genesis_id, missing/expired
 //   expires_at_unix (ZERO fallback grace window!), missing/failing coinbase proof, or malformed header.
@@ -11,10 +11,75 @@ const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const BECH32M_CONST = 0x2bc830a3;
 const EXPIRY_SAFETY_MARGIN_MS = 2000;
 const FETCH_TIMEOUT_MS = 10000;
+const PARENT_PING_INTERVAL_MS = 2000;
+const PARENT_PONG_TIMEOUT_MS = 8000;
 const U64_EXCLUSIVE_MAX = 18446744073709551616n;
 let abortCtrl = null;
 let stopped = true;
 let sessionGen = 0;
+let lastPongMono = 0;
+let hostDisconnected = false;
+let heartbeatTimer = null;
+let activeHeartbeatTimeoutMs = PARENT_PONG_TIMEOUT_MS;
+
+function stopHeartbeat() {
+  if (heartbeatTimer !== null) {
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
+function triggerHostDisconnect() {
+  if (stopped) return;
+  hostDisconnected = true;
+  stopped = true;
+  sessionGen++;
+  stopHeartbeat();
+  abortCtrl?.abort();
+  try {
+    postMessage({ type: "stopped", reason: "host_disconnected" });
+  } catch {
+    // host channel may already be closed
+  }
+  if (typeof self.close === "function") {
+    try {
+      self.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function startHeartbeat(myGen, intervalMs, timeoutMs) {
+  stopHeartbeat();
+  activeHeartbeatTimeoutMs = timeoutMs;
+  lastPongMono = performance.now();
+  try {
+    postMessage({ type: "ping", ts: lastPongMono });
+  } catch {
+    triggerHostDisconnect();
+    return;
+  }
+  const tick = () => {
+    if (stopped || myGen !== sessionGen) {
+      stopHeartbeat();
+      return;
+    }
+    const elapsed = performance.now() - lastPongMono;
+    if (elapsed > activeHeartbeatTimeoutMs) {
+      triggerHostDisconnect();
+      return;
+    }
+    try {
+      postMessage({ type: "ping", ts: performance.now() });
+    } catch {
+      triggerHostDisconnect();
+      return;
+    }
+    heartbeatTimer = setTimeout(tick, intervalMs);
+  };
+  heartbeatTimer = setTimeout(tick, intervalMs);
+}
 
 function bech32Polymod(values) {
   const gen = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
@@ -141,21 +206,39 @@ async function loadMinerWasm() {
 }
 
 self.onmessage = async ({ data }) => {
+  if (!data || typeof data !== "object") return;
+  if (data.type === "pong") {
+    lastPongMono = performance.now();
+    return;
+  }
   if (data.type === "stop") {
     stopped = true;
     sessionGen++;
+    stopHeartbeat();
     abortCtrl?.abort();
     return;
   }
   if (data.type === "freeze") {
+    stopped = true;
+    sessionGen++;
+    stopHeartbeat();
     abortCtrl?.abort();
     return;
   }
   if (data.type !== "start") return;
 
   stopped = false;
+  hostDisconnected = false;
   const myGen = ++sessionGen;
   abortCtrl = new AbortController();
+  const heartbeatEnabled = data.heartbeat !== false;
+  const reqTimeout = Number(data.heartbeatTimeoutMs);
+  const hbTimeoutMs = Number.isFinite(reqTimeout) && reqTimeout >= 50 ? Math.min(reqTimeout, 60000) : PARENT_PONG_TIMEOUT_MS;
+  const reqInterval = Number(data.heartbeatIntervalMs);
+  const hbIntervalMs = Number.isFinite(reqInterval) && reqInterval >= 15 ? Math.min(reqInterval, hbTimeoutMs) : Math.min(PARENT_PING_INTERVAL_MS, Math.max(20, Math.floor(hbTimeoutMs / 3)));
+  if (heartbeatEnabled) {
+    startHeartbeat(myGen, hbIntervalMs, hbTimeoutMs);
+  }
   const duty = Math.min(85, Math.max(10, Number(data.duty) || 50));
   const address = String(data.address || "").trim();
 
@@ -464,5 +547,8 @@ self.onmessage = async ({ data }) => {
     }
   }
 
-  postMessage({ type: "stopped", attempts, wins, staleCount, expiredCount, rejectedCount, uncertainCount });
+  stopHeartbeat();
+  if (!hostDisconnected) {
+    postMessage({ type: "stopped", reason: "user_or_error", attempts, wins, staleCount, expiredCount, rejectedCount, uncertainCount });
+  }
 };

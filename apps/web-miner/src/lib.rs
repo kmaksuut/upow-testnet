@@ -1,4 +1,4 @@
-//! One isolated worker per session (U-PoW 1.0.5-dev · UPOW-TESTNET-2).
+//! One isolated worker per session (U-PoW 1.0.5 · UPOW-TESTNET-2).
 //! JS writes a canonical 234-byte header into `header_ptr()`, and writes coinbase proof
 //! inputs into `proof_buf_ptr()` before calling `verify_job_payout(...)`.
 //! Return codes for `attempt`:

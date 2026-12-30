@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { APP_VERSION, CHAIN_ID, DEFAULT_BOOTSTRAP_PEER, NETWORK_NAME } from "@upow/network-model";
 import { StatusBadge, type ToastTone } from "@upow/ui";
 import { callBackend } from "../lib/tauriBridge";
-import type { DesktopUpdatePrefs, UpdateCheckOutcome } from "../lib/types";
+import type { DesktopUpdatePrefs, PrereleaseUpdateCheckDto, UpdateCheckOutcome } from "../lib/types";
 
 export function SettingsView({
   animationsEnabled,
@@ -22,11 +22,14 @@ export function SettingsView({
   onNotify: (tone: ToastTone, msg: string) => void;
 }) {
   const [prefs, setPrefs] = useState<DesktopUpdatePrefs>({
-    channel: "stable",
+    channel: "beta",
     auto_download: false,
   });
   const [about, setAbout] = useState<{ desktop_version: string; node_version: string | null } | null>(null);
   const [peerInput, setPeerInput] = useState(DEFAULT_BOOTSTRAP_PEER);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateStage, setUpdateStage] = useState<string>("");
+  const [lastCheck, setLastCheck] = useState<PrereleaseUpdateCheckDto | null>(null);
 
   useEffect(() => {
     callBackend<DesktopUpdatePrefs>("get_update_prefs").then(setPrefs).catch(() => {});
@@ -45,42 +48,61 @@ export function SettingsView({
     }
   };
 
-  const handleCheckUpdates = async () => {
+  const handleCheckAndAutoUpdate = async () => {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    setUpdateStage("Checking GitHub pre-releases…");
     try {
-      const outcome = await callBackend<UpdateCheckOutcome>("verify_updater_manifest_policy", {
-        activeChannel: prefs.channel,
-        activeOperationsBusy: false,
-        candidate: {
-          version: `desktop-v${APP_VERSION}`,
-          channel: prefs.channel,
-          network: NETWORK_NAME,
-          platform: "windows-x86_64",
-          draft: false,
-          prerelease: prefs.channel !== "stable",
-          download_url: "https://github.com/kmaksuut/upow-testnet/releases",
-          signature: "dW50cnVzdGVkIGNvbW1lbnQ6IGxvY2FsIHBvbGljeSBjaGVjaw==",
-          sha256: null,
-          notes: null,
-        },
-      });
-      onUpdateOutcome(outcome);
-      onNotify("info", outcome.eligible ? `Update v${outcome.version} available` : "You are up to date for this channel.");
-    } catch (e) {
-      onNotify("bad", String(e));
-    }
-  };
+      const check = await callBackend<PrereleaseUpdateCheckDto>("check_prerelease_update");
+      setLastCheck(check);
+      if (!check.available || !check.latest_version || !check.download_url || !check.asset_name) {
+        onUpdateOutcome({
+          eligible: false,
+          reason: check.reason,
+          version: check.latest_version ?? check.current_version,
+          channel: "beta",
+        });
+        setUpdateStage(
+          check.reason === "up_to_date"
+            ? `You are up to date (v${check.current_version}).`
+            : `No newer pre-release installed (${check.reason.replace(/_/g, " ")}).`
+        );
+        onNotify("info", `Up to date on pre-release channel (v${check.current_version}).`);
+        return;
+      }
 
-  const handleDecision = async (action: "update_now" | "install_on_exit" | "remind_later" | "skip_version") => {
-    const ver = updateOutcome?.version ?? APP_VERSION;
-    try {
-      const next = await callBackend<DesktopUpdatePrefs>("apply_desktop_update_decision", {
-        candidateVersion: ver,
-        action,
+      onUpdateOutcome({
+        eligible: true,
+        reason: "prerelease_available",
+        version: check.latest_version,
+        channel: "beta",
       });
-      setPrefs(next);
-      onNotify("ok", `Update choice recorded: ${action.replace(/_/g, " ")}`);
+
+      if (check.mining_active) {
+        setUpdateStage(`Update v${check.latest_version} found. Stop mining before installing.`);
+        onNotify("warn", `v${check.latest_version} available — stop mining first to update.`);
+        return;
+      }
+      if (!check.sha256) {
+        setUpdateStage(`Update v${check.latest_version} found, but SHA256SUMS.txt entry is missing.`);
+        onNotify("bad", "Missing SHA-256 digest in release; auto-update aborted.");
+        return;
+      }
+
+      setUpdateStage(`Downloading v${check.latest_version} & verifying SHA-256…`);
+      onNotify("info", `Downloading verified update v${check.latest_version}…`);
+      await callBackend("download_and_install_prerelease_update", {
+        downloadUrl: check.download_url,
+        assetName: check.asset_name,
+        expectedSha256: check.sha256,
+      });
+      setUpdateStage(`Installer launched for v${check.latest_version}. Closing app…`);
     } catch (e) {
-      onNotify("bad", String(e));
+      const msg = String(e);
+      setUpdateStage(`Update failed: ${msg}`);
+      onNotify("bad", msg);
+    } finally {
+      setUpdateBusy(false);
     }
   };
 
@@ -88,7 +110,7 @@ export function SettingsView({
     <div style={{ display: "grid", gap: 16, maxWidth: 760 }}>
       <h1>Settings</h1>
 
-      {/* Interface (DESK-03) */}
+      {/* Interface */}
       <section className="upow-card">
         <h2 style={{ margin: "0 0 10px", fontSize: 15 }}>Interface</h2>
         <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, fontSize: 13 }}>
@@ -108,61 +130,68 @@ export function SettingsView({
         </label>
       </section>
 
-      {/* Independent Desktop Updates (Section 10.1) */}
+      {/* Pre-Release Auto-Updater */}
       <section className="upow-card" style={{ display: "grid", gap: 12 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <h2 style={{ margin: 0, fontSize: 15 }}>Updates</h2>
-          <StatusBadge tone="accent">{prefs.channel.toUpperCase()}</StatusBadge>
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 10, alignItems: "end" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <div>
-            <label className="upow-label" htmlFor="upd-channel">Update Channel</label>
-            <select
-              id="upd-channel"
-              className="upow-select"
-              value={prefs.channel}
-              onChange={(e) => void persistPrefs({ ...prefs, channel: e.target.value as DesktopUpdatePrefs["channel"] })}
-            >
-              <option value="stable">Stable (default)</option>
-              <option value="beta">Beta (pre-release)</option>
-              <option value="nightly">Nightly (dev builds)</option>
-            </select>
+            <h2 style={{ margin: 0, fontSize: 15 }}>Updates</h2>
+            <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+              Manual pre-release auto-updater · verifies SHA-256 against SHA256SUMS.txt before installing
+            </div>
           </div>
-          <button type="button" className="upow-btn primary" onClick={() => void handleCheckUpdates()}>
-            Check for Updates
+          <StatusBadge tone="accent">PRE-RELEASE</StatusBadge>
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div style={{ fontSize: 13 }}>
+            Installed: <strong className="tabular">v{about?.desktop_version ?? APP_VERSION}</strong>
+            {lastCheck?.latest_version && lastCheck.available ? (
+              <span style={{ color: "var(--accent-strong)", marginLeft: 10 }}>
+                Latest pre-release: v{lastCheck.latest_version}
+              </span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="upow-btn primary"
+            disabled={updateBusy}
+            onClick={() => void handleCheckAndAutoUpdate()}
+          >
+            {updateBusy ? "Updating…" : "Check for Updates"}
           </button>
         </div>
 
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--muted)" }}>
-          <input
-            type="checkbox"
-            checked={prefs.auto_download}
-            onChange={(e) => void persistPrefs({ ...prefs, auto_download: e.target.checked })}
-            style={{ accentColor: "var(--accent-strong)" }}
-          />
-          Auto-download verified updates in background
-        </label>
-
-        {updateOutcome && (
-          <div style={{ padding: "10px 12px", borderRadius: 7, background: "var(--surface-2)", fontSize: 12.5, display: "grid", gap: 8 }}>
+        {(updateStage || updateOutcome) && (
+          <div style={{ padding: "10px 12px", borderRadius: 7, background: "var(--surface-2)", fontSize: 12.5, display: "grid", gap: 6 }}>
             <div>
-              <strong>Status:</strong> {updateOutcome.eligible ? `Update v${updateOutcome.version} ready` : updateOutcome.reason.replace(/_/g, " ")}
+              <strong>Status:</strong>{" "}
+              {updateStage ||
+                (updateOutcome?.eligible
+                  ? `Update v${updateOutcome.version} available`
+                  : updateOutcome?.reason.replace(/_/g, " "))}
             </div>
-            {updateOutcome.eligible && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                <button type="button" className="upow-btn sm primary" onClick={() => void handleDecision("update_now")}>Update Now</button>
-                <button type="button" className="upow-btn sm" onClick={() => void handleDecision("install_on_exit")}>Install on Exit</button>
-                <button type="button" className="upow-btn sm" onClick={() => void handleDecision("remind_later")}>Remind Me Later</button>
-                <button type="button" className="upow-btn sm ghost" onClick={() => void handleDecision("skip_version")}>Skip This Version</button>
+            {lastCheck?.release_notes && lastCheck.available && (
+              <div style={{ fontSize: 11.5, color: "var(--muted)", whiteSpace: "pre-wrap", maxHeight: 110, overflowY: "auto" }}>
+                {lastCheck.release_notes.slice(0, 400)}
               </div>
             )}
           </div>
         )}
+
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--muted)" }}>
+          <input
+            type="checkbox"
+            checked={prefs.auto_download}
+            onChange={(e) => void persistPrefs({ ...prefs, channel: "beta", auto_download: e.target.checked })}
+            style={{ accentColor: "var(--accent-strong)" }}
+          />
+          Remember pre-release auto-update preference (installs only when you click Check for Updates)
+        </label>
       </section>
 
       {/* Node Controls */}
       <section className="upow-card" style={{ display: "grid", gap: 12 }}>
-        <h2 style={{ margin: 0, fontSize: 15 }}>Managed Node</h2>
+        <h2 style={{ margin: "0 0 10px", fontSize: 15 }}>Managed Node</h2>
         <div style={{ display: "flex", gap: 8 }}>
           <input
             className="upow-input mono"
@@ -211,7 +240,7 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* About — separate Desktop vs Node version (Section 10.1) */}
+      {/* About — separate Desktop vs Node version */}
       <section className="upow-card" style={{ display: "grid", gap: 6, fontSize: 13 }}>
         <h2 style={{ margin: "0 0 6px", fontSize: 15 }}>About</h2>
         <div>

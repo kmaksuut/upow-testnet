@@ -746,6 +746,131 @@ async fn reorder_wallet_accounts(
 }
 
 #[tauri::command]
+async fn read_cached_balance_history(
+    state: tauri::State<'_, AppState>,
+    address: String,
+    account_id: Option<String>,
+    range: Option<String>,
+) -> Result<history_store::BalanceHistoryDto, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let wallet_id = account_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| wallet_manager::active_account_id(&data_dir));
+    let rng = range.unwrap_or_else(|| "1M".into());
+    let (known_confirmed_txids, _) = history_store::load_cached_confirmed_index(
+        &data_dir,
+        "default",
+        "upow-testnet-2",
+        &wallet_id,
+        &address,
+    )
+    .unwrap_or_default();
+    let mut pending_total: u128 = 0;
+    let mut reserved_total: u128 = 0;
+    let mut seen_pending_txids = std::collections::HashSet::new();
+    let mut pending_events: Vec<history_store::BalanceHistoryEvent> = Vec::new();
+    if let Ok(journal) = upow_wallet::TxJournal::load_or_empty(&data_dir.join("tx_journal.json")) {
+        for e in journal.entries {
+            if e.account_id != wallet_id {
+                continue;
+            }
+            let locking = matches!(
+                e.state,
+                upow_wallet::JournalTxState::Draft
+                    | upow_wallet::JournalTxState::Signed
+                    | upow_wallet::JournalTxState::UncertainBroadcast
+                    | upow_wallet::JournalTxState::Accepted
+            );
+            if locking {
+                let debit = e.amount_atomic.parse::<u128>().unwrap_or(0)
+                    + e.fee_atomic.parse::<u128>().unwrap_or(0)
+                    + e.burn_atomic.parse::<u128>().unwrap_or(0);
+                pending_total = pending_total.saturating_add(debit);
+                reserved_total = reserved_total.saturating_add(debit);
+                if let Some(ref tid) = e.txid_hex {
+                    if !tid.is_empty() {
+                        seen_pending_txids.insert(tid.clone());
+                    }
+                }
+            }
+        }
+    }
+    for rec in wallet_manager::list_tracked_transfers_for_account(&data_dir, &wallet_id) {
+        if rec.status != "pending" {
+            continue;
+        }
+        if known_confirmed_txids.contains(&rec.txid) || seen_pending_txids.contains(&rec.txid) {
+            continue;
+        }
+        seen_pending_txids.insert(rec.txid.clone());
+        let amt = rec.amount_atomic.parse::<u128>().unwrap_or(0);
+        let fee = rec.fee_atomic.parse::<u128>().unwrap_or(0);
+        let burn = rec.burn_atomic.parse::<u128>().unwrap_or(0);
+        let is_self = rec
+            .sender_address
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case(&rec.recipient))
+            .unwrap_or(false);
+        let debit = if is_self {
+            fee.saturating_add(burn)
+        } else {
+            amt.saturating_add(fee).saturating_add(burn)
+        };
+        pending_total = pending_total.saturating_add(debit);
+        reserved_total = reserved_total.saturating_add(debit);
+        pending_events.push(history_store::BalanceHistoryEvent {
+            txid: rec.txid,
+            block_height: 0,
+            block_id: None,
+            timestamp_unix: rec.submitted_at_unix,
+            kind: if is_self { "internal".into() } else if burn > 0 && amt == 0 { "burn".into() } else { "outgoing".into() },
+            received_atomic: "0".into(),
+            sent_atomic: if is_self { "0".into() } else { amt.to_string() },
+            mining_reward_atomic: "0".into(),
+            fee_atomic: fee.to_string(),
+            burn_atomic: burn.to_string(),
+            delta_atomic: (-(debit as i128)).to_string(),
+            is_internal_transfer: is_self,
+            is_change_only: false,
+            confirmed: false,
+        });
+    }
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut dto = history_store::query_balance_history(
+        &data_dir,
+        "default",
+        "upow-testnet-2",
+        &wallet_id,
+        &address,
+        &rng,
+        "0",
+        "0",
+        &pending_total.to_string(),
+        "0",
+        &reserved_total.to_string(),
+        now_unix,
+    )?;
+    if !pending_events.is_empty() {
+        let confirmed_ids: std::collections::HashSet<String> = dto
+            .events
+            .iter()
+            .filter(|e| e.confirmed)
+            .map(|e| e.txid.clone())
+            .collect();
+        let mut merged: Vec<history_store::BalanceHistoryEvent> = pending_events
+            .into_iter()
+            .filter(|e| !confirmed_ids.contains(&e.txid))
+            .collect();
+        merged.extend(dto.events);
+        dto.events = merged;
+    }
+    Ok(dto)
+}
+
+#[tauri::command]
 async fn fetch_wallet_balance_history(
     state: tauri::State<'_, AppState>,
     address: String,
@@ -1098,6 +1223,161 @@ async fn get_desktop_about_info(
     }))
 }
 
+fn curl_https_get_text(url: &str, timeout_secs: u64) -> Result<String, String> {
+    let cur_ver = env!("CARGO_PKG_VERSION");
+    let ua = format!("U-PoW-Desktop/{cur_ver}");
+    let output = std::process::Command::new("curl.exe")
+        .args([
+            "--proto", "=https",
+            "--tlsv1.2",
+            "-fsSL",
+            "--max-time", &timeout_secs.to_string(),
+            "-A", &ua,
+            "-H", "Accept: application/vnd.github+json",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("failed to run curl.exe: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("HTTPS fetch failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    String::from_utf8(output.stdout).map_err(|_| "invalid UTF-8 response".to_string())
+}
+
+fn curl_https_download_file(url: &str, dest: &std::path::Path, timeout_secs: u64) -> Result<(), String> {
+    let cur_ver = env!("CARGO_PKG_VERSION");
+    let ua = format!("U-PoW-Desktop/{cur_ver}");
+    let output = std::process::Command::new("curl.exe")
+        .args([
+            "--proto", "=https",
+            "--tlsv1.2",
+            "-fsSL",
+            "--max-time", &timeout_secs.to_string(),
+            "-A", &ua,
+            "-o", &dest.to_string_lossy(),
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("failed to run curl.exe: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("download failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(())
+}
+
+async fn is_mining_active_now(state: &tauri::State<'_, AppState>) -> bool {
+    let Some(cfg) = state.conn.read().await.clone() else {
+        return false;
+    };
+    let Ok(m) = adapter::fetch_miner_status(&cfg).await else {
+        return false;
+    };
+    matches!(
+        m.state.to_ascii_lowercase().as_str(),
+        "mining" | "hashing" | "running" | "leasing"
+    )
+}
+
+#[tauri::command]
+async fn check_prerelease_update(
+    state: tauri::State<'_, AppState>,
+) -> Result<updater_policy::PrereleaseUpdateCheckDto, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let mining_active = is_mining_active_now(&state).await;
+    let json = tokio::task::spawn_blocking(|| {
+        curl_https_get_text(
+            "https://api.github.com/repos/kmaksuut/upow-testnet/releases?per_page=10",
+            15,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let Some(cand) = updater_policy::parse_github_prerelease_windows(&json, &current)? else {
+        return Ok(updater_policy::PrereleaseUpdateCheckDto {
+            available: false,
+            current_version: current,
+            latest_version: None,
+            release_tag: None,
+            asset_name: None,
+            download_url: None,
+            sha256: None,
+            release_notes: None,
+            mining_active,
+            reason: "up_to_date".into(),
+        });
+    };
+
+    let mut sha256: Option<String> = None;
+    if let Some(sums_url) = cand.sha256sums_url.clone() {
+        let asset_name_clone = cand.asset_name.clone();
+        if let Ok(Ok(sums_text)) = tokio::task::spawn_blocking(move || curl_https_get_text(&sums_url, 15)).await {
+            sha256 = updater_policy::parse_sha256sums_entry(&sums_text, &asset_name_clone);
+        }
+    }
+
+    Ok(updater_policy::PrereleaseUpdateCheckDto {
+        available: true,
+        current_version: current,
+        latest_version: Some(cand.version),
+        release_tag: Some(cand.tag_name),
+        asset_name: Some(cand.asset_name),
+        download_url: Some(cand.download_url),
+        sha256,
+        release_notes: Some(cand.notes),
+        mining_active,
+        reason: if mining_active { "mining_active".into() } else { "prerelease_available".into() },
+    })
+}
+
+#[tauri::command]
+async fn download_and_install_prerelease_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    download_url: String,
+    asset_name: String,
+    expected_sha256: String,
+) -> Result<(), String> {
+    if is_mining_active_now(&state).await {
+        return Err("Stop mining before installing an update.".into());
+    }
+    if !updater_policy::is_safe_github_release_url(&download_url) {
+        return Err("Rejected non-GitHub or insecure update URL.".into());
+    }
+    if !updater_policy::is_safe_windows_setup_name(&asset_name) {
+        return Err("Rejected unexpected installer filename.".into());
+    }
+    let clean_sha = expected_sha256.trim().to_ascii_lowercase();
+    if clean_sha.len() != 64 || !clean_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Missing or invalid SHA-256 checksum.".into());
+    }
+
+    let upd_dir = std::env::temp_dir().join("upow-updates");
+    std::fs::create_dir_all(&upd_dir).map_err(|e| format!("create temp update dir: {e}"))?;
+    let dest = upd_dir.join(&asset_name);
+    let url_clone = download_url.clone();
+    let dest_clone = dest.clone();
+
+    tokio::task::spawn_blocking(move || curl_https_download_file(&url_clone, &dest_clone, 180))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let bytes = std::fs::read(&dest).map_err(|e| format!("read downloaded installer: {e}"))?;
+    if !updater_policy::verify_digest_hex(&bytes, &clean_sha) {
+        let _ = std::fs::remove_file(&dest);
+        return Err("SHA-256 verification failed; downloaded installer deleted.".into());
+    }
+
+    // Stop managed local node gracefully if running before launching installer.
+    let _ = stop_managed_node(state).await;
+
+    std::process::Command::new(&dest)
+        .spawn()
+        .map_err(|e| format!("failed to launch installer: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 fn verify_updater_manifest_policy(
     candidate: updater_policy::UpdateManifestCandidate,
@@ -1177,12 +1457,15 @@ fn main() {
             simulate_transfer_plan,
             export_history_csv_cmd,
             verify_updater_manifest_policy,
+            check_prerelease_update,
+            download_and_install_prerelease_update,
             get_update_prefs,
             save_update_prefs,
             apply_desktop_update_decision,
             get_desktop_about_info,
             get_account_signing_capability,
             reorder_wallet_accounts,
+            read_cached_balance_history,
             fetch_wallet_balance_history,
             bootstrap_local_stack,
             restart_managed_node,

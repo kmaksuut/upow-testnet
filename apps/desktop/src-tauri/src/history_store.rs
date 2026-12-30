@@ -42,6 +42,20 @@ pub struct BalanceSeriesPoint {
     pub height: u64,
     pub balance_atomic: String,
     pub delta_atomic: String,
+    #[serde(default)]
+    pub inflow_atomic: String,
+    #[serde(default)]
+    pub outflow_atomic: String,
+    #[serde(default)]
+    pub reward_atomic: String,
+    #[serde(default)]
+    pub fee_atomic: String,
+    #[serde(default)]
+    pub burn_atomic: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub tx_count: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -347,7 +361,7 @@ pub fn query_balance_history(
     let mut pre_window_last_height: u64 = 0;
     let mut had_pre_window = false;
     let mut last_height: u64 = 0;
-    let mut points = Vec::new();
+    let mut points: Vec<BalanceSeriesPoint> = Vec::new();
     let mut filtered_events = Vec::new();
 
     for ev in all_events {
@@ -362,7 +376,8 @@ pub fn query_balance_history(
         let brn = ev.burn_atomic.parse::<i128>().unwrap_or(0);
 
         if ev.confirmed && !ev.is_change_only {
-            let eff_delta = if ev.is_internal_transfer || ev.kind == "internal" {
+            let is_internal = ev.is_internal_transfer || ev.kind == "internal";
+            let eff_delta = if is_internal {
                 -(fee + brn)
             } else {
                 (rec + rew) - (snt + fee + brn)
@@ -370,23 +385,53 @@ pub fn query_balance_history(
             running_balance += eff_delta;
 
             if in_window {
-                if ev.is_internal_transfer || ev.kind == "internal" {
+                let (pt_in, pt_out, pt_rew) = if is_internal {
                     fees_paid += fee;
                     burned += brn;
                     total_out += fee + brn;
+                    (0i128, fee + brn, 0i128)
                 } else {
                     total_in += rec + rew;
                     mining_rewards += rew;
                     fees_paid += fee;
                     burned += brn;
                     total_out += snt + fee + brn;
+                    (rec, snt, rew)
+                };
+                if let Some(last) = points.last_mut().filter(|p| p.height == ev.block_height) {
+                    last.timestamp_unix = last.timestamp_unix.max(ev.timestamp_unix);
+                    last.balance_atomic = running_balance.max(0).to_string();
+                    let d_prev = last.delta_atomic.parse::<i128>().unwrap_or(0);
+                    last.delta_atomic = (d_prev + eff_delta).to_string();
+                    let i_prev = last.inflow_atomic.parse::<i128>().unwrap_or(0);
+                    last.inflow_atomic = (i_prev + pt_in).to_string();
+                    let o_prev = last.outflow_atomic.parse::<i128>().unwrap_or(0);
+                    last.outflow_atomic = (o_prev + pt_out).to_string();
+                    let r_prev = last.reward_atomic.parse::<i128>().unwrap_or(0);
+                    last.reward_atomic = (r_prev + pt_rew).to_string();
+                    let f_prev = last.fee_atomic.parse::<i128>().unwrap_or(0);
+                    last.fee_atomic = (f_prev + fee).to_string();
+                    let b_prev = last.burn_atomic.parse::<i128>().unwrap_or(0);
+                    last.burn_atomic = (b_prev + brn).to_string();
+                    last.tx_count = last.tx_count.saturating_add(1);
+                    if last.kind != ev.kind {
+                        last.kind = "mixed".to_string();
+                    }
+                } else {
+                    points.push(BalanceSeriesPoint {
+                        timestamp_unix: ev.timestamp_unix,
+                        height: ev.block_height,
+                        balance_atomic: running_balance.max(0).to_string(),
+                        delta_atomic: eff_delta.to_string(),
+                        inflow_atomic: pt_in.to_string(),
+                        outflow_atomic: pt_out.to_string(),
+                        reward_atomic: pt_rew.to_string(),
+                        fee_atomic: fee.to_string(),
+                        burn_atomic: brn.to_string(),
+                        kind: ev.kind.clone(),
+                        tx_count: 1,
+                    });
                 }
-                points.push(BalanceSeriesPoint {
-                    timestamp_unix: ev.timestamp_unix,
-                    height: ev.block_height,
-                    balance_atomic: running_balance.max(0).to_string(),
-                    delta_atomic: eff_delta.to_string(),
-                });
             } else {
                 pre_window_balance = running_balance;
                 pre_window_last_height = ev.block_height;
@@ -407,6 +452,13 @@ pub fn query_balance_history(
                     height: pre_window_last_height,
                     balance_atomic: pre_window_balance.max(0).to_string(),
                     delta_atomic: "0".to_string(),
+                    inflow_atomic: "0".to_string(),
+                    outflow_atomic: "0".to_string(),
+                    reward_atomic: "0".to_string(),
+                    fee_atomic: "0".to_string(),
+                    burn_atomic: "0".to_string(),
+                    kind: "carry_forward".to_string(),
+                    tx_count: 0,
                 },
             );
         }
@@ -543,6 +595,11 @@ mod tests {
         assert_eq!(summary_a.total_out_atomic, (10 * COIN + COIN / 100).to_string());
         assert_eq!(summary_a.net_change_atomic, (114 * COIN + 99 * (COIN / 100)).to_string());
         assert_eq!(summary_a.points.len(), 3); // change-only excluded
+        assert_eq!(summary_a.points[0].inflow_atomic, (100 * COIN).to_string());
+        assert_eq!(summary_a.points[1].reward_atomic, (25 * COIN).to_string());
+        assert_eq!(summary_a.points[2].outflow_atomic, (10 * COIN).to_string());
+        assert_eq!(summary_a.points[2].fee_atomic, (COIN / 100).to_string());
+        assert_eq!(summary_a.points[2].tx_count, 1);
 
         // Strictly isolated wallet/profile/chain/address must see zero leaked events
         let summary_b = query_balance_history(

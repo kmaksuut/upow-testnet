@@ -33,7 +33,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import android.os.Handler
+import android.os.Looper
 import local.upow.testnet1.BuildConfig
+import local.upow.testnet1.data.AppUpdater
+import local.upow.testnet1.miner.MinerController
 import local.upow.testnet1.notifications.UpowNotifier
 import local.upow.testnet1.theme.MonoStyle
 import local.upow.testnet1.theme.UpowColors
@@ -54,6 +58,9 @@ fun SettingsScreen(
     var workTok by remember(ui.gatewayWorkToken) { mutableStateOf(ui.gatewayWorkToken) }
     var showTokens by remember { mutableStateOf(false) }
     var profileJson by remember(ui.profile.rawJson) { mutableStateOf(ui.profile.rawJson) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf("") }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val notifEnabled = UpowNotifier.hasNotificationPermission(context)
 
     Scaffold(
@@ -169,6 +176,53 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            }
+
+            UpowCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("App Updates", style = MaterialTheme.typography.titleMedium, color = UpowColors.Text)
+                    StatusPill(text = "Pre-release", tone = PillTone.ACCENT)
+                }
+                Text(
+                    "Checks published UPOW-TESTNET-2 pre-releases, verifies SHA-256 against SHA256SUMS.txt, and launches the Android installer automatically when you tap below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = UpowColors.Muted,
+                )
+                if (updateStatus.isNotBlank()) {
+                    Text(
+                        updateStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UpowColors.Accent,
+                    )
+                }
+                PrimaryActionButton(
+                    label = if (updateBusy) "Updating…" else "Check for updates",
+                    enabled = !updateBusy,
+                    onClick = {
+                        if (updateBusy) return@PrimaryActionButton
+                        updateBusy = true
+                        updateStatus = "Checking GitHub pre-releases…"
+                        val miningNow = MinerController.state.value.isRunning
+                        Thread {
+                            val res = AppUpdater.checkAndInstallPrereleaseUpdate(
+                                context = context.applicationContext,
+                                currentVersion = BuildConfig.VERSION_NAME,
+                                isMiningActive = miningNow,
+                                onStatus = { msg -> mainHandler.post { updateStatus = msg } },
+                            )
+                            mainHandler.post {
+                                updateBusy = false
+                                updateStatus = res.message
+                                appState.postMessage(res.message)
+                            }
+                        }.start()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             UpowCard {

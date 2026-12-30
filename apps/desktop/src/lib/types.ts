@@ -159,6 +159,13 @@ export interface BalanceHistoryDto {
     height: number;
     balance_atomic: string;
     delta_atomic: string;
+    inflow_atomic?: string;
+    outflow_atomic?: string;
+    reward_atomic?: string;
+    fee_atomic?: string;
+    burn_atomic?: string;
+    kind?: string;
+    tx_count?: number;
   }>;
   events: BalanceHistoryEvent[];
   last_synced_height: number;
@@ -186,4 +193,17 @@ export interface UpdateCheckOutcome {
   channel: string;
   skipped?: boolean;
   deferred_until_exit?: boolean;
+}
+
+export interface PrereleaseUpdateCheckDto {
+  available: boolean;
+  current_version: string;
+  latest_version: string | null;
+  release_tag: string | null;
+  asset_name: string | null;
+  download_url: string | null;
+  sha256: string | null;
+  release_notes: string | null;
+  mining_active: boolean;
+  reason: string;
 }
