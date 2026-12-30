@@ -159,7 +159,7 @@ pub fn run(base_list: &str, address: &str, file: &str, duty: &str, once: bool) -
 
     let manifest = ChainManifest::active_network();
     let session_gen = current_remote_session_gen();
-    let mut gw_idx = 0usize;
+    let mut providers: Vec<ProviderState> = gateways.into_iter().map(ProviderState::new).collect();
     let mut total_attempts: u64 = 0;
     let mut accepted: u64 = 0;
     let mut stale: u64 = 0;
@@ -171,12 +171,16 @@ pub fn run(base_list: &str, address: &str, file: &str, duty: &str, once: bool) -
         env!("CARGO_PKG_VERSION"),
         manifest.network_name,
         address,
-        gateways.len(),
+        providers.len(),
         duty
     );
 
     loop {
-        let base = &gateways[gw_idx % gateways.len()];
+        let now_i = Instant::now();
+        let chosen_idx = select_best_provider(&providers, now_i);
+        let issuer_base = providers[chosen_idx].url.clone();
+        let base = &issuer_base;
+        let req_t0 = Instant::now();
         let lease_reply = match post(
             base,
             "lease",
@@ -188,14 +192,17 @@ pub fn run(base_list: &str, address: &str, file: &str, duty: &str, once: bool) -
                 "client_version": env!("CARGO_PKG_VERSION"),
             }),
         ) {
-            Ok(r) => r,
+            Ok(r) => {
+                providers[chosen_idx].record_ok(req_t0.elapsed());
+                r
+            }
             Err(e) => {
-                eprintln!("lease error ({base}): {e}");
+                let wait = providers[chosen_idx].record_fail(Instant::now(), None);
+                eprintln!("lease error ({base}): {e} (cooldown {}s)", wait.as_secs());
                 if once {
                     return Err(e);
                 }
-                gw_idx = gw_idx.wrapping_add(1);
-                std::thread::sleep(Duration::from_secs(2));
+                std::thread::sleep(wait.min(Duration::from_secs(5)));
                 continue;
             }
         };
@@ -210,13 +217,12 @@ pub fn run(base_list: &str, address: &str, file: &str, duty: &str, once: bool) -
                         .map(str::to_owned)
                 })
                 .unwrap_or_else(|| format!("http_{}", lease_reply.status));
-            let wait_s = lease_reply.retry_after_secs.max(1);
-            eprintln!("provider busy (HTTP {}, reason={reason}), backing off {wait_s}s", lease_reply.status);
+            let wait = providers[chosen_idx].record_fail(Instant::now(), Some(lease_reply.retry_after_secs));
+            eprintln!("provider busy (HTTP {}, reason={reason}), backing off {}s", lease_reply.status, wait.as_secs());
             if once {
                 return Err(format!("work provider HTTP {} ({reason})", lease_reply.status));
             }
-            gw_idx = gw_idx.wrapping_add(1);
-            std::thread::sleep(Duration::from_secs(wait_s));
+            std::thread::sleep(wait);
             continue;
         }
         if lease_reply.status == 409 {
@@ -228,13 +234,13 @@ pub fn run(base_list: &str, address: &str, file: &str, duty: &str, once: bool) -
             continue;
         }
         if lease_reply.status != 200 {
+            let wait = providers[chosen_idx].record_fail(Instant::now(), None);
             let msg = format!("work provider HTTP {}", lease_reply.status);
-            eprintln!("lease rejected ({base}): {msg}");
+            eprintln!("lease rejected ({base}): {msg} (cooldown {}s)", wait.as_secs());
             if once {
                 return Err(msg);
             }
-            gw_idx = gw_idx.wrapping_add(1);
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(wait.min(Duration::from_secs(5)));
             continue;
         }
 
@@ -282,7 +288,8 @@ pub fn run(base_list: &str, address: &str, file: &str, duty: &str, once: bool) -
         job["nonce_start"] = json!(nonce_start.to_string());
         job["nonce_count"] = json!(nonce_count.to_string());
         job["cursor_nonce"] = json!(nonce_start.to_string());
-        // Bind expected payout owner so K12 coinbase Merkle proof validates strictly when provided.
+        // Bind expected payout owner so K12 coinbase Merkle proof validates strictly.
+        // Sticky session: `issuer_base` is captured per leased job so submit always reaches the exact issuer!
         job["expected_payout_owner_hex"] = json!(payout_owner.to_hex());
 
         loop {
@@ -294,27 +301,29 @@ pub fn run(base_list: &str, address: &str, file: &str, duty: &str, once: bool) -
             let elapsed_s = session_start.elapsed().as_secs_f64().max(0.001);
             let hps = (total_attempts as f64) / elapsed_s;
             let cb_ok = result["coinbase_verified"].as_bool().unwrap_or(false);
+            if !cb_ok {
+                return Err("refusing unverified remote work (coinbase proof missing)".into());
+            }
             println!(
-                "height={} attempts={} total={} rate={:.2}H/s elapsed_ms={} coinbase_proof={} accepted={} stale={} rejected={}",
+                "height={} attempts={} total={} rate={:.2}H/s elapsed_ms={} coinbase_proof=verified accepted={} stale={} rejected={}",
                 hdr.height,
                 att,
                 total_attempts,
                 hps,
                 result["elapsed_ms"],
-                if cb_ok { "verified" } else { "legacy_trusted" },
                 accepted,
                 stale,
                 rejected
             );
             if result["found"] == true {
-                let nonce_str = result["nonce_str"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| result["nonce"].as_u64().map(|n| n.to_string()))
+                let win_val = result
+                    .get("nonce_str")
+                    .or_else(|| result.get("nonce"))
                     .ok_or("missing winning nonce")?;
+                let nonce_str = parse_lossless_u64(win_val, "winning_nonce")?.to_string();
                 // Never auto-replay POST submit to avoid duplicate/ambiguous outcomes.
                 match post(
-                    base,
+                    &issuer_base,
                     "submit",
                     token,
                     json!({
@@ -371,5 +380,89 @@ pub fn run(base_list: &str, address: &str, file: &str, duty: &str, once: bool) -
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(350));
+    }
+}
+
+/// Per-provider health ranking, cooldown, exponential backoff, and circuit-breaker state.
+struct ProviderState {
+    url: String,
+    ewma_latency_ms: u64,
+    consecutive_fails: u32,
+    cooldown_until: Option<Instant>,
+    successes: u64,
+}
+
+impl ProviderState {
+    fn new(url: String) -> Self {
+        Self {
+            url,
+            ewma_latency_ms: 500,
+            consecutive_fails: 0,
+            cooldown_until: None,
+            successes: 0,
+        }
+    }
+
+    fn record_ok(&mut self, elapsed: Duration) {
+        let ms = elapsed.as_millis() as u64;
+        self.ewma_latency_ms = (self.ewma_latency_ms * 3 + ms) / 4;
+        self.consecutive_fails = 0;
+        self.cooldown_until = None;
+        self.successes = self.successes.saturating_add(1);
+    }
+
+    fn record_fail(&mut self, now: Instant, retry_after_secs: Option<u64>) -> Duration {
+        self.consecutive_fails = self.consecutive_fails.saturating_add(1);
+        let exp = (1u64 << self.consecutive_fails.min(5)).min(30);
+        let base = retry_after_secs.unwrap_or(exp).clamp(1, 60);
+        // Circuit breaker: after 5 consecutive failures, cool down at least 30s.
+        let cd_secs = if self.consecutive_fails >= 5 { base.max(30) } else { base };
+        let wait = Duration::from_secs(cd_secs);
+        self.cooldown_until = Some(now + wait);
+        wait
+    }
+}
+
+fn select_best_provider(providers: &[ProviderState], now: Instant) -> usize {
+    let mut best_idx = 0usize;
+    let mut best_key = (true, u32::MAX, u64::MAX);
+    for (i, p) in providers.iter().enumerate() {
+        let cooling = p.cooldown_until.is_some_and(|u| now < u);
+        let key = (cooling, p.consecutive_fails, p.ewma_latency_ms);
+        if key < best_key {
+            best_key = key;
+            best_idx = i;
+        }
+    }
+    best_idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_ranking_skips_cooling_and_prefers_lower_latency() {
+        let now = Instant::now();
+        let mut p1 = ProviderState::new("https://a.example".into());
+        let mut p2 = ProviderState::new("https://b.example".into());
+        p1.record_ok(Duration::from_millis(800));
+        p2.record_ok(Duration::from_millis(120));
+        assert_eq!(select_best_provider(&[p1, p2], now), 1);
+
+        let mut p3 = ProviderState::new("https://a.example".into());
+        let mut p4 = ProviderState::new("https://b.example".into());
+        let _ = p3.record_fail(now, Some(10));
+        p4.record_ok(Duration::from_millis(500));
+        assert_eq!(select_best_provider(&[p3, p4], now), 1);
+    }
+
+    #[test]
+    fn u64_nonce_exclusive_end_accepts_2_pow_64() {
+        let end_ok = u128::from(u64::MAX - 3) + u128::from(4u64);
+        assert_eq!(end_ok, u128::from(u64::MAX) + 1);
+        for v in [0u64, (1u64 << 53) - 1, 1u64 << 53, (1u64 << 63) - 1, 1u64 << 63, u64::MAX] {
+            assert_eq!(parse_lossless_u64(&json!(v.to_string()), "n").unwrap(), v);
+        }
     }
 }

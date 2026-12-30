@@ -551,6 +551,7 @@ def make_handler(
                 tip_height = None
                 utxos = []
                 total = immature = count = 0
+                seen_outpoints = set()
                 ok_snap = True
                 while True:
                     q = f"/v1/owners/{owner_hex}/utxos?limit=256"
@@ -584,10 +585,6 @@ def make_handler(
                     rows = page["items"]
                     if len(rows) > 256 or (not rows and page.get("next_cursor")):
                         raise RuntimeError("invalid_page")
-                    seen_outpoints = getattr(self, "_tmp_seen_ops", None)
-                    if cursor is None:
-                        seen_outpoints = set()
-                        self._tmp_seen_ops = seen_outpoints
                     for u in rows:
                         op_key = (str(u.get("txid", "")).lower(), int(u.get("vout", -1)))
                         if op_key[0] and op_key[1] >= 0:

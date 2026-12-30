@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -160,6 +161,12 @@ object MinerController {
             appendEvent("warn", "Enter a valid ut21 payout address.")
             return "Enter a valid ut21 payout address."
         }
+        val localAddrCheck = runCatching { JSONObject(UpowNative.nativeValidateAddress(addr)) }.getOrNull()
+        val localOwnerHex = localAddrCheck?.takeIf { it.optBoolean("ok") }?.optString("owner_hex", "").orEmpty()
+        if (localOwnerHex.length != 96) {
+            appendEvent("warn", "Address failed local Bech32m checksum verification.")
+            return "Invalid ut21 payout address checksum."
+        }
         val preSafety = checkSafetyStopReason(appCtx, allowScreenOff = snap.backgroundOptIn)
         if (preSafety != null) {
             appendEvent("warn", "Cannot start mining: $preSafety")
@@ -187,10 +194,10 @@ object MinerController {
                 providerUrl = cleanBase,
             )
         }
-        appendEvent("info", "Starting solo Argon2d worker (128 MiB scratchpad, CPU ${snap.dutyPct}%).")
+        appendEvent("info", "Starting solo Argon2d worker (128 MiB scratchpad, work/rest ratio ${snap.dutyPct}%).")
 
         workerThread = Thread {
-            val startedMs = System.currentTimeMillis()
+            val startedMonoMs = SystemClock.elapsedRealtime()
             var lastNotifMs = 0L
             while (runningFlag) {
                 val bgAllowed = _state.value.backgroundOptIn && UpowNotifier.hasNotificationPermission(appCtx)
@@ -221,14 +228,24 @@ object MinerController {
                     job.optString("payout_address") != addr ||
                     job.optString("chain_id_hex") != EXPECTED_CHAIN_ID ||
                     job.optString("genesis_id_hex") != EXPECTED_GENESIS_ID ||
-                    job.optString("job_id").isEmpty()
+                    job.optString("job_id").isEmpty() ||
+                    job.optString("coinbase_tx_hex").isEmpty() ||
+                    job.optLong("expires_at_unix", 0L) <= (System.currentTimeMillis() / 1000L)
                 ) {
-                    stopInternal(appCtx, "invalid_work_source")
+                    stopInternal(appCtx, "invalid_or_unverified_work")
                     break
                 }
+                // NEVER trust self-reported owner from server; ALWAYS pin locally decoded owner!
+                job.put("expected_payout_owner_hex", localOwnerHex)
                 val startBiOrNull = job.optString("nonce_start_str").ifEmpty { job.optString("nonce_start") }.toBigIntegerOrNull()
                 val countBiOrNull = job.optString("nonce_count_str").ifEmpty { job.optString("nonce_count") }.toBigIntegerOrNull()
-                if (startBiOrNull == null || countBiOrNull == null || countBiOrNull <= BigInteger.ZERO) {
+                val maxExclusive = BigInteger.ONE.shiftLeft(64)
+                if (startBiOrNull == null || countBiOrNull == null ||
+                    startBiOrNull < BigInteger.ZERO ||
+                    countBiOrNull <= BigInteger.ZERO ||
+                    countBiOrNull > BigInteger.valueOf(1024L) ||
+                    startBiOrNull.add(countBiOrNull) > maxExclusive
+                ) {
                     stopInternal(appCtx, "invalid_nonce_range")
                     break
                 }
@@ -254,7 +271,7 @@ object MinerController {
                         break
                     }
                     val addAttempts = ev.optLong("attempts", 0L)
-                    val elapsedS = maxOf((System.currentTimeMillis() - startedMs) / 1000.0, 0.1)
+                    val elapsedS = maxOf((SystemClock.elapsedRealtime() - startedMonoMs) / 1000.0, 0.1)
                     _state.update { cur ->
                         val nextAttempts = cur.attempts + addAttempts
                         cur.copy(
@@ -279,6 +296,7 @@ object MinerController {
                     cursorBi = nextBi ?: cursorBi.add(BigInteger.ONE)
 
                     if (ev.optBoolean("found")) {
+                        if (!runningFlag || activeSessionGen != sessionGen) break
                         _state.update { it.copy(found = it.found + 1) }
                         val winNonce = ev.optString("nonce_str").ifEmpty { ev.optString("nonce") }
                         if (winNonce.isEmpty()) {
@@ -352,6 +370,7 @@ object MinerController {
         }
         appendEvent("info", "Miner stopped ($reason).")
         stopForegroundService(context)
+        runCatching { UpowNative.nativeSignalStopRemoteMiner() }
         Thread { runCatching { UpowNative.nativeStopRemoteMiner() } }.start()
     }
 

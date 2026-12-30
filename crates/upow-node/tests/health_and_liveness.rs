@@ -63,3 +63,68 @@ fn pong_challenge_and_quiet_chain_agreement_keep_peer_fresh() {
     assert!(!reg.has_responsive_peer(t_chain + Duration::from_secs(182), Duration::from_secs(180)));
     assert!(!reg.has_fresh_chain_agreement(t_chain + Duration::from_secs(182), Duration::from_secs(180)));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_validator_isolation_stops_work_and_reconnect_recovers() {
+    use std::net::SocketAddr;
+    use upow_node::{NodeConfig, RunningNode};
+    use upow_storage::StorageProfile;
+
+    let free = || -> SocketAddr {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+    };
+
+    let tmp_a = tempfile::tempdir().unwrap();
+    let tmp_b = tempfile::tempdir().unwrap();
+    let owner = Hash384([0x33; 48]);
+
+    let mut cfg_a = NodeConfig::for_profile(tmp_a.path().to_path_buf(), free(), StorageProfile::LowMem1GiB);
+    cfg_a.archive_enabled = true;
+    cfg_a.sync_interval = Duration::from_millis(120);
+    let node_a = RunningNode::start(cfg_a).await.unwrap();
+    let addr_a = node_a.handle.p2p_listen_addr();
+
+    let mut cfg_b = NodeConfig::for_profile(tmp_b.path().to_path_buf(), free(), StorageProfile::LowMem1GiB);
+    cfg_b.archive_enabled = true;
+    cfg_b.sync_interval = Duration::from_millis(120);
+    let node_b = RunningNode::start(cfg_b).await.unwrap();
+
+    // Isolated initially: read_ready=true, work_ready=false, no_peers, issue_mining_job fails closed
+    let st_iso = node_b.handle.status().await.unwrap();
+    assert!(st_iso.health.read_ready);
+    assert!(!st_iso.health.work_ready);
+    assert_eq!(st_iso.health.stale_reason, "no_peers");
+    assert!(node_b.handle.issue_mining_job(owner, 30, 16).await.is_err());
+
+    // Connect B -> A: work_ready becomes true & job issuance succeeds
+    node_b.handle.dial_peer(addr_a).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let st_conn = node_b.handle.status().await.unwrap();
+    assert_eq!(st_conn.peer_count, 1);
+    assert!(st_conn.health.work_ready, "expected work_ready=true, got {:?}", st_conn.health);
+    assert!(!st_conn.health.stale);
+    assert!(node_b.handle.issue_mining_job(owner, 30, 16).await.is_ok());
+
+    // Disconnect peer: read_ready stays true, work_ready immediately false, job issuance stops
+    node_b.handle.disconnect_all_peers();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let st_drop = node_b.handle.status().await.unwrap();
+    assert!(st_drop.health.read_ready);
+    assert!(!st_drop.health.work_ready);
+    assert_eq!(st_drop.health.stale_reason, "no_peers");
+    assert!(node_b.handle.issue_mining_job(owner, 30, 16).await.is_err());
+
+    // Reconnect: work_ready & job issuance recover automatically
+    node_b.handle.dial_peer(addr_a).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let st_rec = node_b.handle.status().await.unwrap();
+    assert!(st_rec.health.work_ready);
+    assert!(!st_rec.health.stale);
+    assert!(node_b.handle.issue_mining_job(owner, 30, 16).await.is_ok());
+
+    node_b.handle.shutdown().await;
+    node_a.handle.shutdown().await;
+}

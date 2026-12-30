@@ -65,7 +65,8 @@ pub struct CoinbasePayoutCheck {
 }
 
 /// Cryptographically verifies that a leased block header commits to a coinbase transaction
-/// paying `expected_payout_owner` on `expected_chain_id` via the canonical Merkle tree (K12).
+/// paying 100% of `claimed_subsidy + claimed_fee` to `expected_payout_owner` on
+/// `expected_chain_id` via the canonical Merkle tree (K12), with exact consensus subsidy.
 pub fn verify_coinbase_payout_commitment(
     header: &BlockHeader,
     coinbase_tx_hex: &str,
@@ -74,6 +75,9 @@ pub fn verify_coinbase_payout_commitment(
     expected_chain_id: &Hash256,
     expected_payout_owner: &Hash384,
 ) -> Result<CoinbasePayoutCheck, String> {
+    if tx_count == 0 {
+        return Err("tx_count must be >= 1 for coinbase Merkle verification".into());
+    }
     let raw = hex::decode(coinbase_tx_hex).map_err(|_| "invalid coinbase_tx_hex")?;
     let mut reader = upow_primitives::ByteReader::new(&raw);
     let tx = Transaction::decode_from_reader(&mut reader)
@@ -89,6 +93,13 @@ pub fn verify_coinbase_payout_commitment(
         || cb.parent_id != header.parent_id
     {
         return Err("coinbase header metadata mismatch".into());
+    }
+    let expected_sub = upow_consensus::block_subsidy(header.height);
+    if cb.claimed_subsidy != expected_sub {
+        return Err(format!(
+            "coinbase subsidy mismatch at height {}: got {}, expected {}",
+            header.height, cb.claimed_subsidy, expected_sub
+        ));
     }
     let wit_bytes = tx
         .witness
@@ -113,14 +124,31 @@ pub fn verify_coinbase_payout_commitment(
         .claimed_subsidy
         .checked_add(cb.claimed_fee)
         .ok_or("coinbase total overflow")?;
+    let outputs_sum: u64 = cb
+        .outputs
+        .iter()
+        .try_fold(0u64, |acc, o| acc.checked_add(o.amount))
+        .ok_or("coinbase outputs sum overflow")?;
+    if outputs_sum != total_coinbase_atomic {
+        return Err(format!(
+            "coinbase outputs sum ({outputs_sum}) != claimed subsidy+fee ({total_coinbase_atomic})"
+        ));
+    }
+    if cb
+        .outputs
+        .iter()
+        .any(|o| o.amount > 0 && o.owner != *expected_payout_owner)
+    {
+        return Err("coinbase contains unauthorized payout output to another owner".into());
+    }
     let payout_amount_atomic: u64 = cb
         .outputs
         .iter()
         .filter(|o| o.owner == *expected_payout_owner)
         .try_fold(0u64, |acc, o| acc.checked_add(o.amount))
         .ok_or("coinbase payout sum overflow")?;
-    if total_coinbase_atomic > 0 && payout_amount_atomic == 0 {
-        return Err("coinbase does not pay the requested payout address".into());
+    if total_coinbase_atomic > 0 && payout_amount_atomic != total_coinbase_atomic {
+        return Err("coinbase does not pay 100% of reward to the requested payout address".into());
     }
     Ok(CoinbasePayoutCheck {
         coinbase_txid: cb_txid,
@@ -231,21 +259,28 @@ pub fn eval_remote_job_slice_with_gen(
         return Err("header chain, target or nonce count mismatch".into());
     }
 
-    // Verify coinbase payout inclusion proof BEFORE spending CPU on hashing (K12)
-    let coinbase_verified = if let (Some(cb_hex), Some(owner_hex)) = (
-        job.coinbase_tx_hex.as_deref().filter(|s| !s.is_empty()),
-        job.expected_payout_owner_hex
-            .as_deref()
-            .filter(|s| !s.is_empty()),
-    ) {
-        let branch = job.coinbase_merkle_branch.as_deref().unwrap_or(&[]);
-        let txc = job.tx_count.ok_or("missing tx_count for coinbase proof")?;
-        let owner = Hash384::from_hex(owner_hex).map_err(|_| "invalid payout owner hex")?;
+    // Require independent coinbase payout inclusion proof BEFORE spending CPU on hashing (K12).
+    // No silent fallback to legacy_trusted for public work!
+    let cb_hex = job
+        .coinbase_tx_hex
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or("missing coinbase_tx_hex proof (unverified public work rejected)")?;
+    let owner_hex = job
+        .expected_payout_owner_hex
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or("missing expected_payout_owner_hex (caller must supply locally decoded owner)")?;
+    let branch = job
+        .coinbase_merkle_branch
+        .as_deref()
+        .ok_or("missing coinbase_merkle_branch proof")?;
+    let txc = job.tx_count.ok_or("missing tx_count for coinbase proof")?;
+    let owner = Hash384::from_hex(owner_hex).map_err(|_| "invalid payout owner hex")?;
+    let cb_check =
         verify_coinbase_payout_commitment(&hdr, cb_hex, branch, txc, &manifest.chain_id, &owner)?;
-        true
-    } else {
-        false
-    };
+    let coinbase_verified = true;
+    let _ = cb_check;
 
     // Exclusive end computed in u128 so intervals touching u64::MAX succeed without wrapping (K08).
     let end_exclusive = u128::from(nonce_start) + u128::from(nonce_count);
@@ -327,13 +362,16 @@ pub fn eval_remote_job_slice_with_gen(
                 "share_found": is_share,
                 "is_block": is_block,
                 "nonce": cur_nonce.to_string(),
+                "nonce_str": cur_nonce.to_string(),
                 "block_id_hex": bid,
                 "digest_hex": ev.digest.to_hex(),
                 "next_nonce": next_u128.min(u128::from(u64::MAX)).to_string(),
+                "next_nonce_str": next_u128.min(u128::from(u64::MAX)).to_string(),
                 "exhausted": next_u128 >= end_exclusive,
                 "expired": false,
                 "stopped": false,
                 "coinbase_verified": coinbase_verified,
+                "fee_trust_note": "Subsidy and 100% payout owner are proven to header.tx_root; full mempool fee completeness requires a local validator.",
                 "elapsed_ms": started.elapsed().as_millis() as u64,
             })
             .to_string());
@@ -362,10 +400,12 @@ pub fn eval_remote_job_slice_with_gen(
         "attempts": attempts,
         "found": false,
         "next_nonce": nonce_u128.min(u128::from(u64::MAX)).to_string(),
+        "next_nonce_str": nonce_u128.min(u128::from(u64::MAX)).to_string(),
         "exhausted": exhausted,
         "expired": false,
         "stopped": REMOTE_CANCEL_GEN.load(Ordering::SeqCst) != session_gen,
         "coinbase_verified": coinbase_verified,
+        "fee_trust_note": "Subsidy and 100% payout owner are proven to header.tx_root; full mempool fee completeness requires a local validator.",
         "elapsed_ms": started.elapsed().as_millis() as u64,
     })
     .to_string())
@@ -426,5 +466,75 @@ mod tests {
         assert!(parse_lossless_u64(&json!("01"), "n").is_err());
         assert!(parse_lossless_u64(&json!("18446744073709551616"), "n").is_err());
         assert!(parse_lossless_u64(&json!(1.5), "n").is_err());
+    }
+
+    #[test]
+    fn coinbase_payout_verification_rejects_bad_subsidy_wrong_owner_and_bad_branch() {
+        use upow_crypto::tx_merkle_root;
+        use upow_primitives::{CoinbaseBody, Target256, TxOutput, TxWitness, PROTOCOL_VERSION};
+
+        let manifest = ChainManifest::active_network();
+        let miner_owner = Hash384([0x11; 48]);
+        let attacker_owner = Hash384([0x22; 48]);
+        let height = 10u64;
+        let sub = upow_consensus::block_subsidy(height);
+        let fee = 5u64;
+
+        let make_job = |ver: u16, claimed_sub: u64, outs: Vec<TxOutput>| {
+            let cb_tx = Transaction {
+                body: TxBody::Coinbase(CoinbaseBody {
+                    version: ver,
+                    chain_id: manifest.chain_id,
+                    height,
+                    parent_id: manifest.genesis_id,
+                    extra_nonce: 1,
+                    claimed_subsidy: claimed_sub,
+                    claimed_fee: fee,
+                    outputs: outs,
+                }),
+                witness: TxWitness::empty(),
+            };
+            let body_bytes = cb_tx.body.encode().unwrap();
+            let cb_txid = tx_id(&body_bytes);
+            let tx_root = tx_merkle_root(&[cb_txid]);
+            let hdr = BlockHeader {
+                version: PROTOCOL_VERSION,
+                chain_id: manifest.chain_id,
+                height,
+                timestamp: manifest.genesis_timestamp + 1200,
+                parent_id: manifest.genesis_id,
+                tx_root,
+                witness_root: Hash384::ZERO,
+                target: Target256::POW_LIMIT,
+                nonce: 0,
+            };
+            (hdr, hex::encode(cb_tx.encode_framed().unwrap()))
+        };
+
+        // Valid 100% payout to miner_owner
+        let (hdr, cb_hex) = make_job(PROTOCOL_VERSION, sub, vec![TxOutput { amount: sub + fee, owner: miner_owner }]);
+        let ok = verify_coinbase_payout_commitment(&hdr, &cb_hex, &[], 1, &manifest.chain_id, &miner_owner).unwrap();
+        assert_eq!(ok.payout_amount_atomic, sub + fee);
+
+        // Wrong expected owner rejected
+        assert!(verify_coinbase_payout_commitment(&hdr, &cb_hex, &[], 1, &manifest.chain_id, &attacker_owner).is_err());
+
+        // Split with unauthorized third-party output rejected (TX_VERSION_V2 allows multi-output coinbase)
+        let (hdr2, cb_hex2) = make_job(
+            upow_primitives::TX_VERSION_V2,
+            sub,
+            vec![
+                TxOutput { amount: sub, owner: miner_owner },
+                TxOutput { amount: fee, owner: attacker_owner },
+            ],
+        );
+        assert!(verify_coinbase_payout_commitment(&hdr2, &cb_hex2, &[], 1, &manifest.chain_id, &miner_owner).is_err());
+
+        // Wrong subsidy rejected
+        let (hdr3, cb_hex3) = make_job(PROTOCOL_VERSION, sub - 1, vec![TxOutput { amount: sub - 1 + fee, owner: miner_owner }]);
+        assert!(verify_coinbase_payout_commitment(&hdr3, &cb_hex3, &[], 1, &manifest.chain_id, &miner_owner).is_err());
+
+        // Tampered Merkle branch / tx_count=2 with empty branch rejected
+        assert!(verify_coinbase_payout_commitment(&hdr, &cb_hex, &[], 2, &manifest.chain_id, &miner_owner).is_err());
     }
 }
