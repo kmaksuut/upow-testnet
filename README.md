@@ -60,6 +60,20 @@ upow-solo --payout-address ut21... --cpu-duty 25
 - **Android**: `1.0.2` (`versionCode = 10002`), stripped dead embedded validator, added K13 staged Keystore commits & cross-process wallet file locking, K14 durable `TxJournalStore`, strict zero-default UTXO parsing, `BigInteger` non-overlapping balances, K08/K12 remote miner.
 - **Explorer, `/guide` & `/mine/`**: same-origin browser work routes, fixed external link rewriting in `updateNav()`, updated `orbit.js` to 6-year smooth emission, rolling 2h network hashrate endpoint.
 
+## Repository Directory Map
+
+| Path | Purpose |
+| --- | --- |
+| `crates/` | Rust workspace (`upow-primitives`, `upow-crypto`, `upow-pow`, `upow-consensus`, `upow-storage`, `upow-mempool`, `upow-net`, `upow-node`, `upow-miner`, `upow-solo`, `upow-wallet`, `upow-api`, `upow-cli`) |
+| `apps/explorer/` | Python explorer backend (`server.py`) and React 19 UI (`ui/`) |
+| `apps/web-miner/`, `apps/web-wallet/` | Rust/WASM browser miner (`worker.js`, `miner.wasm`) and key helper |
+| `apps/desktop/` | Tauri 2 + React 19 desktop wallet/node studio and custom installer |
+| `apps/android/` | Kotlin/Compose Android app with JNI Rust library (`rust/`) |
+| `packages/` | Shared TypeScript UI (`ui/`) and network model (`network-model/`) |
+| `scripts/` | Canonical gateway (`upow-gateway.py`), `pilot-gateway.py` compat wrapper, `gateway_router.py`, economics/regression suites |
+| `formal/UPOW/` | Authoritative Lean 4 consensus and ledger models (zero `sorry`/`admit`/`axiom`) |
+| `docs/` | Operator topology (`TOPOLOGY-AND-OPERATOR.md`), `economics-spec.json`, whitepaper |
+
 ## Formal Proofs Disclosure
 
 Selected Lean 4 models live under `formal/UPOW/` (zero `sorry`/`admit`/`axiom` declarations). See the external engineering deliverables (`proof-matrix.md` and `status-matrix.md`) for the exact clean-build status on the current host and per-theorem mapping to Rust consensus code.

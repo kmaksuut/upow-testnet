@@ -1,3 +1,5 @@
+> **Historical Record (1.0.3 / 1.0.4).** This document predates the `1.0.5-dev` remediation branch. For current verified status, open risks, and clean-build evidence, see the external `status-matrix.md` and `engineering-report.md` deliverables. Mainnet verdict remains **No-go**.
+
 # U-PoW 1.0.3 Independent Release Readiness Verdict
 
 - **Evaluated branch:** `main` / `release/1.0.3` (`UPOW-TESTNET-2` upgraded in place on `193.35.154.178` with zero chain reset; backup `/var/backups/upow-testnet-2-pre-1.0.3-20261229.tar.gz`)

@@ -1,3 +1,5 @@
+> **Historical Snapshot (2026-12-29).** This records pre-`1.0.5-dev` live observations. For the 2026-12-30 reproduction (height 751, stale contact age `4,310 s` on local PC vs `94 s` on gateway) and the `upow-health-v1` remediation, see the external `engineering-report.md` and `status-matrix.md` deliverables.
+
 # U-PoW Live Health Assessment (`UPOW-TESTNET-2`, Read-Only)
 
 - **Sampling window:** `2026-12-29T14:33:55Z` to `2026-12-29T14:45:55Z` (4 read-only snapshots: T+0m, T+2m, T+6m, T+12m).
