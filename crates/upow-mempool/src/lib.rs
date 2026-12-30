@@ -197,6 +197,55 @@ pub struct MempoolTxSummary {
     pub state: String,
 }
 
+/// Exact canonical framed byte length of a coinbase transaction with `payout_count` outputs:
+/// `LE32(body_len) + body(2+1+32+8+48+8+8+8+4 + 56*n) + LE32(0 witness_len)` = `127 + 56 * n`.
+pub const fn exact_coinbase_framed_len(payout_count: usize) -> usize {
+    127usize.saturating_add(payout_count.saturating_mul(56))
+}
+
+/// Exact canonical base block size before normal transactions:
+/// `HEADER_ENCODED_LEN (234) + LE32(tx_count) (4) + exact_coinbase_framed_len(payout_count)`.
+pub const fn exact_block_base_bytes(payout_count: usize) -> usize {
+    upow_primitives::HEADER_ENCODED_LEN
+        .saturating_add(4)
+        .saturating_add(exact_coinbase_framed_len(payout_count))
+}
+
+/// Diagnostic breakdown of block template packing and skipped candidate reasons.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateCapacityReport {
+    pub bytes_used: usize,
+    pub bytes_remaining: usize,
+    pub normal_txs_used: usize,
+    pub normal_txs_remaining: usize,
+    pub inputs_used: usize,
+    pub inputs_remaining: usize,
+    pub outputs_used_incl_coinbase: usize,
+    pub outputs_remaining: usize,
+    pub auth_groups_used: usize,
+    pub auth_groups_remaining: usize,
+    pub skipped_bytes: usize,
+    pub skipped_tx_count: usize,
+    pub skipped_inputs: usize,
+    pub skipped_outputs: usize,
+    pub skipped_auth_groups: usize,
+    pub skipped_multi_constraint: usize,
+    pub first_limiting_resource: String,
+}
+
+/// Fee suggestion tiers derived strictly from canonical serialized size and local mempool occupancy
+/// (never skewed by historical outlier fees; burn is strictly excluded and displayed separately).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeeTierEstimate {
+    pub framed_bytes: usize,
+    pub min_consensus_uni: u64,
+    pub economy_uni: u64,
+    pub normal_uni: u64,
+    pub priority_uni: u64,
+    pub occupancy_pct: u8,
+    pub note: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReorgReconcileStats {
     pub removed_confirmed_or_invalid: usize,
@@ -744,6 +793,7 @@ impl Mempool {
     }
 
     /// Builds a valid local mining block template respecting all consensus block caps.
+    /// Uses exact canonical byte accounting (no hardcoded 1024 reserve, no +4 double count).
     pub fn build_mining_template(
         &self,
         view: &dyn ChainReadView,
@@ -752,6 +802,26 @@ impl Mempool {
         extra_nonce: u64,
         timestamp: u64,
     ) -> Block {
+        self.build_mining_template_with_report(
+            view,
+            recent_timestamps,
+            miner_owner,
+            extra_nonce,
+            timestamp,
+        )
+        .0
+    }
+
+    /// Builds a valid local mining block template and returns exact `TemplateCapacityReport`.
+    /// Capacity skips NEVER evict the skipped transaction; lower-ranked fitting txs are still considered.
+    pub fn build_mining_template_with_report(
+        &self,
+        view: &dyn ChainReadView,
+        recent_timestamps: &[u64],
+        miner_owner: Hash384,
+        extra_nonce: u64,
+        timestamp: u64,
+    ) -> (Block, TemplateCapacityReport) {
         let mut ordered: Vec<&MempoolEntry> = self.entries.values().collect();
         ordered.sort_by(|a, b| {
             if a.txid == b.txid {
@@ -764,39 +834,113 @@ impl Mempool {
         });
 
         let mut selected = Vec::new();
-        // Reserve generous room for header (234 B) + coinbase (~120 B) + length framing.
-        let mut bytes_used = 1024usize;
+        let mut bytes_used = exact_block_base_bytes(1);
         let mut inputs_used = 0usize;
         let mut outputs_used = 1usize; // coinbase output
         let mut groups_used = 0usize;
+        let mut report = TemplateCapacityReport::default();
+
         for e in ordered {
-            if selected.len() >= MAX_NORMAL_TX_PER_BLOCK {
-                break;
-            }
-            if bytes_used.saturating_add(e.raw_bytes.len()) > MAX_BLOCK_BYTES
-                || inputs_used.saturating_add(e.input_count) > MAX_INPUTS_PER_BLOCK
-                || outputs_used.saturating_add(e.output_count) > MAX_OUTPUTS_PER_BLOCK
-                || groups_used.saturating_add(e.auth_group_count) > MAX_AUTH_GROUPS_PER_BLOCK
-            {
+            let cap_tx = selected.len() >= MAX_NORMAL_TX_PER_BLOCK;
+            let cap_bytes = bytes_used.saturating_add(e.raw_bytes.len()) > MAX_BLOCK_BYTES;
+            let cap_in = inputs_used.saturating_add(e.input_count) > MAX_INPUTS_PER_BLOCK;
+            let cap_out = outputs_used.saturating_add(e.output_count) > MAX_OUTPUTS_PER_BLOCK;
+            let cap_grp = groups_used.saturating_add(e.auth_group_count) > MAX_AUTH_GROUPS_PER_BLOCK;
+            let hit_count = usize::from(cap_tx)
+                + usize::from(cap_bytes)
+                + usize::from(cap_in)
+                + usize::from(cap_out)
+                + usize::from(cap_grp);
+            if hit_count > 0 {
+                if cap_tx {
+                    report.skipped_tx_count += 1;
+                }
+                if cap_bytes {
+                    report.skipped_bytes += 1;
+                }
+                if cap_in {
+                    report.skipped_inputs += 1;
+                }
+                if cap_out {
+                    report.skipped_outputs += 1;
+                }
+                if cap_grp {
+                    report.skipped_auth_groups += 1;
+                }
+                if hit_count > 1 {
+                    report.skipped_multi_constraint += 1;
+                }
+                if report.first_limiting_resource.is_empty() {
+                    report.first_limiting_resource = if cap_bytes {
+                        "bytes"
+                    } else if cap_tx {
+                        "normal_txs"
+                    } else if cap_in {
+                        "inputs"
+                    } else if cap_out {
+                        "outputs"
+                    } else {
+                        "auth_groups"
+                    }
+                    .to_string();
+                }
                 continue;
             }
-            // Note: because confirmed-only mempool prevents duplicate outpoint spends,
-            // every admitted pair of transactions is already conflict-free.
-            bytes_used += e.raw_bytes.len() + 4;
-            inputs_used += e.input_count;
-            outputs_used += e.output_count;
-            groups_used += e.auth_group_count;
+            // Note: `e.raw_bytes` is already canonical framed tx encoding (no extra +4 prefix in Block::encode!).
+            bytes_used = bytes_used.saturating_add(e.raw_bytes.len());
+            inputs_used = inputs_used.saturating_add(e.input_count);
+            outputs_used = outputs_used.saturating_add(e.output_count);
+            groups_used = groups_used.saturating_add(e.auth_group_count);
             selected.push(e.tx.clone());
         }
 
-        build_block_template_from_view(
+        report.bytes_used = bytes_used;
+        report.bytes_remaining = MAX_BLOCK_BYTES.saturating_sub(bytes_used);
+        report.normal_txs_used = selected.len();
+        report.normal_txs_remaining = MAX_NORMAL_TX_PER_BLOCK.saturating_sub(selected.len());
+        report.inputs_used = inputs_used;
+        report.inputs_remaining = MAX_INPUTS_PER_BLOCK.saturating_sub(inputs_used);
+        report.outputs_used_incl_coinbase = outputs_used;
+        report.outputs_remaining = MAX_OUTPUTS_PER_BLOCK.saturating_sub(outputs_used);
+        report.auth_groups_used = groups_used;
+        report.auth_groups_remaining = MAX_AUTH_GROUPS_PER_BLOCK.saturating_sub(groups_used);
+        if report.first_limiting_resource.is_empty() {
+            report.first_limiting_resource = "none".to_string();
+        }
+
+        let blk = build_block_template_from_view(
             view,
             recent_timestamps,
             selected,
             miner_owner,
             extra_nonce,
             timestamp,
-        )
+        );
+        (blk, report)
+    }
+
+    /// Computes transparent size-based fee tiers from local mempool occupancy (never skewed by outliers).
+    pub fn estimate_fee_tiers(&self, framed_bytes: usize) -> FeeTierEstimate {
+        let min_f = upow_primitives::minimum_fee(framed_bytes);
+        let occ_cnt = (self.entries.len().saturating_mul(100)) / self.cfg.max_tx_count.max(1);
+        let occ_bytes = (self.tracked_bytes.saturating_mul(100)) / self.cfg.max_bytes.max(1);
+        let occ = occ_cnt.max(occ_bytes).min(100) as u8;
+        let (normal_mult, prio_mult) = if occ >= 80 {
+            (2u64, 4u64)
+        } else if occ >= 50 {
+            (1u64, 2u64)
+        } else {
+            (1u64, 1u64)
+        };
+        FeeTierEstimate {
+            framed_bytes,
+            min_consensus_uni: min_f,
+            economy_uni: min_f,
+            normal_uni: min_f.saturating_mul(normal_mult),
+            priority_uni: min_f.saturating_mul(prio_mult),
+            occupancy_pct: occ,
+            note: "Higher fees only improve template ordering under congestion; they never restart an idle chain or speed up empty blocks.".into(),
+        }
     }
 
     /// Builds a valid local mining template that splits `block_subsidy + fees` proportionally
@@ -829,8 +973,8 @@ impl Mempool {
         let payout_count = unique_owners.len().clamp(1, MAX_COINBASE_OUTPUTS);
 
         let mut selected = Vec::new();
-        // Reserve room for header (234 B) + coinbase base + 56 B per payout output + framing.
-        let mut bytes_used = 1024usize.saturating_add(payout_count.saturating_mul(56));
+        // Exact canonical base block size (no hardcoded 1024 reserve, no +4 double count).
+        let mut bytes_used = exact_block_base_bytes(payout_count);
         let mut inputs_used = 0usize;
         let mut outputs_used = payout_count;
         let mut groups_used = 0usize;
@@ -846,10 +990,10 @@ impl Mempool {
             {
                 continue;
             }
-            bytes_used += e.raw_bytes.len() + 4;
-            inputs_used += e.input_count;
-            outputs_used += e.output_count;
-            groups_used += e.auth_group_count;
+            bytes_used = bytes_used.saturating_add(e.raw_bytes.len());
+            inputs_used = inputs_used.saturating_add(e.input_count);
+            outputs_used = outputs_used.saturating_add(e.output_count);
+            groups_used = groups_used.saturating_add(e.auth_group_count);
             selected_fees = selected_fees.saturating_add(e.fee);
             selected.push(e.tx.clone());
         }
