@@ -607,6 +607,12 @@ pub struct RecentBlocksPageDto {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BlockDetailOutputDto {
+    pub address: String,
+    pub amount_atomic: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BlockDetailTxItemDto {
     pub txid: String,
     pub is_coinbase: bool,
@@ -617,6 +623,8 @@ pub struct BlockDetailTxItemDto {
     pub total_output_atomic: String,
     pub sender_addresses: Vec<String>,
     pub recipient_addresses: Vec<String>,
+    #[serde(default)]
+    pub outputs: Vec<BlockDetailOutputDto>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -746,14 +754,25 @@ pub async fn fetch_chain_block_detail(
                         .as_array()
                         .map(|a| a.iter().filter_map(|x| x.as_str().and_then(owner_hex_to_pilot_addr)).collect())
                         .unwrap_or_default();
-                    let recipient_addresses: Vec<String> = tx["outputs"]
+                    let outputs: Vec<BlockDetailOutputDto> = tx["outputs"]
                         .as_array()
                         .map(|a| {
                             a.iter()
-                                .filter_map(|pair| pair.get(0).and_then(|x| x.as_str()).and_then(owner_hex_to_pilot_addr))
+                                .filter_map(|pair| {
+                                    let addr = pair.get(0).and_then(|x| x.as_str()).and_then(owner_hex_to_pilot_addr)?;
+                                    let amt = pair
+                                        .get(1)
+                                        .and_then(|x| x.as_str().map(str::to_string).or_else(|| x.as_u64().map(|n| n.to_string())))
+                                        .unwrap_or_else(|| "0".into());
+                                    Some(BlockDetailOutputDto {
+                                        address: addr,
+                                        amount_atomic: amt,
+                                    })
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let recipient_addresses: Vec<String> = outputs.iter().map(|o| o.address.clone()).collect();
                     let out_count = tx["outputs"].as_array().map(|a| a.len()).unwrap_or(0);
                     let in_count = sender_addresses.len();
                     let fee_s = tx["fee_atomic"].as_str().unwrap_or("0").to_string();
@@ -770,6 +789,7 @@ pub async fn fetch_chain_block_detail(
                         total_output_atomic: tx["transferred_atomic"].as_str().unwrap_or("0").into(),
                         sender_addresses,
                         recipient_addresses,
+                        outputs,
                     }
                 })
                 .collect()
@@ -798,6 +818,26 @@ pub async fn fetch_chain_block_detail(
         total_burn_atomic,
         transactions,
     })
+}
+
+pub async fn fetch_tx_status_detail(
+    cfg: &ConnectionConfig,
+    txid: &str,
+) -> Result<serde_json::Value, String> {
+    let q = txid.trim();
+    if q.len() != 96 || !q.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("txid must be 96 hex chars".into());
+    }
+    let (code, body) = http_loopback_get(
+        cfg.api_addr,
+        &format!("/v1/tx/{q}/status?since_height=0"),
+        Duration::from_secs(6),
+    )
+    .await?;
+    if code != 200 {
+        return Err(format_http_error(code, &body));
+    }
+    serde_json::from_str(&body).map_err(|e| e.to_string())
 }
 
 pub async fn fetch_mempool_txs(

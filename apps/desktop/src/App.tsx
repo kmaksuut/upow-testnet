@@ -2,19 +2,25 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   TARGET_BLOCK_SECONDS,
   computeShortWindowHashrate,
+  formatBytes,
   formatHashrateAuto,
   normalizeHashrate,
   relativeDifficultyFromTargetHex,
 } from "@upow/network-model";
 import {
+  Activity,
   BlockSizeChart,
   ConfirmDialog,
   Copy,
+  Database,
   HalvingScheduleChart,
+  HardDrive,
   MetricCard,
   MiningCalculator,
   Pause,
   Play,
+  Server,
+  Shield,
   Square,
   StatusBadge,
   ToastHost,
@@ -36,6 +42,7 @@ import type {
   NodeStatus,
   RecentBlockSummary,
   RecentBlocksPageDto,
+  StorageStatusDto,
   UpdateCheckOutcome,
   WalletAccount,
   WalletAccountsViewDto,
@@ -78,6 +85,7 @@ export function App() {
 
   // Node & Explorer state
   const [status, setStatus] = useState<NodeStatus | null>(null);
+  const [storageStatus, setStorageStatus] = useState<StorageStatusDto | null>(null);
   const [hashrateRaw, setHashrateRaw] = useState<unknown>(null);
   const [blocks, setBlocks] = useState<RecentBlockSummary[]>([]);
 
@@ -136,6 +144,7 @@ export function App() {
     try {
       const st = await callBackend<NodeStatus>("fetch_node_status");
       setStatus(st);
+      callBackend<StorageStatusDto>("fetch_storage_status").then(setStorageStatus).catch(() => {});
       callBackend<unknown>("fetch_network_hashrate").then(setHashrateRaw).catch(() => {});
       callBackend<MinerTelemetryDto>("fetch_miner_status").then(setMinerStatus).catch(() => {});
       callBackend<RecentBlocksPageDto>("fetch_chain_blocks", { fromHeight: null, limit: 24 })
@@ -352,11 +361,6 @@ export function App() {
   return (
     <div className="desk-shell" onContextMenu={handleContextMenu}>
       <TitleBar
-        accounts={accounts}
-        activeAccountId={activeAcct?.id ?? ""}
-        onSelectAccount={(id) => void handleSelectAccount(id)}
-        onReorderAccounts={(ids) => void handleReorderAccounts(ids)}
-        onOpenCreateWallet={() => setCreateModalOpen(true)}
         animationsEnabled={animationsEnabled}
         locked={locked}
       />
@@ -377,86 +381,149 @@ export function App() {
             </div>
           ) : (
             <>
-              {tab === "overview" && (
-                <>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-                    <h1 style={{ margin: 0 }}>Overview</h1>
-                    <Tooltip content="Estimated from the last 12 completed block intervals. Silence does not prove zero network hashing." label="Metric scope" />
-                  </div>
+              {tab === "overview" && (() => {
+                const dbBytes = Number(safeBigInt(storageStatus?.db_file_bytes));
+                const walBytes = Number(safeBigInt(storageStatus?.wal_file_bytes));
+                const shmBytes = Number(safeBigInt(storageStatus?.shm_file_bytes));
+                const spoolBytes = Number(safeBigInt(storageStatus?.spool_bytes));
+                const totalArchiveBytes = dbBytes + walBytes + shmBytes;
+                const hasStorage = storageStatus !== null;
+                return (
+                  <div style={{ display: "grid", gap: 16, width: "100%" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <h1 style={{ margin: 0 }}>Overview</h1>
+                      <Tooltip content="Estimated from the last 12 completed block intervals. Silence does not prove zero network hashing." label="Metric scope" />
+                    </div>
 
-                  {/* Primary Row (DESK-14 / HOME-03: pure numeric Block Height; NO 2h rate tile; NO standalone Current Subsidy tile!) */}
-                  <div className="upow-metric-grid" style={{ marginBottom: 16 }}>
-                    <MetricCard
-                      label="Block Height"
-                      value={status ? Number(status.active_tip.height).toLocaleString("en-US") : "—"}
-                    />
-                    <MetricCard
-                      label="Estimated Network Hashrate"
-                      value={
-                        shortHr.displayState === "stale"
-                          ? "Quiet / Stale"
-                          : shortHr.estimatedHps !== null
-                            ? formatHashrateAuto(shortHr.estimatedHps)
-                            : diagHr.estimatedHps !== null
-                              ? formatHashrateAuto(diagHr.estimatedHps)
-                              : shortHr.displayState === "warming_up"
-                                ? "Warming up"
-                                : "Unavailable"
-                      }
-                      sub={
-                        shortHr.displayState === "stale"
-                          ? `No block for ${formatBlockAge(shortHr.tipAgeSecs)}`
-                          : shortHr.estimatedHps !== null
-                            ? `12-block avg · Last block ${formatBlockAge(shortHr.tipAgeSecs)}`
-                            : diagHr.displayState
-                      }
-                    />
-                    <MetricCard
-                      label="Relative Difficulty"
-                      value={relDiff ?? "—"}
-                      sub={`Target ${TARGET_BLOCK_SECONDS}s`}
-                    />
-                    <MetricCard
-                      label="Block Time"
-                      value={shortHr.avgBlockSeconds !== null ? `${shortHr.avgBlockSeconds.toFixed(1)}s` : `—`}
-                      sub={`Target ${TARGET_BLOCK_SECONDS}s · ${shortHr.intervalCount || 0} intervals`}
-                    />
-                  </div>
+                    {/* Primary Row */}
+                    <div className="upow-metric-grid">
+                      <MetricCard
+                        label="Block Height"
+                        value={status ? Number(status.active_tip.height).toLocaleString("en-US") : "—"}
+                      />
+                      <MetricCard
+                        label="Estimated Network Hashrate"
+                        value={
+                          shortHr.displayState === "stale"
+                            ? "Quiet / Stale"
+                            : shortHr.estimatedHps !== null
+                              ? formatHashrateAuto(shortHr.estimatedHps)
+                              : diagHr.estimatedHps !== null
+                                ? formatHashrateAuto(diagHr.estimatedHps)
+                                : shortHr.displayState === "warming_up"
+                                  ? "Warming up"
+                                  : "Unavailable"
+                        }
+                        sub={
+                          shortHr.displayState === "stale"
+                            ? `No block for ${formatBlockAge(shortHr.tipAgeSecs)}`
+                            : shortHr.estimatedHps !== null
+                              ? `12-block avg · Last block ${formatBlockAge(shortHr.tipAgeSecs)}`
+                              : diagHr.displayState
+                        }
+                      />
+                      <MetricCard
+                        label="Relative Difficulty"
+                        value={relDiff ?? "—"}
+                        sub={`Target ${TARGET_BLOCK_SECONDS}s`}
+                      />
+                      <MetricCard
+                        label="Block Time"
+                        value={shortHr.avgBlockSeconds !== null ? `${shortHr.avgBlockSeconds.toFixed(1)}s` : `—`}
+                        sub={`Target ${TARGET_BLOCK_SECONDS}s · ${shortHr.intervalCount || 0} intervals`}
+                      />
+                    </div>
 
-                  {/* Interactive Mining Calculator (HOME-01) */}
-                  <div style={{ marginBottom: 16 }}>
+                    {/* Recent Block Sizes + Halving Schedule */}
+                    <div className="desk-two-col">
+                      <BlockSizeChart
+                        points={chartPoints}
+                        onSelectHeight={(h) => {
+                          setExplorerQuery(String(h));
+                          setTab("explorer");
+                        }}
+                      />
+                      <HalvingScheduleChart
+                        currentHeight={tipH}
+                        observedAvgBlockSecs={shortHr.avgBlockSeconds ?? diagHr.actualAvgBlockSecs}
+                      />
+                    </div>
+
+                    {/* Mining Calculator (below Recent Block Sizes + Halving) */}
                     <MiningCalculator
                       networkHashrateHps={shortHr.displayState === "stale" ? null : (shortHr.estimatedHps ?? diagHr.estimatedHps)}
                       networkState={shortHr.displayState === "stale" ? "stale" : shortHr.estimatedHps !== null ? "live" : diagHr.displayState}
                       currentHeight={tipH}
                       localMinerHps={isMining && minerStatus ? minerStatus.hashes_per_sec : null}
                     />
-                  </div>
 
-                  {/* Interactive Recent Block Sizes (HOME-02) & Halving Schedule (DESK-14) */}
-                  <div className="desk-two-col">
-                    <BlockSizeChart
-                      points={chartPoints}
-                      onSelectHeight={(h) => {
-                        setExplorerQuery(String(h));
-                        setTab("explorer");
-                      }}
-                    />
-                    <HalvingScheduleChart
-                      currentHeight={tipH}
-                      observedAvgBlockSecs={shortHr.avgBlockSeconds ?? diagHr.actualAvgBlockSecs}
-                    />
+                    {/* Network Status & Archive Storage (below Mining Calculator) */}
+                    <section className="upow-card" style={{ display: "grid", gap: 14 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <Activity size={16} style={{ color: "var(--accent-strong)" }} />
+                          <h2 style={{ margin: 0, fontSize: 15 }}>Network Status &amp; Archive Storage</h2>
+                        </div>
+                        <StatusBadge tone={status?.ready ? "ok" : "warn"}>
+                          {status?.ready ? "Node Ready" : status ? "Syncing / Not Ready" : "Offline"}
+                        </StatusBadge>
+                      </div>
+                      <div className="upow-metric-grid">
+                        <MetricCard
+                          label="Connected Peers"
+                          value={status?.peer_count ?? "—"}
+                          sub={status?.ready ? "Validated P2P session" : "Waiting for peers"}
+                        />
+                        <MetricCard
+                          label="Mempool"
+                          value={status?.mempool_tx_count ?? "—"}
+                          sub="Pending transactions"
+                        />
+                        <MetricCard
+                          label="Node Mode"
+                          value={status?.archive_enabled ? "Archive" : status ? "Pruned" : "—"}
+                          sub={
+                            storageStatus
+                              ? `${storageStatus.owner_index_enabled ? "Owner index on" : "Owner index off"} · Pruned < ${storageStatus.pruned_below_height}`
+                              : "Waiting for node"
+                          }
+                        />
+                        <MetricCard
+                          label="Archive DB Size"
+                          value={hasStorage ? formatBytes(totalArchiveBytes) : "—"}
+                          sub={
+                            hasStorage
+                              ? `DB ${formatBytes(dbBytes)} · WAL ${formatBytes(walBytes)} · Spool ${formatBytes(spoolBytes)}`
+                              : "Unavailable"
+                          }
+                          tone="ok"
+                        />
+                      </div>
+                      {hasStorage && (
+                        <div className="overview-storage-strip">
+                          <span><Database size={13} /> Blocks stored: <strong className="tabular">{Number(storageStatus.block_count).toLocaleString("en-US")}</strong></span>
+                          <span><HardDrive size={13} /> Headers: <strong className="tabular">{Number(storageStatus.header_count).toLocaleString("en-US")}</strong></span>
+                          <span><Server size={13} /> UTXOs: <strong className="tabular">{Number(storageStatus.utxo_count).toLocaleString("en-US")}</strong></span>
+                          <span>Pruned blocks: <strong className="tabular">{Number(storageStatus.pruned_block_count).toLocaleString("en-US")}</strong></span>
+                          <span>Allocated: <strong className="tabular">{formatBytes(Number(safeBigInt(storageStatus.allocated_bytes)))}</strong></span>
+                          <span>Reusable: <strong className="tabular">{formatBytes(Number(safeBigInt(storageStatus.reusable_bytes)))}</strong></span>
+                        </div>
+                      )}
+                    </section>
                   </div>
-                </>
-              )}
+                );
+              })()}
 
               {tab === "wallet" && (
                 <WalletView
+                  accounts={accounts}
                   activeAcct={activeAcct}
                   balance={balance}
                   contacts={contacts}
                   tipHeight={status?.active_tip?.height ?? "0"}
                   mempoolTxCount={status?.mempool_tx_count ?? 0}
+                  onSelectAccount={(id) => void handleSelectAccount(id)}
+                  onOpenCreateWallet={() => setCreateModalOpen(true)}
                   onRefreshWallet={() => void refreshWallet()}
                   onNotify={notify}
                 />
@@ -471,7 +538,7 @@ export function App() {
               )}
 
               {tab === "miner" && (
-                <div style={{ display: "grid", gap: 16, maxWidth: 820 }}>
+                <div style={{ display: "grid", gap: 16, width: "100%" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <h1 style={{ margin: 0 }}>Miner</h1>
                     <StatusBadge tone={isMining ? "ok" : mState === "paused" ? "warn" : "bad"}>
@@ -486,7 +553,7 @@ export function App() {
                     <MetricCard label="Attempts" value={minerStatus?.attempts_total ?? "0"} />
                   </div>
 
-                  <div className="upow-card form-stack">
+                  <div className="upow-card responsive-form-stack">
                     <div>
                       <label className="upow-label" htmlFor="desk-miner-payout">Payout Address (ut21...)</label>
                       <input
@@ -496,7 +563,7 @@ export function App() {
                         onChange={(e) => setMinerPayout(e.target.value)}
                       />
                     </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 140px 140px", gap: 10 }}>
+                    <div className="responsive-three-col">
                       <div>
                         <label className="upow-label" htmlFor="desk-miner-mode">Mode</label>
                         <select
@@ -511,7 +578,7 @@ export function App() {
                         </select>
                       </div>
                       <div>
-                        <label className="upow-label" htmlFor="desk-miner-duty">CPU Duty %</label>
+                        <label className="upow-label" htmlFor="desk-miner-duty">Work / Rest Duty %</label>
                         <input
                           id="desk-miner-duty"
                           type="number"
@@ -566,109 +633,102 @@ export function App() {
               )}
 
               {tab === "policies" && (
-                <div style={{ display: "grid", gap: 16, maxWidth: 760 }}>
-                  <h1>Policies</h1>
-                  <div className="upow-card form-stack">
-                    <h2 style={{ margin: 0, fontSize: 15 }}>Multisig Descriptor</h2>
-                    <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
-                      Derives a deterministic P2SH-style <code>ut21...</code> address offline — no transaction is written to a block until you send UPOW to that descriptor address.
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", gap: 8 }}>
-                      <input type="number" min={1} className="upow-input tabular" value={msThreshold} onChange={(e) => setMsThreshold(Number(e.target.value))} />
-                      <input className="upow-input mono" placeholder="Comma-separated ut21... member addresses" value={msMembers} onChange={(e) => setMsMembers(e.target.value)} />
-                    </div>
-                    <button
-                      type="button"
-                      className="upow-btn primary"
-                      style={{ justifySelf: "start" }}
-                      onClick={() => {
-                        const members = msMembers.split(",").map((s) => s.trim()).filter(Boolean);
-                        void callBackend<Record<string, unknown>>("create_multisig_descriptor", { threshold: msThreshold, members })
-                          .then((res) => { setMsResult(res); notify("ok", "Multisig descriptor created"); })
-                          .catch((e) => notify("bad", String(e)));
-                      }}
-                    >
-                      Create Descriptor
-                    </button>
-                    {msResult && (
-                      <div className="kv-box">
-                        <div className="kv-box-label">Descriptor Address</div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                          <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(msResult.address ?? msResult.commitment_hex ?? "Created")}</div>
-                          {typeof msResult.address === "string" && (
-                            <button
-                              type="button"
-                              className="upow-btn sm ghost"
-                              onClick={() => {
-                                void navigator.clipboard?.writeText(String(msResult.address)).then(() => notify("ok", "Multisig address copied"));
-                              }}
-                            >
-                              <Copy size={12} />
-                              Copy
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                <div style={{ display: "grid", gap: 16, width: "100%" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <Shield size={20} style={{ color: "var(--accent-strong)" }} />
+                    <h1 style={{ margin: 0 }}>Policies</h1>
                   </div>
-
-                  <div className="upow-card form-stack">
-                    <h2 style={{ margin: 0, fontSize: 15 }}>Timelock Descriptor</h2>
-                    <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
-                      Derives a deterministic P2SH-style <code>ut21...</code> address offline — no transaction is written to a block until you send UPOW to that descriptor address.
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "180px 120px 1fr", gap: 8 }}>
-                      <select className="upow-select" value={tlMode} onChange={(e) => setTlMode(e.target.value as typeof tlMode)}>
-                        <option value="relative_blocks">Relative Blocks</option>
-                        <option value="absolute_height">Absolute Height</option>
-                      </select>
-                      <input type="number" min={1} className="upow-input tabular" value={tlBlocks} onChange={(e) => setTlBlocks(Number(e.target.value))} />
-                      <input className="upow-input mono" placeholder="Recipient ut21..." value={tlAddr} onChange={(e) => setTlAddr(e.target.value)} />
-                    </div>
-                    <button
-                      type="button"
-                      className="upow-btn primary"
-                      style={{ justifySelf: "start" }}
-                      onClick={() => {
-                        void callBackend<Record<string, unknown>>("create_timelock_descriptor", { mode: tlMode, lockBlocks: tlBlocks, recipient: tlAddr.trim() })
-                          .then((res) => { setTlResult(res); notify("ok", "Timelock descriptor created"); })
-                          .catch((e) => notify("bad", String(e)));
-                      }}
-                    >
-                      Create Timelock
-                    </button>
-                    {tlResult && (
-                      <div className="kv-box">
-                        <div className="kv-box-label">Descriptor Address</div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                          <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(tlResult.address ?? tlResult.commitment_hex ?? "Created")}</div>
-                          {typeof tlResult.address === "string" && (
-                            <button
-                              type="button"
-                              className="upow-btn sm ghost"
-                              onClick={() => {
-                                void navigator.clipboard?.writeText(String(tlResult.address)).then(() => notify("ok", "Timelock address copied"));
-                              }}
-                            >
-                              <Copy size={12} />
-                              Copy
-                            </button>
-                          )}
-                        </div>
+                  <div className="desk-two-col">
+                    <div className="upow-card responsive-form-stack" style={{ alignContent: "start" }}>
+                      <h2 style={{ margin: 0, fontSize: 15 }}>Multisig Descriptor</h2>
+                      <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                        Derives a deterministic P2SH-style <code>ut21...</code> address offline — no transaction is written to a block until you send UPOW to that descriptor address.
                       </div>
-                    )}
-                  </div>
-                </div>
-              )}
+                      <div className="responsive-policy-ms">
+                        <input type="number" min={1} className="upow-input tabular" aria-label="Threshold" value={msThreshold} onChange={(e) => setMsThreshold(Number(e.target.value))} />
+                        <input className="upow-input mono" placeholder="Comma-separated ut21... member addresses" value={msMembers} onChange={(e) => setMsMembers(e.target.value)} />
+                      </div>
+                      <button
+                        type="button"
+                        className="upow-btn primary"
+                        style={{ justifySelf: "start" }}
+                        onClick={() => {
+                          const members = msMembers.split(",").map((s) => s.trim()).filter(Boolean);
+                          void callBackend<Record<string, unknown>>("create_multisig_descriptor", { threshold: msThreshold, members })
+                            .then((res) => { setMsResult(res); notify("ok", "Multisig descriptor created"); })
+                            .catch((e) => notify("bad", String(e)));
+                        }}
+                      >
+                        Create Descriptor
+                      </button>
+                      {msResult && (
+                        <div className="kv-box">
+                          <div className="kv-box-label">Descriptor Address</div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(msResult.address ?? msResult.commitment_hex ?? "Created")}</div>
+                            {typeof msResult.address === "string" && (
+                              <button
+                                type="button"
+                                className="upow-btn sm ghost"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(String(msResult.address)).then(() => notify("ok", "Multisig address copied"));
+                                }}
+                              >
+                                <Copy size={12} />
+                                Copy
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
 
-              {tab === "status" && (
-                <div>
-                  <h1>Network Status</h1>
-                  <div className="upow-metric-grid">
-                    <MetricCard label="Node Ready" value={status?.ready ? "Ready" : "Not ready"} tone={status?.ready ? "ok" : "warn"} />
-                    <MetricCard label="Connected Peers" value={status?.peer_count ?? "—"} />
-                    <MetricCard label="Mempool" value={status?.mempool_tx_count ?? "—"} sub="Pending transactions" />
-                    <MetricCard label="Archive Mode" value={status?.archive_enabled ? "Enabled" : "Pruned"} />
+                    <div className="upow-card responsive-form-stack" style={{ alignContent: "start" }}>
+                      <h2 style={{ margin: 0, fontSize: 15 }}>Timelock Descriptor</h2>
+                      <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                        Derives a deterministic P2SH-style <code>ut21...</code> address offline — no transaction is written to a block until you send UPOW to that descriptor address.
+                      </div>
+                      <div className="responsive-policy-tl">
+                        <select className="upow-select" value={tlMode} onChange={(e) => setTlMode(e.target.value as typeof tlMode)}>
+                          <option value="relative_blocks">Relative Blocks</option>
+                          <option value="absolute_height">Absolute Height</option>
+                        </select>
+                        <input type="number" min={1} className="upow-input tabular" aria-label="Lock blocks" value={tlBlocks} onChange={(e) => setTlBlocks(Number(e.target.value))} />
+                        <input className="upow-input mono" placeholder="Recipient ut21..." value={tlAddr} onChange={(e) => setTlAddr(e.target.value)} />
+                      </div>
+                      <button
+                        type="button"
+                        className="upow-btn primary"
+                        style={{ justifySelf: "start" }}
+                        onClick={() => {
+                          void callBackend<Record<string, unknown>>("create_timelock_descriptor", { mode: tlMode, lockBlocks: tlBlocks, recipient: tlAddr.trim() })
+                            .then((res) => { setTlResult(res); notify("ok", "Timelock descriptor created"); })
+                            .catch((e) => notify("bad", String(e)));
+                        }}
+                      >
+                        Create Timelock
+                      </button>
+                      {tlResult && (
+                        <div className="kv-box">
+                          <div className="kv-box-label">Descriptor Address</div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(tlResult.address ?? tlResult.commitment_hex ?? "Created")}</div>
+                            {typeof tlResult.address === "string" && (
+                              <button
+                                type="button"
+                                className="upow-btn sm ghost"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(String(tlResult.address)).then(() => notify("ok", "Timelock address copied"));
+                                }}
+                              >
+                                <Copy size={12} />
+                                Copy
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}

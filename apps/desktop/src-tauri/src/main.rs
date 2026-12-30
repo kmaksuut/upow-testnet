@@ -18,6 +18,7 @@ struct AppState {
     data_dir: Arc<RwLock<Option<PathBuf>>>,
     submit_guard: Arc<Mutex<wallet_manager::SubmitIdempotencyGuard>>,
     restart_guard: Arc<Mutex<launcher::RestartGuard>>,
+    bootstrap_guard: Arc<Mutex<()>>,
 }
 
 async fn resolve_state_data_dir(state: &tauri::State<'_, AppState>) -> Result<PathBuf, String> {
@@ -33,8 +34,9 @@ async fn resolve_state_data_dir(state: &tauri::State<'_, AppState>) -> Result<Pa
 async fn bootstrap_local_stack(
     state: tauri::State<'_, AppState>,
 ) -> Result<launcher::BootstrapResultDto, String> {
+    let _serial = state.bootstrap_guard.lock().await;
     let data_dir = resolve_state_data_dir(&state).await?;
-    // Re-attach cleanly if a compatible managed node is already running; never kill it on UI reload.
+    // Re-attach cleanly if a compatible managed node is already running; never spawn duplicates.
     let (conn, dto) = launcher::bootstrap_local_stack(&data_dir).await?;
     *state.conn.write().await = conn;
     Ok(dto)
@@ -119,6 +121,15 @@ async fn fetch_chain_block_detail(
 ) -> Result<adapter::BlockDetailDto, String> {
     let cfg = current_cfg(&state).await?;
     adapter::fetch_chain_block_detail(&cfg, &block_id).await
+}
+
+#[tauri::command]
+async fn fetch_explorer_tx_status(
+    state: tauri::State<'_, AppState>,
+    txid: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = current_cfg(&state).await?;
+    adapter::fetch_tx_status_detail(&cfg, &txid).await
 }
 
 #[tauri::command]
@@ -1415,7 +1426,17 @@ pub fn clamp_window_to_work_area(
 }
 
 fn main() {
-    tauri::Builder::default()
+    let app_state = AppState {
+        conn: Arc::new(RwLock::new(None)),
+        last_plan: Arc::new(RwLock::new(None)),
+        data_dir: Arc::new(RwLock::new(None)),
+        submit_guard: Arc::new(Mutex::new(wallet_manager::SubmitIdempotencyGuard::default())),
+        restart_guard: Arc::new(Mutex::new(launcher::RestartGuard::default())),
+        bootstrap_guard: Arc::new(Mutex::new(())),
+    };
+    let exit_data_dir_handle = app_state.data_dir.clone();
+
+    let app = tauri::Builder::default()
         .setup(|app| {
             if let Some(win) = app.get_webview_window("main") {
                 if let Ok(Some(mon)) = win.current_monitor().or_else(|_| win.primary_monitor()) {
@@ -1434,13 +1455,7 @@ fn main() {
             }
             Ok(())
         })
-        .manage(AppState {
-            conn: Arc::new(RwLock::new(None)),
-            last_plan: Arc::new(RwLock::new(None)),
-            data_dir: Arc::new(RwLock::new(None)),
-            submit_guard: Arc::new(Mutex::new(wallet_manager::SubmitIdempotencyGuard::default())),
-            restart_guard: Arc::new(Mutex::new(launcher::RestartGuard::default())),
-        })
+        .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             fetch_network_hashrate,
             create_multisig_descriptor,
@@ -1475,6 +1490,7 @@ fn main() {
             import_portable_wallet_recovery,
             fetch_chain_blocks,
             fetch_chain_block_detail,
+            fetch_explorer_tx_status,
             fetch_mempool_txs,
             trigger_node_prune,
             get_connection_profile,
@@ -1506,8 +1522,39 @@ fn main() {
             prepare_unsigned_plan,
             verify_and_submit_signed_tx
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running U-PoW desktop client");
+        .build(tauri::generate_context!())
+        .expect("error while building U-PoW desktop client");
+
+    let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cleanup_once = move || {
+        if cleaned.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let dir = exit_data_dir_handle
+            .try_read()
+            .ok()
+            .and_then(|g| g.clone())
+            .or_else(|| launcher::resolve_data_dir().ok());
+        if let Some(d) = dir {
+            launcher::shutdown_managed_on_exit(&d);
+        }
+    };
+
+    app.run(move |_handle, event| {
+        match event {
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+                cleanup_once();
+            }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if label == "main" => {
+                cleanup_once();
+            }
+            _ => {}
+        }
+    });
 }
 
 #[cfg(test)]

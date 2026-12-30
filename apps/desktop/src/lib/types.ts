@@ -4,17 +4,70 @@ export type NavTab =
   | "policies"
   | "explorer"
   | "miner"
-  | "status"
   | "settings";
 
 export type WalletSubTab =
-  | "send"
-  | "multi"
-  | "burn"
-  | "receive"
   | "history"
-  | "contacts"
-  | "recovery";
+  | "send"
+  | "burn"
+  | "contacts";
+
+export interface StorageStatusDto {
+  db_role: string;
+  validation_origin: string;
+  active_height: string;
+  state_version: string;
+  storage_revision: string;
+  utxo_count: string;
+  header_count: string;
+  block_count: string;
+  pruned_block_count: string;
+  undo_count: string;
+  pruned_below_height: string;
+  owner_index_enabled: boolean;
+  db_file_bytes: string;
+  wal_file_bytes: string;
+  shm_file_bytes: string;
+  spool_bytes: string;
+  page_size: string;
+  page_count: string;
+  freelist_count: string;
+  allocated_bytes: string;
+  reusable_bytes: string;
+}
+
+export interface BlockDetailOutputDto {
+  address: string;
+  amount_atomic: string;
+}
+
+export interface BlockDetailTxItemDto {
+  txid: string;
+  is_coinbase: boolean;
+  fee_atomic: string;
+  burn_atomic: string;
+  input_count: number;
+  output_count: number;
+  total_output_atomic: string;
+  sender_addresses: string[];
+  recipient_addresses: string[];
+  outputs?: BlockDetailOutputDto[];
+}
+
+export interface BlockDetailDto {
+  height: number;
+  block_id: string;
+  parent_id: string;
+  timestamp: number;
+  raw_bytes: number;
+  pruned: boolean;
+  target_hex: string;
+  work_hex: string;
+  tx_count: number;
+  total_fees_atomic: string;
+  total_burn_atomic: string;
+  transactions: BlockDetailTxItemDto[];
+}
 
 export interface NodeStatus {
   network: string;

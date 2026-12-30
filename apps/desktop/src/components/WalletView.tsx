@@ -1,12 +1,26 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { formatAtomic } from "@upow/network-model";
 import {
+  Activity,
   AddressCard,
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
   BalanceLineChart,
+  BookUser,
+  Check,
+  ChevronDown,
   ConfirmDialog,
   Copy,
-  MetricCard,
+  Flame,
+  Pencil,
+  Pickaxe,
+  Plus,
+  QrCode,
+  Send,
   StatusBadge,
+  Trash2,
+  X,
   type BalanceRange,
   type ToastTone,
 } from "@upow/ui";
@@ -42,28 +56,39 @@ interface SimulationReportDto {
 }
 
 export function WalletView({
+  accounts,
   activeAcct,
   balance,
   contacts,
   tipHeight,
   mempoolTxCount,
+  onSelectAccount,
+  onOpenCreateWallet,
   onRefreshWallet,
   onNotify,
 }: {
+  accounts: WalletAccount[];
   activeAcct: WalletAccount | null;
   balance: WalletBalanceDto | null;
   contacts: ContactEntry[];
   tipHeight?: string;
   mempoolTxCount?: number;
+  onSelectAccount: (id: string) => void;
+  onOpenCreateWallet: () => void;
   onRefreshWallet: () => void;
   onNotify: (tone: ToastTone, msg: string) => void;
 }) {
   const [subTab, setSubTab] = useState<WalletSubTab>("history");
+  const [sendMode, setSendMode] = useState<"single" | "multi">("single");
   const [range, setRange] = useState<BalanceRange>("1M");
   const [history, setHistory] = useState<BalanceHistoryDto | null>(null);
   const [historySyncing, setHistorySyncing] = useState(false);
   const [historyError, setHistoryError] = useState<string>("");
   const [cap, setCap] = useState<AccountSigningCapabilityDto | null>(null);
+
+  const [acctMenuOpen, setAcctMenuOpen] = useState(false);
+  const [qrAccount, setQrAccount] = useState<WalletAccount | null>(null);
+  const acctMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [sendTo, setSendTo] = useState("");
   const [sendAmount, setSendAmount] = useState("");
@@ -74,7 +99,7 @@ export function WalletView({
 
   const [previewSummary, setPreviewSummary] = useState<Record<string, unknown> | null>(null);
   const [previewJson, setPreviewJson] = useState("");
-  const [previewKind, setPreviewKind] = useState<"send" | "multi" | "burn" | null>(null);
+  const [previewKind, setPreviewKind] = useState<"single" | "multi" | "burn" | null>(null);
   const [simReport, setSimReport] = useState<SimulationReportDto | null>(null);
   const [maxEstimate, setMaxEstimate] = useState<MaxTransferEstimateDto | null>(null);
   const [signingBusy, setSigningBusy] = useState(false);
@@ -101,7 +126,7 @@ export function WalletView({
       setHistory(cached);
       setHistoryError("");
     } catch {
-      // Fallback gracefully if local cache hasn't been initialized yet.
+      // Cache may be empty on first run.
     }
   }, []);
 
@@ -122,25 +147,25 @@ export function WalletView({
     }
   }, []);
 
-  const loadAccountMeta = useCallback(async () => {
-    if (!activeAcct) {
-      setHistory(null);
-      setCap(null);
-      return;
-    }
-    try {
-      const c = await callBackend<AccountSigningCapabilityDto>("get_account_signing_capability", {
-        accountId: activeAcct.id,
-      });
-      setCap(c);
-    } catch {
-      setCap(null);
-    }
-    void loadCachedHistory(activeAcct, range);
-    void syncHistoryRemote(activeAcct, range);
-  }, [activeAcct, range, loadCachedHistory, syncHistoryRemote]);
+  useEffect(() => {
+    if (!acctMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (acctMenuRef.current && !acctMenuRef.current.contains(e.target as Node)) {
+        setAcctMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAcctMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [acctMenuOpen]);
 
-  // Clear history only when switching wallet accounts so background polls & range switches never flicker.
+  // Clear history only when switching wallet accounts; hydrate immediately from SQLite.
   useEffect(() => {
     setHistory(null);
     setHistoryError("");
@@ -158,28 +183,26 @@ export function WalletView({
     }
   }, [activeAcct?.id, clearDraft]);
 
-  // Instant zero-lag local SQLite chart redraw on range switch (no RPC roundtrip).
+  // Instant zero-lag local SQLite chart redraw on range change.
   useEffect(() => {
     if (activeAcct) {
       void loadCachedHistory(activeAcct, range);
     }
   }, [activeAcct, range, loadCachedHistory]);
 
-  // Background incremental RPC sync ONLY on account switch, new tip, or balance change (never on range click).
+  // Background incremental RPC sync only on account/tip/balance changes.
   useEffect(() => {
     if (!activeAcct) return;
     void syncHistoryRemote(activeAcct, range);
   }, [activeAcct?.id, balance?.utxo_count, balance?.total_confirmed_atomic, tipHeight, mempoolTxCount]);
 
-  // Isolate transfer drafts per sub-tab so Send / Multi-send / Burn previews never bleed across tabs.
+  // Isolate transfer drafts per tab/mode so previews never bleed across modes.
   useEffect(() => {
     clearDraft();
-  }, [subTab, clearDraft]);
+  }, [subTab, sendMode, clearDraft]);
 
   useEffect(() => {
-    if (!activeAcct || subTab !== "send") {
-      return;
-    }
+    if (!activeAcct || subTab !== "send") return;
     let cancelled = false;
     callBackend<MaxTransferEstimateDto>("compute_max_transfer", {
       senderAddress: activeAcct.address,
@@ -198,17 +221,29 @@ export function WalletView({
 
   if (!activeAcct) {
     return (
-      <div className="upow-card">
-        <h2 style={{ marginTop: 0 }}>No wallet selected</h2>
-        <p style={{ color: "var(--muted)", fontSize: 13 }}>
-          Click the <strong>+</strong> button in the top wallet tab bar to create your first local encrypted wallet.
+      <div className="upow-card" style={{ display: "grid", gap: 12, justifyItems: "start", width: "100%" }}>
+        <h2 style={{ margin: 0 }}>No wallet selected</h2>
+        <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>
+          Create your first local encrypted UPOW-TESTNET-2 wallet to receive, inspect, and send transactions.
         </p>
+        <button type="button" className="upow-btn primary" onClick={onOpenCreateWallet}>
+          <Plus size={15} />
+          Create Wallet
+        </button>
       </div>
     );
   }
 
   const requiresPassphrase = cap?.requires_passphrase ?? !activeAcct.auto_unlocked;
   const isWatchOnly = cap?.watch_only ?? Boolean(activeAcct.watch_only);
+  const shortAddr = `${activeAcct.address.slice(0, 10)}…${activeAcct.address.slice(-6)}`;
+  const netIsPos = Boolean(history && !history.net_change_atomic.startsWith("-") && history.net_change_atomic !== "0");
+  const netIsNeg = Boolean(history && history.net_change_atomic.startsWith("-"));
+  const rangeLabel = range === "all" ? "All time" : range;
+
+  const copyText = (val: string, label: string) => {
+    void navigator.clipboard?.writeText(val).then(() => onNotify("ok", `${label} copied`));
+  };
 
   const handleComputeMax = async (intent: "send" | "burn") => {
     try {
@@ -233,19 +268,22 @@ export function WalletView({
     const recipient = (overrideTo ?? sendTo).trim();
     const amount = (overrideAmount ?? sendAmount).trim();
     try {
-      const res = await callBackend<{ plan_json: string; fee_atomic: string; send_amount_atomic: string; change_amount_atomic: string; input_count: number }>(
-        "prepare_unsigned_plan",
-        {
-          senderAddress: activeAcct.address,
-          recipientAddress: recipient,
-          amount,
-          fee: "auto",
-          burn: "0",
-          outPlanPath: null,
-        }
-      );
+      const res = await callBackend<{
+        plan_json: string;
+        fee_atomic: string;
+        send_amount_atomic: string;
+        change_amount_atomic: string;
+        input_count: number;
+      }>("prepare_unsigned_plan", {
+        senderAddress: activeAcct.address,
+        recipientAddress: recipient,
+        amount,
+        fee: "auto",
+        burn: "0",
+        outPlanPath: null,
+      });
       setPreviewJson(res.plan_json);
-      setPreviewKind("send");
+      setPreviewKind("single");
       setPreviewSummary({
         recipient,
         send_atomic: res.send_amount_atomic,
@@ -260,7 +298,7 @@ export function WalletView({
       });
       setSimReport(sim);
       if (sim.eligible) {
-        onNotify("ok", `Transfer draft prepared (${res.input_count} input${res.input_count === 1 ? "" : "s"}, fee ${res.fee_atomic} uni).`);
+        onNotify("ok", `Draft ready (${res.input_count} input${res.input_count === 1 ? "" : "s"}, fee ${res.fee_atomic} uni).`);
       } else {
         onNotify("warn", sim.blockers.join("; ") || "Local simulation reported blockers.");
       }
@@ -272,6 +310,7 @@ export function WalletView({
   const handleConsolidateUtxos = async () => {
     if (!maxEstimate || isWatchOnly) return;
     const val = formatAtomic(String(maxEstimate.max_amount_atomic), 8).replace(/,/g, "");
+    setSendMode("single");
     setSendTo(activeAcct.address);
     setSendAmount(val);
     await handlePrepareSend(activeAcct.address, val);
@@ -361,7 +400,6 @@ export function WalletView({
       onNotify("bad", "Watch-only wallets cannot sign transactions.");
       return;
     }
-    // DESK-12 FIX: Only require passphrase when native capability explicitly requires it!
     if (requiresPassphrase && !sendPass) {
       onNotify("warn", "Enter the password for this protected wallet.");
       return;
@@ -382,7 +420,7 @@ export function WalletView({
         onNotify("warn", String(res.message ?? "Submission timed out — check history before retrying."));
       } else {
         onNotify("ok", `Broadcast to mempool: ${String(res.txid ?? status ?? "accepted")}`);
-        if (previewKind === "send" && sendTo.trim() === activeAcct.address) {
+        if (previewKind === "single" && sendTo.trim() === activeAcct.address) {
           setSendTo("");
           setSendAmount("");
         }
@@ -390,7 +428,7 @@ export function WalletView({
       clearDraft();
       setBurnConfirmOpen(false);
       onRefreshWallet();
-      void loadAccountMeta();
+      void syncHistoryRemote(activeAcct, range);
     } catch (e) {
       onNotify("bad", String(e));
     } finally {
@@ -398,37 +436,222 @@ export function WalletView({
     }
   };
 
-  const copyText = (val: string, label: string) => {
-    void navigator.clipboard?.writeText(val).then(() => onNotify("ok", `${label} copied`));
-  };
+  const activePreviewMatches =
+    (subTab === "send" && previewKind === sendMode) || (subTab === "burn" && previewKind === "burn");
 
-  const shortAddr = `${activeAcct.address.slice(0, 10)}…${activeAcct.address.slice(-6)}`;
-  const netIsPos = Boolean(history && !history.net_change_atomic.startsWith("-") && history.net_change_atomic !== "0");
-  const netIsNeg = Boolean(history && history.net_change_atomic.startsWith("-"));
-  const rangeLabel = range === "all" ? "All time" : range;
+  const renderPreviewPanel = () => {
+    if (!previewSummary || !activePreviewMatches) {
+      return (
+        <div className="upow-card" style={{ display: "grid", gap: 10, alignContent: "start", color: "var(--muted)", fontSize: 13 }}>
+          <div style={{ fontWeight: 600, color: "var(--ink)", fontSize: 14 }}>Transaction Preview</div>
+          <div>
+            Fill in the details and click <strong>Prepare &amp; Simulate</strong> to inspect inputs, exact canonical fee, change output, and local consensus checks before signing.
+          </div>
+          <div style={{ fontSize: 12, padding: "10px 12px", borderRadius: 8, background: "var(--surface-2)" }}>
+            <strong>Security guarantee:</strong> Signing happens locally inside your OS secure vault. Watch-only accounts cannot sign.
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="upow-card" style={{ display: "grid", gap: 12, alignContent: "start" }}>
+        <div style={{ fontWeight: 600, fontSize: 14 }}>Transfer Summary</div>
+        <div className="kv-grid">
+          <div className="kv-box">
+            <div className="kv-box-label">Destination</div>
+            <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(previewSummary.recipient)}</div>
+          </div>
+          <div className="kv-box">
+            <div className="kv-box-label">Amount</div>
+            <div className="kv-box-val tabular">
+              {formatAtomic(String(subTab === "burn" ? previewSummary.burn_atomic : previewSummary.send_atomic), 8)} UPOW
+            </div>
+          </div>
+          <div className="kv-box">
+            <div className="kv-box-label">Fee</div>
+            <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.fee_atomic), 8)} UPOW</div>
+          </div>
+          <div className="kv-box">
+            <div className="kv-box-label">Change</div>
+            <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.change_atomic), 8)} UPOW</div>
+          </div>
+          <div className="kv-box">
+            <div className="kv-box-label">Inputs</div>
+            <div className="kv-box-val tabular">{String(previewSummary.input_count ?? 0)}</div>
+          </div>
+        </div>
+        {simReport && (
+          <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
+            <div style={{ color: simReport.eligible ? "var(--ok)" : "var(--bad)" }}>
+              Local simulation:{" "}
+              {simReport.eligible
+                ? `Valid & ready (${simReport.inputs_count} inputs, ${simReport.estimated_frame_bytes} B, min fee ${String(simReport.min_fee_atomic)} uni)`
+                : simReport.blockers.join("; ") || "blocked"}
+            </div>
+            {simReport.warnings.length > 0 && (
+              <div style={{ color: "var(--warn)" }}>{simReport.warnings.join(" ")}</div>
+            )}
+          </div>
+        )}
+        {requiresPassphrase ? (
+          <div>
+            <label className="upow-label" htmlFor="desk-sign-pass">Wallet Password</label>
+            <input
+              id="desk-sign-pass"
+              type="password"
+              className="upow-input"
+              placeholder="Enter wallet password"
+              value={sendPass}
+              onChange={(e) => setSendPass(e.target.value)}
+            />
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: "var(--muted)" }}>
+            Ready to sign using your auto-unlocked OS secure vault — no password prompt required.
+          </div>
+        )}
+        {subTab !== "burn" && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="upow-btn primary"
+              disabled={signingBusy || isWatchOnly || Boolean(simReport && !simReport.eligible)}
+              onClick={() => void handleSignSubmit()}
+            >
+              <Send size={14} />
+              {signingBusy ? "Signing…" : "Sign & Broadcast"}
+            </button>
+            <button type="button" className="upow-btn ghost" onClick={clearDraft}>
+              Cancel
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="mm-wallet-shell">
-      {/* MetaMask-Style Portfolio Hero Card */}
+      {/* MetaMask-Style Portfolio Hero Card with Account Switcher Dropdown */}
       <section className="upow-card mm-hero-card">
         <div className="mm-hero-top">
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <div className="mm-avatar" aria-hidden="true">
-              {activeAcct.label.trim().slice(0, 1).toUpperCase() || "W"}
-            </div>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 16, letterSpacing: "-0.01em" }}>{activeAcct.label}</div>
+          <div className="mm-acct-anchor" ref={acctMenuRef}>
+            <button
+              type="button"
+              className="mm-acct-trigger"
+              aria-expanded={acctMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setAcctMenuOpen((v) => !v)}
+            >
+              <div className="mm-avatar" aria-hidden="true">
+                {activeAcct.label.trim().slice(0, 1).toUpperCase() || "W"}
+              </div>
+              <div style={{ textAlign: "left" }}>
+                <div className="mm-acct-name-row">
+                  <span>{activeAcct.label}</span>
+                  <ChevronDown size={14} style={{ color: "var(--muted)" }} />
+                </div>
+                <div className="mm-acct-sub mono">{shortAddr}</div>
+              </div>
+            </button>
+
+            <div className="mm-acct-quick-icons">
               <button
                 type="button"
-                className="mm-addr-chip mono"
+                className="mm-chip-icon-btn"
                 title="Copy full address"
+                aria-label="Copy full address"
                 onClick={() => copyText(activeAcct.address, "Address")}
               >
-                <span>{shortAddr}</span>
-                <Copy size={12} />
+                <Copy size={13} />
+              </button>
+              <button
+                type="button"
+                className="mm-chip-icon-btn"
+                title="Show receive QR code"
+                aria-label="Show receive QR code"
+                onClick={() => setQrAccount(activeAcct)}
+              >
+                <QrCode size={13} />
               </button>
             </div>
+
+            {acctMenuOpen && (
+              <div className="mm-account-menu" role="menu">
+                <div className="mm-account-menu-head">
+                  <span>Accounts ({accounts.length})</span>
+                  <button
+                    type="button"
+                    className="upow-btn sm ghost"
+                    onClick={() => {
+                      setAcctMenuOpen(false);
+                      onOpenCreateWallet();
+                    }}
+                  >
+                    <Plus size={13} />
+                    New
+                  </button>
+                </div>
+                <div className="mm-account-menu-list">
+                  {accounts.map((a) => {
+                    const isCur = a.id === activeAcct.id;
+                    return (
+                      <div key={a.id} className={`mm-account-menu-row${isCur ? " active" : ""}`}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="mm-account-select-btn"
+                          onClick={() => {
+                            onSelectAccount(a.id);
+                            setAcctMenuOpen(false);
+                          }}
+                        >
+                          <div className="mm-avatar sm" aria-hidden="true">
+                            {a.label.trim().slice(0, 1).toUpperCase() || "W"}
+                          </div>
+                          <div style={{ minWidth: 0, textAlign: "left" }}>
+                            <div className="mm-acct-row-title">
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {a.label}
+                              </span>
+                              {isCur && <Check size={13} style={{ color: "var(--accent-strong)", flex: "none" }} />}
+                            </div>
+                            <div className="mm-acct-sub mono">
+                              {a.address.slice(0, 10)}…{a.address.slice(-6)}
+                            </div>
+                          </div>
+                        </button>
+                        <div className="mm-account-row-actions">
+                          <button
+                            type="button"
+                            className="mm-chip-icon-btn"
+                            title={`Copy ${a.label} address`}
+                            aria-label={`Copy ${a.label} address`}
+                            onClick={() => copyText(a.address, `${a.label} address`)}
+                          >
+                            <Copy size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="mm-chip-icon-btn"
+                            title={`Show ${a.label} QR code`}
+                            aria-label={`Show ${a.label} QR code`}
+                            onClick={() => {
+                              setAcctMenuOpen(false);
+                              setQrAccount(a);
+                            }}
+                          >
+                            <QrCode size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
+
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             {historySyncing && <span className="wallet-sync-pill">Syncing…</span>}
             <StatusBadge tone={isWatchOnly ? "warn" : requiresPassphrase ? "accent" : "ok"}>
@@ -444,9 +667,7 @@ export function WalletView({
             <span className="mm-balance-unit">UPOW</span>
           </div>
           <div className="mm-balance-delta-row">
-            <span
-              className={`mm-delta-pill tabular${netIsPos ? " pos" : netIsNeg ? " neg" : ""}`}
-            >
+            <span className={`mm-delta-pill tabular${netIsPos ? " pos" : netIsNeg ? " neg" : ""}`}>
               {history
                 ? `${netIsPos ? "+" : ""}${formatAtomic(history.net_change_atomic, 6)} UPOW`
                 : "0 UPOW"}{" "}
@@ -471,18 +692,16 @@ export function WalletView({
           </div>
         </div>
 
-        {/* MetaMask-Style Circular Quick Action Bar */}
+        {/* MetaMask-Style Action Bar (Activity, Send [Single+Multi], Burn, Contacts) */}
         <div className="mm-action-bar" role="tablist" aria-label="Wallet actions">
           {(
             [
-              ["history", "Activity", "↺"],
-              ["send", "Send", "↗"],
-              ["receive", "Receive", "↙"],
-              ["multi", "Multi", "⇉"],
-              ["burn", "Burn", "🔥"],
-              ["contacts", "Contacts", "◎"],
-            ] as Array<[WalletSubTab, string, string]>
-          ).map(([id, label, glyph]) => (
+              ["history", "Activity", Activity],
+              ["send", "Send", Send],
+              ["burn", "Burn", Flame],
+              ["contacts", "Contacts", BookUser],
+            ] as Array<[WalletSubTab, string, React.ComponentType<{ size?: number }>]>
+          ).map(([id, label, Icon]) => (
             <button
               key={id}
               type="button"
@@ -491,7 +710,9 @@ export function WalletView({
               className={`mm-action-btn${subTab === id ? " active" : ""}${id === "burn" ? " burn" : ""}`}
               onClick={() => setSubTab(id)}
             >
-              <span className="mm-action-circle" aria-hidden="true">{glyph}</span>
+              <span className="mm-action-circle" aria-hidden="true">
+                <Icon size={18} />
+              </span>
               <span className="mm-action-label">{label}</span>
             </button>
           ))}
@@ -507,7 +728,7 @@ export function WalletView({
       </section>
 
       {subTab === "history" && (
-        <div style={{ display: "grid", gap: 16 }}>
+        <div style={{ display: "grid", gap: 16, width: "100%" }}>
           {historyError && (
             <div
               role="alert"
@@ -517,455 +738,422 @@ export function WalletView({
               Balance history sync warning: {historyError}
             </div>
           )}
-          <BalanceLineChart
-            points={(history?.points ?? []).map((p) => ({
-              timestampUnix: p.timestamp_unix,
-              height: p.height,
-              balanceAtomic: p.balance_atomic,
-              deltaAtomic: p.delta_atomic,
-              inflowAtomic: p.inflow_atomic,
-              outflowAtomic: p.outflow_atomic,
-              rewardAtomic: p.reward_atomic,
-              feeAtomic: p.fee_atomic,
-              burnAtomic: p.burn_atomic,
-              kind: p.kind,
-              txCount: p.tx_count,
-            }))}
-            range={range}
-            onRangeChange={setRange}
-            syncing={historySyncing}
-          />
 
-          <div className="mm-stats-row">
-            <div className="mm-stat-tile">
-              <div className="kv-box-label">Total In</div>
-              <div className="kv-box-val tabular" style={{ color: "var(--ok)" }}>
-                +{history ? formatAtomic(history.total_in_atomic, 4) : "0"} UPOW
-              </div>
-            </div>
-            <div className="mm-stat-tile">
-              <div className="kv-box-label">Total Out</div>
-              <div className="kv-box-val tabular" style={{ color: "var(--bad)" }}>
-                -{history ? formatAtomic(history.total_out_atomic, 4) : "0"} UPOW
-              </div>
-            </div>
-            <div className="mm-stat-tile">
-              <div className="kv-box-label">Mining Rewards</div>
-              <div className="kv-box-val tabular">
-                {history ? formatAtomic(history.mining_rewards_atomic, 4) : "0"} UPOW
-              </div>
-            </div>
-            <div className="mm-stat-tile">
-              <div className="kv-box-label">Fees Paid</div>
-              <div className="kv-box-val tabular">
-                {history ? formatAtomic(history.fees_paid_atomic, 6) : "0"} UPOW
-              </div>
-            </div>
-            <div className="mm-stat-tile">
-              <div className="kv-box-label">Burned</div>
-              <div className="kv-box-val tabular" style={{ color: "var(--warn)" }}>
-                {history ? formatAtomic(history.burned_atomic, 4) : "0"} UPOW
-              </div>
-            </div>
-          </div>
+          <div className="mm-activity-grid">
+            <div style={{ display: "grid", gap: 16, minWidth: 0, alignContent: "start" }}>
+              <BalanceLineChart
+                points={(history?.points ?? []).map((p) => ({
+                  timestampUnix: p.timestamp_unix,
+                  height: p.height,
+                  balanceAtomic: p.balance_atomic,
+                  deltaAtomic: p.delta_atomic,
+                  inflowAtomic: p.inflow_atomic,
+                  outflowAtomic: p.outflow_atomic,
+                  rewardAtomic: p.reward_atomic,
+                  feeAtomic: p.fee_atomic,
+                  burnAtomic: p.burn_atomic,
+                  kind: p.kind,
+                  txCount: p.tx_count,
+                }))}
+                range={range}
+                onRangeChange={setRange}
+                syncing={historySyncing}
+              />
 
-          <div className="upow-card mm-activity-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <span style={{ fontWeight: 600, fontSize: 14 }}>Activity</span>
-              <span style={{ fontSize: 12, color: "var(--muted)" }} className="tabular">
-                {(history?.events ?? []).length} events · {rangeLabel}
-              </span>
-            </div>
-            {(history?.events ?? []).length === 0 ? (
-              <div style={{ color: "var(--muted)", fontSize: 13, padding: "18px 0", textAlign: "center" }}>
-                No transactions recorded for this wallet in the selected timeframe.
+              <div className="mm-stats-row">
+                <div className="mm-stat-tile">
+                  <div className="kv-box-label">Total In</div>
+                  <div className="kv-box-val tabular" style={{ color: "var(--ok)" }}>
+                    +{history ? formatAtomic(history.total_in_atomic, 4) : "0"} UPOW
+                  </div>
+                </div>
+                <div className="mm-stat-tile">
+                  <div className="kv-box-label">Total Out</div>
+                  <div className="kv-box-val tabular" style={{ color: "var(--bad)" }}>
+                    -{history ? formatAtomic(history.total_out_atomic, 4) : "0"} UPOW
+                  </div>
+                </div>
+                <div className="mm-stat-tile">
+                  <div className="kv-box-label">Mining Rewards</div>
+                  <div className="kv-box-val tabular">
+                    {history ? formatAtomic(history.mining_rewards_atomic, 4) : "0"} UPOW
+                  </div>
+                </div>
+                <div className="mm-stat-tile">
+                  <div className="kv-box-label">Fees Paid</div>
+                  <div className="kv-box-val tabular">
+                    {history ? formatAtomic(history.fees_paid_atomic, 6) : "0"} UPOW
+                  </div>
+                </div>
+                <div className="mm-stat-tile">
+                  <div className="kv-box-label">Burned</div>
+                  <div className="kv-box-val tabular" style={{ color: "var(--warn)" }}>
+                    {history ? formatAtomic(history.burned_atomic, 4) : "0"} UPOW
+                  </div>
+                </div>
               </div>
-            ) : (
-              <div className="mm-activity-list">
-                {(history?.events ?? []).map((ev) => {
-                  const isNeg = ev.delta_atomic.startsWith("-");
-                  const dirClass = !ev.confirmed
-                    ? "pending"
-                    : ev.is_internal_transfer
-                      ? "internal"
-                      : ev.kind === "burn"
-                        ? "burn"
-                        : ev.kind === "reward"
-                          ? "reward"
-                          : isNeg
-                            ? "out"
-                            : "in";
-                  const dirGlyph =
-                    ev.kind === "reward"
-                      ? "⛏"
-                      : ev.kind === "burn"
-                        ? "🔥"
-                        : ev.is_internal_transfer
-                          ? "⇄"
-                          : isNeg
-                            ? "↗"
-                            : "↙";
-                  const label = !ev.confirmed
-                    ? ev.is_internal_transfer
-                      ? "Pending Internal"
-                      : "Pending"
-                    : ev.is_internal_transfer
-                      ? "Internal Transfer"
-                      : ev.kind === "reward"
-                        ? "Mining Reward"
+            </div>
+
+            <div className="upow-card mm-activity-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                <span style={{ fontWeight: 600, fontSize: 14 }}>Activity</span>
+                <span style={{ fontSize: 12, color: "var(--muted)" }} className="tabular">
+                  {(history?.events ?? []).length} events · {rangeLabel}
+                </span>
+              </div>
+              {(history?.events ?? []).length === 0 ? (
+                <div style={{ color: "var(--muted)", fontSize: 13, padding: "28px 0", textAlign: "center" }}>
+                  No transactions recorded for this wallet in the selected timeframe.
+                </div>
+              ) : (
+                <div className="mm-activity-list">
+                  {(history?.events ?? []).map((ev) => {
+                    const isNeg = ev.delta_atomic.startsWith("-");
+                    const dirClass = !ev.confirmed
+                      ? "pending"
+                      : ev.is_internal_transfer
+                        ? "internal"
                         : ev.kind === "burn"
-                          ? "Protocol Burn"
-                          : isNeg
-                            ? "Sent"
-                            : "Received";
-                  return (
-                    <div key={ev.txid} className="mm-activity-row">
-                      <div className={`mm-tx-icon ${dirClass}`} aria-hidden="true">{dirGlyph}</div>
-                      <div className="mm-tx-meta">
-                        <div className="mm-tx-title">
-                          <span>{label}</span>
-                          {!ev.confirmed && <StatusBadge tone="warn">Mempool</StatusBadge>}
+                          ? "burn"
+                          : ev.kind === "reward"
+                            ? "reward"
+                            : isNeg
+                              ? "out"
+                              : "in";
+                    const IconComp =
+                      ev.kind === "reward"
+                        ? Pickaxe
+                        : ev.kind === "burn"
+                          ? Flame
+                          : ev.is_internal_transfer
+                            ? ArrowLeftRight
+                            : isNeg
+                              ? ArrowUpRight
+                              : ArrowDownLeft;
+                    const label = !ev.confirmed
+                      ? ev.is_internal_transfer
+                        ? "Pending Internal"
+                        : "Pending"
+                      : ev.is_internal_transfer
+                        ? "Internal Transfer"
+                        : ev.kind === "reward"
+                          ? "Mining Reward"
+                          : ev.kind === "burn"
+                            ? "Protocol Burn"
+                            : isNeg
+                              ? "Sent"
+                              : "Received";
+                    return (
+                      <div key={ev.txid} className="mm-activity-row">
+                        <div className={`mm-tx-icon ${dirClass}`} aria-hidden="true">
+                          <IconComp size={15} />
                         </div>
-                        <div className="mm-tx-sub tabular">
-                          {ev.confirmed && ev.block_height > 0
-                            ? `Block #${ev.block_height.toLocaleString("en-US")}`
-                            : "Awaiting confirmation"}{" "}
-                          ·{" "}
-                          <button
-                            type="button"
-                            className="mm-txid-btn mono"
-                            title="Copy TxID"
-                            onClick={() => copyText(ev.txid, "Transaction ID")}
-                          >
-                            {ev.txid.slice(0, 10)}…{ev.txid.slice(-6)}
-                          </button>
+                        <div className="mm-tx-meta">
+                          <div className="mm-tx-title">
+                            <span>{label}</span>
+                            {!ev.confirmed && <StatusBadge tone="warn">Mempool</StatusBadge>}
+                          </div>
+                          <div className="mm-tx-sub tabular">
+                            {ev.confirmed && ev.block_height > 0
+                              ? `Block #${ev.block_height.toLocaleString("en-US")}`
+                              : "Awaiting confirmation"}{" "}
+                            ·{" "}
+                            <button
+                              type="button"
+                              className="mm-txid-btn mono"
+                              title="Copy TxID"
+                              onClick={() => copyText(ev.txid, "Transaction ID")}
+                            >
+                              {ev.txid.slice(0, 10)}…{ev.txid.slice(-6)}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="mm-tx-amounts tabular">
+                          <div style={{ fontWeight: 650, color: isNeg ? "var(--bad)" : "var(--ok)" }}>
+                            {isNeg ? "" : "+"}
+                            {formatAtomic(ev.delta_atomic, 6)} UPOW
+                          </div>
+                          {ev.fee_atomic !== "0" && (
+                            <div className="mm-tx-fee">Fee {formatAtomic(ev.fee_atomic, 8)}</div>
+                          )}
                         </div>
                       </div>
-                      <div className="mm-tx-amounts tabular">
-                        <div style={{ fontWeight: 650, color: isNeg ? "var(--bad)" : "var(--ok)" }}>
-                          {isNeg ? "" : "+"}
-                          {formatAtomic(ev.delta_atomic, 6)} UPOW
-                        </div>
-                        {ev.fee_atomic !== "0" && (
-                          <div className="mm-tx-fee">Fee {formatAtomic(ev.fee_atomic, 8)}</div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {(subTab === "send" || subTab === "multi" || subTab === "burn") && (
-        <div className="upow-card form-stack">
-          {subTab === "send" && (
-            <>
-              {maxEstimate?.consolidation_helpful && (
-                <div
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 7,
-                    border: "1px solid var(--line-subtle)",
-                    background: "var(--surface-2)",
-                    fontSize: 12.5,
-                    display: "grid",
-                    gap: 8,
-                  }}
-                >
-                  <div>
-                    <strong>UTXO Limit (128 inputs per transaction):</strong> Your wallet has{" "}
-                    <span className="tabular">{balance?.utxo_count ?? 0}</span> UTXOs (
-                    <span className="tabular">{formatAtomic(String(maxEstimate.spendable_total_atomic), 8)} UPOW</span>{" "}
-                    spendable). A single transaction can spend at most{" "}
-                    <span className="tabular">{maxEstimate.selected_input_count}</span> inputs (
-                    <span className="tabular">{formatAtomic(String(maxEstimate.max_amount_atomic), 8)} UPOW</span>{" "}
-                    max). Merge them into 1 larger UTXO by sending to yourself, then you can spend the combined balance in a single transaction.
-                  </div>
-                  <div>
-                    <button
-                      type="button"
-                      className="upow-btn sm"
-                      disabled={isWatchOnly}
-                      onClick={() => void handleConsolidateUtxos()}
-                    >
-                      Consolidate {maxEstimate.selected_input_count} UTXOs → 1
-                    </button>
-                  </div>
-                </div>
-              )}
-              <div>
-                <label className="upow-label" htmlFor="desk-send-to">Recipient Address (ut21...)</label>
-                {contacts.length > 0 && (
-                  <select
-                    aria-label="Pick recipient from Address Book"
-                    className="upow-select"
-                    style={{ marginBottom: 6 }}
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value) setSendTo(e.target.value);
-                    }}
-                  >
-                    <option value="">Pick from Address Book…</option>
-                    {contacts.map((c) => (
-                      <option key={c.id} value={c.address}>
-                        {c.label} — {c.address.slice(0, 14)}…{c.address.slice(-6)}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <input
-                  id="desk-send-to"
-                  className="upow-input mono"
-                  placeholder="ut21..."
-                  value={sendTo}
-                  onChange={(e) => setSendTo(e.target.value)}
-                />
+      {subTab === "send" && (
+        <div className="desk-two-col">
+          <div className="upow-card responsive-form-stack" style={{ alignContent: "start" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Send size={16} style={{ color: "var(--accent-strong)" }} />
+                <strong style={{ fontSize: 15 }}>Send UPOW</strong>
               </div>
-              <div>
-                <label className="upow-label" htmlFor="desk-send-amt">Amount (UPOW)</label>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <input
-                    id="desk-send-amt"
-                    className="upow-input tabular"
-                    placeholder="0.00"
-                    value={sendAmount}
-                    onChange={(e) => setSendAmount(e.target.value)}
-                  />
-                  <button type="button" className="upow-btn" onClick={() => void handleComputeMax("send")}>
-                    Max
+              <div className="wallet-range-pills" role="tablist" aria-label="Send mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sendMode === "single"}
+                  className={`wallet-range-btn${sendMode === "single" ? " active" : ""}`}
+                  onClick={() => setSendMode("single")}
+                >
+                  Single
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sendMode === "multi"}
+                  className={`wallet-range-btn${sendMode === "multi" ? " active" : ""}`}
+                  onClick={() => setSendMode("multi")}
+                >
+                  Multi-Send
+                </button>
+              </div>
+            </div>
+
+            {maxEstimate?.consolidation_helpful && (
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--line-subtle)",
+                  background: "var(--surface-2)",
+                  fontSize: 12.5,
+                  display: "grid",
+                  gap: 8,
+                }}
+              >
+                <div>
+                  <strong>UTXO Limit (128 inputs/tx):</strong>{" "}
+                  <span className="tabular">{balance?.utxo_count ?? 0}</span> UTXOs (
+                  <span className="tabular">{formatAtomic(String(maxEstimate.spendable_total_atomic), 8)} UPOW</span> spendable).
+                  Single tx max: <span className="tabular">{formatAtomic(String(maxEstimate.max_amount_atomic), 8)} UPOW</span>.
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className="upow-btn sm"
+                    disabled={isWatchOnly}
+                    onClick={() => void handleConsolidateUtxos()}
+                  >
+                    Consolidate {maxEstimate.selected_input_count} UTXOs → 1
                   </button>
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <button type="button" className="upow-btn primary" disabled={isWatchOnly} onClick={() => void handlePrepareSend()}>
-                  Prepare &amp; Simulate
-                </button>
-              </div>
-            </>
-          )}
+            )}
 
-          {subTab === "multi" && (
-            <>
-              {multiRows.map((row, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: multiRows.length > 1 ? "1fr 140px auto" : "1fr 140px",
-                    gap: 8,
-                    alignItems: "center",
-                  }}
-                >
-                  <input
-                    className="upow-input mono"
-                    placeholder={`Recipient ${idx + 1} (ut21...)`}
-                    value={row.addr}
-                    onChange={(e) => {
-                      const next = [...multiRows];
-                      next[idx] = { ...next[idx], addr: e.target.value };
-                      setMultiRows(next);
-                    }}
-                  />
-                  <input
-                    className="upow-input tabular"
-                    placeholder="Amount"
-                    value={row.amt}
-                    onChange={(e) => {
-                      const next = [...multiRows];
-                      next[idx] = { ...next[idx], amt: e.target.value };
-                      setMultiRows(next);
-                    }}
-                  />
-                  {multiRows.length > 1 && (
-                    <button
-                      type="button"
-                      className="upow-btn sm danger"
-                      aria-label={`Remove recipient ${idx + 1}`}
-                      onClick={() => setMultiRows((rows) => rows.filter((_, i) => i !== idx))}
-                    >
-                      Remove
-                    </button>
-                  )}
-                </div>
-              ))}
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                <button
-                  type="button"
-                  className="upow-btn"
-                  onClick={() => setMultiRows((r) => [...r, { addr: "", amt: "" }])}
-                >
-                  Add Recipient
-                </button>
-                {contacts.length > 0 && (
-                  <select
-                    aria-label="Add recipient from Address Book"
-                    className="upow-select"
-                    style={{ width: "auto", minWidth: 210 }}
-                    value=""
-                    onChange={(e) => {
-                      const addr = e.target.value;
-                      if (!addr) return;
-                      setMultiRows((rows) => {
-                        const emptyIdx = rows.findIndex((r) => !r.addr.trim());
-                        if (emptyIdx >= 0) {
-                          const next = [...rows];
-                          next[emptyIdx] = { ...next[emptyIdx], addr };
-                          return next;
-                        }
-                        return [...rows, { addr, amt: "" }];
-                      });
-                    }}
-                  >
-                    <option value="">Add from Address Book…</option>
-                    {contacts.map((c) => (
-                      <option key={c.id} value={c.address}>
-                        {c.label} — {c.address.slice(0, 12)}…{c.address.slice(-6)}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button type="button" className="upow-btn primary" disabled={isWatchOnly} onClick={() => void handlePrepareMulti()}>
-                  Prepare &amp; Simulate
-                </button>
-              </div>
-            </>
-          )}
-
-          {subTab === "burn" && (
-            <>
-              <div style={{ fontSize: 13, color: "var(--warn)" }}>
-                Protocol burn permanently destroys UPOW with no recipient address. This cannot be reversed.
-              </div>
-              <div style={{ display: "flex", gap: 6 }}>
-                <input
-                  className="upow-input tabular"
-                  placeholder="Burn amount (UPOW)"
-                  value={burnAmount}
-                  onChange={(e) => setBurnAmount(e.target.value)}
-                />
-                <button type="button" className="upow-btn" onClick={() => void handleComputeMax("burn")}>
-                  Max
-                </button>
-              </div>
-              <div>
-                <button type="button" className="upow-btn danger" disabled={isWatchOnly} onClick={() => void handlePrepareBurn()}>
-                  Review Burn
-                </button>
-              </div>
-            </>
-          )}
-
-          {/* Structured Human-Readable Preview — strictly scoped to active sub-tab */}
-          {previewSummary && previewKind === subTab && (
-            <div style={{ borderTop: "1px solid var(--line-subtle)", paddingTop: 14, display: "grid", gap: 10 }}>
-              <div style={{ fontWeight: 600, fontSize: 13 }}>Transfer Summary</div>
-              <div className="kv-grid">
-                <div className="kv-box">
-                  <div className="kv-box-label">Destination</div>
-                  <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(previewSummary.recipient)}</div>
-                </div>
-                <div className="kv-box">
-                  <div className="kv-box-label">Amount</div>
-                  <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.send_atomic), 8)} UPOW</div>
-                </div>
-                <div className="kv-box">
-                  <div className="kv-box-label">Fee</div>
-                  <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.fee_atomic), 8)} UPOW</div>
-                </div>
-                <div className="kv-box">
-                  <div className="kv-box-label">Change</div>
-                  <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.change_atomic), 8)} UPOW</div>
-                </div>
-                <div className="kv-box">
-                  <div className="kv-box-label">Inputs</div>
-                  <div className="kv-box-val tabular">{String(previewSummary.input_count ?? 0)}</div>
-                </div>
-              </div>
-              {simReport && (
-                <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
-                  <div style={{ color: simReport.eligible ? "var(--ok)" : "var(--bad)" }}>
-                    Local simulation:{" "}
-                    {simReport.eligible
-                      ? `Valid & ready to sign (${simReport.inputs_count} inputs, ${simReport.estimated_frame_bytes} B, min fee ${String(simReport.min_fee_atomic)} uni)`
-                      : simReport.blockers.join("; ") || "blocked"}
-                  </div>
-                  {simReport.warnings.length > 0 && (
-                    <div style={{ color: "var(--warn)" }}>
-                      {simReport.warnings.join(" ")}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* DESK-12: Show passphrase input ONLY if native backend reports requires_passphrase === true */}
-              {requiresPassphrase ? (
+            {sendMode === "single" ? (
+              <>
                 <div>
-                  <label className="upow-label" htmlFor="desk-sign-pass">
-                    Wallet Password (required for this protected wallet)
-                  </label>
+                  <label className="upow-label" htmlFor="desk-send-to">Recipient Address (ut21...)</label>
+                  {contacts.length > 0 && (
+                    <select
+                      aria-label="Pick recipient from Contacts"
+                      className="upow-select"
+                      style={{ marginBottom: 6 }}
+                      value=""
+                      onChange={(e) => {
+                        if (e.target.value) setSendTo(e.target.value);
+                      }}
+                    >
+                      <option value="">Pick from Contacts…</option>
+                      {contacts.map((c) => (
+                        <option key={c.id} value={c.address}>
+                          {c.label} — {c.address.slice(0, 14)}…{c.address.slice(-6)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <input
-                    id="desk-sign-pass"
-                    type="password"
-                    className="upow-input"
-                    placeholder="Enter wallet password"
-                    value={sendPass}
-                    onChange={(e) => setSendPass(e.target.value)}
+                    id="desk-send-to"
+                    className="upow-input mono"
+                    placeholder="ut21..."
+                    value={sendTo}
+                    onChange={(e) => setSendTo(e.target.value)}
                   />
                 </div>
-              ) : (
-                <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                  Ready to sign using your auto-unlocked OS secure vault — no password prompt required.
+                <div>
+                  <label className="upow-label" htmlFor="desk-send-amt">Amount (UPOW)</label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      id="desk-send-amt"
+                      className="upow-input tabular"
+                      placeholder="0.00"
+                      value={sendAmount}
+                      onChange={(e) => setSendAmount(e.target.value)}
+                    />
+                    <button type="button" className="upow-btn" onClick={() => void handleComputeMax("send")}>
+                      Max
+                    </button>
+                  </div>
                 </div>
-              )}
-
-              {subTab !== "burn" && (
-                <div style={{ display: "flex", gap: 8 }}>
+                <div>
                   <button
                     type="button"
                     className="upow-btn primary"
-                    disabled={signingBusy || isWatchOnly || Boolean(simReport && !simReport.eligible)}
-                    onClick={() => void handleSignSubmit()}
+                    disabled={isWatchOnly}
+                    onClick={() => void handlePrepareSend()}
                   >
-                    {signingBusy ? "Signing…" : "Sign & Broadcast"}
-                  </button>
-                  <button
-                    type="button"
-                    className="upow-btn ghost"
-                    onClick={clearDraft}
-                  >
-                    Cancel
+                    Prepare &amp; Simulate
                   </button>
                 </div>
-              )}
-            </div>
-          )}
+              </>
+            ) : (
+              <>
+                {multiRows.map((row, idx) => (
+                  <div
+                    key={idx}
+                    className={multiRows.length > 1 ? "mm-multi-row with-rm" : "mm-multi-row"}
+                  >
+                    <input
+                      className="upow-input mono"
+                      placeholder={`Recipient ${idx + 1} (ut21...)`}
+                      value={row.addr}
+                      onChange={(e) => {
+                        const next = [...multiRows];
+                        next[idx] = { ...next[idx], addr: e.target.value };
+                        setMultiRows(next);
+                      }}
+                    />
+                    <input
+                      className="upow-input tabular"
+                      placeholder="Amount"
+                      value={row.amt}
+                      onChange={(e) => {
+                        const next = [...multiRows];
+                        next[idx] = { ...next[idx], amt: e.target.value };
+                        setMultiRows(next);
+                      }}
+                    />
+                    {multiRows.length > 1 && (
+                      <button
+                        type="button"
+                        className="upow-btn sm danger"
+                        aria-label={`Remove recipient ${idx + 1}`}
+                        onClick={() => setMultiRows((rows) => rows.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className="upow-btn"
+                    onClick={() => setMultiRows((r) => [...r, { addr: "", amt: "" }])}
+                  >
+                    <Plus size={14} />
+                    Add Recipient
+                  </button>
+                  {contacts.length > 0 && (
+                    <select
+                      aria-label="Add recipient from Contacts"
+                      className="upow-select"
+                      style={{ width: "auto", minWidth: 200 }}
+                      value=""
+                      onChange={(e) => {
+                        const addr = e.target.value;
+                        if (!addr) return;
+                        setMultiRows((rows) => {
+                          const emptyIdx = rows.findIndex((r) => !r.addr.trim());
+                          if (emptyIdx >= 0) {
+                            const next = [...rows];
+                            next[emptyIdx] = { ...next[emptyIdx], addr };
+                            return next;
+                          }
+                          return [...rows, { addr, amt: "" }];
+                        });
+                      }}
+                    >
+                      <option value="">Add from Contacts…</option>
+                      {contacts.map((c) => (
+                        <option key={c.id} value={c.address}>
+                          {c.label} — {c.address.slice(0, 12)}…{c.address.slice(-6)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    className="upow-btn primary"
+                    disabled={isWatchOnly}
+                    onClick={() => void handlePrepareMulti()}
+                  >
+                    Prepare &amp; Simulate
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          {renderPreviewPanel()}
         </div>
       )}
 
-      {subTab === "receive" && (
-        <div className="form-stack">
-          <AddressCard address={activeAcct.address} label="Public UPOW-TESTNET-2 Receive Address" />
-          <div>
-            <button
-              type="button"
-              className="upow-btn primary"
-              onClick={() => copyText(activeAcct.address, "Receive address")}
-            >
-              <Copy size={14} />
-              Copy Address
-            </button>
+      {subTab === "burn" && (
+        <div className="desk-two-col">
+          <div className="upow-card responsive-form-stack" style={{ alignContent: "start" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Flame size={16} style={{ color: "var(--warn)" }} />
+              <strong style={{ fontSize: 15 }}>Protocol Burn</strong>
+            </div>
+            <div style={{ fontSize: 13, color: "var(--warn)" }}>
+              Protocol burn permanently destroys UPOW with no recipient address. This cannot be reversed.
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="upow-input tabular"
+                placeholder="Burn amount (UPOW)"
+                value={burnAmount}
+                onChange={(e) => setBurnAmount(e.target.value)}
+              />
+              <button type="button" className="upow-btn" onClick={() => void handleComputeMax("burn")}>
+                Max
+              </button>
+            </div>
+            <div>
+              <button type="button" className="upow-btn danger" disabled={isWatchOnly} onClick={() => void handlePrepareBurn()}>
+                <Flame size={14} />
+                Review Burn
+              </button>
+            </div>
           </div>
+          {renderPreviewPanel()}
         </div>
       )}
 
       {subTab === "contacts" && (
-        <div className="upow-card form-stack">
-          <div style={{ display: "grid", gridTemplateColumns: editingContactId ? "1fr 2fr auto auto" : "1fr 2fr auto", gap: 8 }}>
-            <input className="upow-input" placeholder="Label" value={contactLabel} onChange={(e) => setContactLabel(e.target.value)} />
-            <input className="upow-input mono" placeholder="ut21..." value={contactAddr} onChange={(e) => setContactAddr(e.target.value)} />
+        <div className="upow-card responsive-form-stack">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <BookUser size={18} style={{ color: "var(--accent-strong)" }} />
+              <strong style={{ fontSize: 15 }}>Contacts</strong>
+            </div>
+            <span style={{ fontSize: 12, color: "var(--muted)" }} className="tabular">
+              {contacts.length} saved
+            </span>
+          </div>
+
+          <div className={editingContactId ? "mm-contact-form editing" : "mm-contact-form"}>
+            <input
+              className="upow-input"
+              placeholder="Label"
+              value={contactLabel}
+              onChange={(e) => setContactLabel(e.target.value)}
+            />
+            <input
+              className="upow-input mono"
+              placeholder="ut21..."
+              value={contactAddr}
+              onChange={(e) => setContactAddr(e.target.value)}
+            />
             <button
               type="button"
               className="upow-btn primary"
@@ -1003,74 +1191,131 @@ export function WalletView({
               </button>
             )}
           </div>
+
           {contacts.length === 0 ? (
-            <div style={{ color: "var(--muted)", fontSize: 13 }}>No saved contacts yet.</div>
+            <div style={{ color: "var(--muted)", fontSize: 13, padding: "18px 0", textAlign: "center" }}>
+              No saved contacts yet. Add frequently used UPOW-TESTNET-2 addresses above.
+            </div>
           ) : (
-            <div className="upow-table-wrap">
-              <table className="upow-table">
-                <thead>
-                  <tr>
-                    <th>Label</th>
-                    <th>Address</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {contacts.map((c) => (
-                    <tr key={c.id}>
-                      <td>{c.label}</td>
-                      <td className="mono">{c.address}</td>
-                      <td>
-                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                          <button
-                            type="button"
-                            className="upow-btn sm primary"
-                            onClick={() => {
-                              setSendTo(c.address);
-                              clearDraft();
-                              setSubTab("send");
-                            }}
-                          >
-                            Send
-                          </button>
-                          <button
-                            type="button"
-                            className="upow-btn sm"
-                            onClick={() => {
-                              setEditingContactId(c.id);
-                              setContactLabel(c.label);
-                              setContactAddr(c.address);
-                            }}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            className="upow-btn sm danger"
-                            onClick={() => {
-                              void callBackend("delete_contact", { id: c.id })
-                                .then(() => {
-                                  if (editingContactId === c.id) {
-                                    setEditingContactId(null);
-                                    setContactLabel("");
-                                    setContactAddr("");
-                                  }
-                                  onNotify("info", "Contact deleted");
-                                  onRefreshWallet();
-                                })
-                                .catch((e) => onNotify("bad", String(e)));
-                            }}
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="mm-contacts-grid">
+              {contacts.map((c) => (
+                <div key={c.id} className="mm-contact-card">
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                    <div className="mm-avatar sm" aria-hidden="true">
+                      {c.label.trim().slice(0, 1).toUpperCase() || "C"}
+                    </div>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontWeight: 650, fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {c.label}
+                      </div>
+                      <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)", overflowWrap: "anywhere" }}>
+                        {c.address}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="upow-btn sm primary"
+                      onClick={() => {
+                        setSendMode("single");
+                        setSendTo(c.address);
+                        clearDraft();
+                        setSubTab("send");
+                      }}
+                    >
+                      <Send size={12} />
+                      Send
+                    </button>
+                    <button
+                      type="button"
+                      className="upow-btn sm"
+                      onClick={() => copyText(c.address, `${c.label} address`)}
+                    >
+                      <Copy size={12} />
+                      Copy
+                    </button>
+                    <button
+                      type="button"
+                      className="upow-btn sm"
+                      onClick={() => {
+                        setEditingContactId(c.id);
+                        setContactLabel(c.label);
+                        setContactAddr(c.address);
+                      }}
+                    >
+                      <Pencil size={12} />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      className="upow-btn sm danger"
+                      onClick={() => {
+                        void callBackend("delete_contact", { id: c.id })
+                          .then(() => {
+                            if (editingContactId === c.id) {
+                              setEditingContactId(null);
+                              setContactLabel("");
+                              setContactAddr("");
+                            }
+                            onNotify("info", "Contact deleted");
+                            onRefreshWallet();
+                          })
+                          .catch((e) => onNotify("bad", String(e)));
+                      }}
+                    >
+                      <Trash2 size={12} />
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Compact Receive QR Modal (opened from Account switcher or inline QR button) */}
+      {qrAccount && (
+        <div
+          className="mm-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${qrAccount.label} receive QR code`}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setQrAccount(null);
+          }}
+        >
+          <div className="upow-card mm-qr-modal">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <QrCode size={16} style={{ color: "var(--accent-strong)" }} />
+                <strong>{qrAccount.label}</strong>
+              </div>
+              <button
+                type="button"
+                className="mm-chip-icon-btn"
+                aria-label="Close QR dialog"
+                onClick={() => setQrAccount(null)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <AddressCard address={qrAccount.address} label="Public UPOW-TESTNET-2 Receive Address" />
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="upow-btn primary"
+                onClick={() => copyText(qrAccount.address, "Receive address")}
+              >
+                <Copy size={14} />
+                Copy Address
+              </button>
+              <button type="button" className="upow-btn ghost" onClick={() => setQrAccount(null)}>
+                Done
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

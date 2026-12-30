@@ -46,6 +46,7 @@ fn main() {
             "import_portable_wallet_recovery",
             "fetch_chain_blocks",
             "fetch_chain_block_detail",
+            "fetch_explorer_tx_status",
             "fetch_mempool_txs",
             "trigger_node_prune",
             "get_connection_profile",

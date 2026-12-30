@@ -14,7 +14,141 @@ use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static MANAGED_PIDS: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
+
+fn managed_pids() -> &'static Mutex<Vec<u32>> {
+    MANAGED_PIDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn register_managed_pid(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    if let Ok(mut list) = managed_pids().lock() {
+        if !list.contains(&pid) {
+            list.push(pid);
+        }
+    }
+}
+
+fn drain_managed_pids() -> Vec<u32> {
+    if let Ok(mut list) = managed_pids().lock() {
+        std::mem::take(&mut *list)
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    type Handle = *mut c_void;
+    type Bool = i32;
+
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS: u32 = 9;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> Handle;
+        fn SetInformationJobObject(
+            h_job: Handle,
+            job_object_info_class: u32,
+            lp_job_object_info: *const c_void,
+            cb_job_object_info_length: u32,
+        ) -> Bool;
+        fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> Bool;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: Bool, dw_process_id: u32) -> Handle;
+        fn CloseHandle(h_object: Handle) -> Bool;
+    }
+
+    static JOB_HANDLE: OnceLock<usize> = OnceLock::new();
+
+    pub fn ensure_kill_on_close_job() -> Option<Handle> {
+        let raw = *JOB_HANDLE.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return 0;
+            }
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS,
+                &info as *const _ as *const c_void,
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok == 0 {
+                CloseHandle(job);
+                return 0;
+            }
+            job as usize
+        });
+        if raw == 0 {
+            None
+        } else {
+            Some(raw as Handle)
+        }
+    }
+
+    pub fn assign_pid_to_job(pid: u32) -> bool {
+        let Some(job) = ensure_kill_on_close_job() else {
+            return false;
+        };
+        unsafe {
+            let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if proc_handle.is_null() {
+                return false;
+            }
+            let ok = AssignProcessToJobObject(job, proc_handle) != 0;
+            CloseHandle(proc_handle);
+            ok
+        }
+    }
+}
 
 use serde::{Deserialize, Serialize};
 use upow_consensus::ChainManifest;
@@ -688,8 +822,83 @@ fn spawn_detached(cli: &Path, args: &[String], log_out: &Path, log_err: &Path) -
 
     let child = cmd
         .spawn()
-        .map_err(|e| format!("failed to spawn detached upow-cli: {e}"))?;
-    Ok(child.id())
+        .map_err(|e| format!("failed to spawn managed upow-cli: {e}"))?;
+    let pid = child.id();
+    register_managed_pid(pid);
+    #[cfg(windows)]
+    {
+        let _ = win_job::assign_pid_to_job(pid);
+    }
+    Ok(pid)
+}
+
+fn terminate_pids(pids: &[u32]) {
+    let mut unique: Vec<u32> = Vec::new();
+    for &p in pids {
+        if p > 0 && !unique.contains(&p) {
+            unique.push(p);
+        }
+    }
+    if unique.is_empty() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        for pid in &unique {
+            let mut cmd = Command::new("taskkill");
+            cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_no_window(&mut cmd, 0);
+            let _ = cmd.status();
+        }
+    }
+    #[cfg(unix)]
+    {
+        for pid in &unique {
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+    }
+}
+
+/// Idempotently stops ALL managed `upow-cli` child processes when the desktop app closes.
+/// Never kills an external `attached_pilot` process.
+pub fn shutdown_managed_on_exit(data_dir: &Path) {
+    let tracked = drain_managed_pids();
+    let cfg = load_or_create_profile(data_dir).ok();
+    if cfg.as_ref().is_some_and(|c| effective_app_mode(c) == "attached_pilot") {
+        return;
+    }
+    let mut pids = tracked;
+    if let Some(rt) = load_runtime_state(data_dir) {
+        if let Some(mp) = rt.miner_pid {
+            pids.push(mp);
+        }
+        pids.push(rt.node_pid);
+        let _ = std::fs::remove_file(data_dir.join("runtime.json"));
+    }
+    terminate_pids(&pids);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracks_managed_pids_and_initializes_kill_on_close_job() {
+        register_managed_pid(424242);
+        register_managed_pid(424242);
+        let drained = drain_managed_pids();
+        assert!(drained.contains(&424242));
+        assert_eq!(drained.iter().filter(|&&p| p == 424242).count(), 1);
+        #[cfg(windows)]
+        {
+            assert!(win_job::ensure_kill_on_close_job().is_some());
+        }
+    }
 }
 
 fn load_runtime_state(data_dir: &Path) -> Option<ManagedRuntimeState> {

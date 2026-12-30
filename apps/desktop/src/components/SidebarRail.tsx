@@ -1,6 +1,5 @@
 import React from "react";
 import {
-  Activity,
   LayoutDashboard,
   Pickaxe,
   Search,
@@ -16,14 +15,12 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; Icon: React.ComponentType<{ 
   { id: "policies", label: "Policies", Icon: Shield },
   { id: "explorer", label: "Explorer", Icon: Search },
   { id: "miner", label: "Miner", Icon: Pickaxe },
-  { id: "status", label: "Network Status", Icon: Activity },
   { id: "settings", label: "Settings", Icon: Settings },
 ];
 
 /**
- * Hover/focus overlay icon rail (DESK-01).
+ * Hover/focus overlay icon rail.
  * Track stays strictly 56px wide so main workspace NEVER shifts when expanded.
- * Zero tooltips on sidebar items (DESK-08).
  */
 export function SidebarRail({
   activeTab,
