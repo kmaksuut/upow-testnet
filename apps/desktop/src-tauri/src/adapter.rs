@@ -922,7 +922,23 @@ pub async fn fetch_all_owner_utxos(
     api_addr: SocketAddr,
     owner: Hash384,
 ) -> Result<(Hash384, u64, u64, Vec<(OutPoint, upow_consensus::UtxoRecord)>), String> {
+    fetch_all_owner_utxos_with_mempool(api_addr, owner, false).await
+}
+
+pub async fn fetch_spendable_owner_utxos(
+    api_addr: SocketAddr,
+    owner: Hash384,
+) -> Result<(Hash384, u64, u64, Vec<(OutPoint, upow_consensus::UtxoRecord)>), String> {
+    fetch_all_owner_utxos_with_mempool(api_addr, owner, true).await
+}
+
+pub async fn fetch_all_owner_utxos_with_mempool(
+    api_addr: SocketAddr,
+    owner: Hash384,
+    include_mempool: bool,
+) -> Result<(Hash384, u64, u64, Vec<(OutPoint, upow_consensus::UtxoRecord)>), String> {
     let owner_hex = owner.to_hex();
+    let mp_qs = if include_mempool { "&include_mempool=true" } else { "" };
     'retry: for _attempt in 0..3 {
         let mut cursor: Option<String> = None;
         let mut pinned_tip: Option<Hash384> = None;
@@ -930,8 +946,8 @@ pub async fn fetch_all_owner_utxos(
         let mut out = Vec::new();
         loop {
             let path = match &cursor {
-                None => format!("/v1/owners/{owner_hex}/utxos?limit=256"),
-                Some(c) => format!("/v1/owners/{owner_hex}/utxos?limit=256&cursor={c}"),
+                None => format!("/v1/owners/{owner_hex}/utxos?limit=256{mp_qs}"),
+                Some(c) => format!("/v1/owners/{owner_hex}/utxos?limit=256&cursor={c}{mp_qs}"),
             };
             let (code, body) =
                 http_loopback_raw(api_addr, "GET", &path, None, None, b"", Duration::from_secs(5))
@@ -1140,7 +1156,7 @@ pub async fn prepare_unsigned_plan(
         .map_err(|e| e.to_string())?;
     let amount = parse_upow_atomic(amount_s).map_err(|e| e.to_string())?;
     let burn = parse_upow_atomic(burn_s).map_err(|e| e.to_string())?;
-    let (tip_id, tip_h, sv, utxos) = fetch_all_owner_utxos(cfg.api_addr, sender).await?;
+    let (tip_id, tip_h, sv, utxos) = fetch_spendable_owner_utxos(cfg.api_addr, sender).await?;
     let fee_trimmed = fee_s.trim();
     let plan = if burn == 0 && (fee_trimmed.is_empty() || fee_trimmed.eq_ignore_ascii_case("auto")) {
         let (policy_num, policy_den) = fetch_mempool_fee_policy(cfg.api_addr).await;

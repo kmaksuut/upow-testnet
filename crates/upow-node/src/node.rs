@@ -415,6 +415,8 @@ pub struct OwnerUtxoItem {
     pub amount_atomic: String,
     pub created_height: u64,
     pub is_coinbase: bool,
+    #[serde(default)]
+    pub unconfirmed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -657,6 +659,7 @@ enum ActorCmd {
         owner: Hash384,
         limit: usize,
         cursor: Option<String>,
+        include_mempool: bool,
         reply: oneshot::Sender<Result<OwnerUtxoPageView, NodeError>>,
     },
     ListOwnerActivity {
@@ -1523,10 +1526,22 @@ impl NodeHandle {
         limit: usize,
         cursor: Option<String>,
     ) -> Result<OwnerUtxoPageView, NodeError> {
+        self.list_owner_utxos_with_mempool(owner, limit, cursor, false)
+            .await
+    }
+
+    pub async fn list_owner_utxos_with_mempool(
+        &self,
+        owner: Hash384,
+        limit: usize,
+        cursor: Option<String>,
+        include_mempool: bool,
+    ) -> Result<OwnerUtxoPageView, NodeError> {
         self.send_cmd(|reply| ActorCmd::ListOwnerUtxos {
             owner,
             limit,
             cursor,
+            include_mempool,
             reply,
         })
         .await
@@ -2856,6 +2871,7 @@ fn store_actor_loop(
                 owner,
                 limit,
                 cursor,
+                include_mempool,
                 reply,
             } => {
                 let res = (|| -> Result<OwnerUtxoPageView, NodeError> {
@@ -2887,6 +2903,7 @@ fn store_actor_loop(
                     let after_key = after_op.map(|op| op.to_db_key());
                     let (rows, sv, tip_id) =
                         store.list_owner_utxos(&owner, after_key.as_ref(), capped + 1)?;
+                    let tip_height = store.tip().height;
                     let has_more = rows.len() > capped;
                     let page = &rows[..rows.len().min(capped)];
                     let next_cursor = if has_more {
@@ -2895,21 +2912,53 @@ fn store_actor_loop(
                     } else {
                         None
                     };
-                    Ok(OwnerUtxoPageView {
-                        owner: owner.to_hex(),
-                        tip_id: tip_id.to_hex(),
-                        tip_height: store.tip().height,
-                        state_version: sv,
-                        items: page
+                    let mut items: Vec<OwnerUtxoItem> = if include_mempool {
+                        let (spent_by_mp, unconf_outs) =
+                            mempool.owner_mempool_delta(&owner, tip_height.saturating_add(1));
+                        let mut out: Vec<OwnerUtxoItem> = page
                             .iter()
+                            .filter(|(op, _)| !spent_by_mp.contains(op))
                             .map(|(op, rec)| OwnerUtxoItem {
                                 txid: op.txid.to_hex(),
                                 vout: op.output_index,
                                 amount_atomic: rec.amount.to_string(),
                                 created_height: rec.created_height,
                                 is_coinbase: rec.is_coinbase,
+                                unconfirmed: false,
                             })
-                            .collect(),
+                            .collect();
+                        if next_cursor.is_none() {
+                            for (op, rec) in unconf_outs {
+                                out.push(OwnerUtxoItem {
+                                    txid: op.txid.to_hex(),
+                                    vout: op.output_index,
+                                    amount_atomic: rec.amount.to_string(),
+                                    created_height: rec.created_height,
+                                    is_coinbase: false,
+                                    unconfirmed: true,
+                                });
+                            }
+                        }
+                        out
+                    } else {
+                        page.iter()
+                            .map(|(op, rec)| OwnerUtxoItem {
+                                txid: op.txid.to_hex(),
+                                vout: op.output_index,
+                                amount_atomic: rec.amount.to_string(),
+                                created_height: rec.created_height,
+                                is_coinbase: rec.is_coinbase,
+                                unconfirmed: false,
+                            })
+                            .collect()
+                    };
+                    items.shrink_to_fit();
+                    Ok(OwnerUtxoPageView {
+                        owner: owner.to_hex(),
+                        tip_id: tip_id.to_hex(),
+                        tip_height,
+                        state_version: sv,
+                        items,
                         next_cursor,
                     })
                 })();

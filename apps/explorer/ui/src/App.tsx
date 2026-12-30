@@ -1320,7 +1320,23 @@ export function App() {
                   {(addrPage?.rows ?? []).length === 0 ? (
                     <tr>
                       <td colSpan={5} style={{ color: "var(--muted)", padding: "18px 8px" }}>
-                        No addresses match this tab and window yet.
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                          <span>No addresses match this tab and window yet.</span>
+                          {addrFilter.trim().length === 89 && addrFilter.trim().toLowerCase().startsWith("ut21") && (
+                            <button
+                              type="button"
+                              className="upow-btn sm primary"
+                              onClick={() => {
+                                const target = addrFilter.trim().toLowerCase();
+                                setSearchQ(target);
+                                navigate("/explorer");
+                                void runSearch(target);
+                              }}
+                            >
+                              Inspect Unused Address (0 UPOW)
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ) : (

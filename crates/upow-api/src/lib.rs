@@ -525,6 +525,7 @@ async fn get_tx_status_v1(
 struct OwnerQuery {
     limit: Option<usize>,
     cursor: Option<String>,
+    include_mempool: Option<bool>,
 }
 
 async fn list_owner_utxos_v1(
@@ -547,9 +548,11 @@ async fn list_owner_utxos_v1(
         );
     };
     let limit = q.limit.unwrap_or(50).clamp(1, 256);
+    let include_mempool = q.include_mempool.unwrap_or(false);
     match tokio::time::timeout(
         st.request_timeout,
-        st.node.list_owner_utxos(own, limit, q.cursor),
+        st.node
+            .list_owner_utxos_with_mempool(own, limit, q.cursor, include_mempool),
     )
     .await
     {

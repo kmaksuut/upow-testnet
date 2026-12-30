@@ -671,8 +671,9 @@ class Explorer:
                 if q in pending and pending_pool.get("tip_id") == index.blocks[tip][0].hex():
                     return {"type": "pending_transaction", "source": source, **pending[q]}
                 return None
-            if q.startswith("ut21"):
-                owner = decode_owner(q)
+            if q.lower().startswith("ut21"):
+                q_addr = q.lower()
+                owner = decode_owner(q_addr)
                 indexed = db.execute("SELECT owner_index_enabled FROM meta WHERE id=1").fetchone()[0]
                 balance_sql = ("SELECT u.amount,u.created_height,u.is_coinbase FROM owner_utxos i "
                          "JOIN utxo u ON u.outpoint=i.outpoint WHERE i.owner=?" if indexed else
@@ -686,7 +687,7 @@ class Explorer:
                     raise ValueError("Unknown transaction direction.")
                 filtered = (item for item in owner_activity(index, owner) if direction == "all" or item["kind"] == direction)
                 latest = list(islice(filtered, offset, offset + 51))
-                return {"type": "address", "address": q, "total_atomic": str(total),
+                return {"type": "address", "address": q_addr, "total_atomic": str(total),
                         "spendable_atomic": str(total - immature), "immature_atomic": str(immature),
                         "utxos": len(rows), "history_count": len(activity), "seen_on_chain": bool(activity or rows),
                         "tip_height": tip, "tip_id": index.blocks[tip][0].hex(), "history_complete": index.missing_bodies == 0,

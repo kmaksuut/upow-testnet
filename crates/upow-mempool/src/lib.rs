@@ -1,25 +1,28 @@
 #![forbid(unsafe_code)]
 
-//! Bounded confirmed-only mempool (`UPOW-TESTNET-1`).
+//! Bounded Mempool v2 with unconfirmed chaining & strict fee-bump RBF (`UPOW-TESTNET-2`).
 //!
 //! Security & design rules:
 //! - Reuses `upow_consensus::validate_normal_tx_against_view` (ZERO duplicated consensus rules).
-//! - Confirmed-only inputs against `ChainReadView` at prospective `tip.height + 1`.
-//! - Rejects coinbase transactions and enforces no-RBF v1 (first admitted conflict wins).
+//! - Allows bounded unconfirmed chaining (up to `MAX_ANCESTOR_COUNT` / `MAX_DESCENDANT_COUNT` = 25
+//!   and `MAX_PACKAGE_BYTES` = 1 MiB) over a `MempoolUtxoView` overlay at prospective `tip.height + 1`.
+//! - Rejects coinbase transactions and enforces Strict Fee-Bump Only RBF: conflicting spends are
+//!   only accepted when they have no unconfirmed children, preserve every non-sender recipient output
+//!   and burn amount, include all existing inputs, and bump fee by at least `RBF_MIN_FEE_BUMP_PCT`%.
 //! - Deduplicates by BOTH `TxID` and `WitnessID` (a mutated witness NEVER replaces a valid tx).
-//! - Checked `u128` cross-product fee-per-byte ordering + deterministic `TxID` tie-break.
+//! - Checked `u128` cross-product fee-per-byte ordering + topological parent-before-child template packing.
 //! - Tracks raw bytes + conservative in-memory struct/map overhead.
 //! - Local policy ONLY: never blocks valid canonical consensus blocks.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use upow_consensus::{
     block_subsidy, build_block_template_from_view, build_multi_output_block_template_from_view,
-    split_coinbase_reward_proportional, validate_normal_tx_against_view, ChainReadView,
-    ConsensusError,
+    split_coinbase_reward_proportional, validate_normal_tx_against_view, ChainManifest,
+    ChainReadView, ConsensusError, TipInfo, UtxoRecord,
 };
 use upow_crypto::{tx_id, witness_id};
 use upow_primitives::{
@@ -38,6 +41,12 @@ fn signature_cost(witness: &upow_primitives::TxWitness) -> usize {
 const ENTRY_OVERHEAD_BYTES: usize = 512;
 const PER_INPUT_OVERHEAD_BYTES: usize = 96;
 const MAX_MEMPOOL_EVENTS: usize = 512;
+
+/// Mempool v2 unconfirmed package chaining & strict fee-bump RBF limits.
+pub const MAX_ANCESTOR_COUNT: usize = 25;
+pub const MAX_DESCENDANT_COUNT: usize = 25;
+pub const MAX_PACKAGE_BYTES: usize = 1_048_576; // 1 MiB combined raw bytes per package
+pub const RBF_MIN_FEE_BUMP_PCT: u64 = 20;
 
 fn unix_now_ms() -> u64 {
     SystemTime::now()
@@ -117,8 +126,10 @@ pub enum MempoolError {
     AlreadyKnown,
     #[error("witness mutation rejected for known TxID")]
     WitnessMutationRejected,
-    #[error("conflicting spend of outpoint already in mempool (no-RBF v1)")]
+    #[error("conflicting spend of outpoint already in mempool (does not satisfy strict fee-bump RBF rules)")]
     ConflictNoRbf { existing_txid: Hash384 },
+    #[error("unconfirmed package limit exceeded: {0}")]
+    PackageLimitExceeded(String),
     #[error("fee rate below local minimum policy")]
     FeeTooLow,
     #[error("peer submission rate limit exceeded")]
@@ -138,6 +149,9 @@ struct MempoolEntry {
     fee: u64,
     burn: u64,
     inputs: Vec<OutPoint>,
+    spent: Vec<(OutPoint, UtxoRecord)>,
+    created: Vec<(OutPoint, UtxoRecord)>,
+    parents: Vec<Hash384>,
     input_count: usize,
     output_count: usize,
     auth_group_count: usize,
@@ -146,6 +160,52 @@ struct MempoolEntry {
     admitted_unix_ms: u64,
     admitted_tip: Hash384,
     admitted_height: u64,
+}
+
+/// Overlay exposing confirmed UTXOs minus mempool-spent inputs plus unconfirmed mempool outputs
+/// at `prospective_height` (with optional `exclude_txid` for Strict Fee-Bump RBF replacement).
+struct MempoolUtxoView<'a> {
+    base: &'a dyn ChainReadView,
+    conflicts: &'a HashMap<OutPoint, Hash384>,
+    unconfirmed_utxos: &'a HashMap<OutPoint, (Hash384, UtxoRecord)>,
+    exclude_txid: Option<Hash384>,
+    prospective_height: u64,
+}
+
+impl<'a> ChainReadView for MempoolUtxoView<'a> {
+    fn manifest(&self) -> &ChainManifest {
+        self.base.manifest()
+    }
+    fn tip(&self) -> &TipInfo {
+        self.base.tip()
+    }
+    fn recent_timestamps(&self) -> Result<Vec<u64>, ConsensusError> {
+        self.base.recent_timestamps()
+    }
+    fn total_minted(&self) -> u128 {
+        self.base.total_minted()
+    }
+    fn total_burned(&self) -> u128 {
+        self.base.total_burned()
+    }
+    fn get_utxo(&self, op: &OutPoint) -> Result<Option<UtxoRecord>, ConsensusError> {
+        if let Some(&spender) = self.conflicts.get(op) {
+            if Some(spender) != self.exclude_txid {
+                return Ok(None);
+            }
+        }
+        if let Some((creator, rec)) = self.unconfirmed_utxos.get(op) {
+            if Some(*creator) != self.exclude_txid {
+                return Ok(Some(UtxoRecord {
+                    amount: rec.amount,
+                    owner: rec.owner,
+                    created_height: self.prospective_height,
+                    is_coinbase: false,
+                }));
+            }
+        }
+        self.base.get_utxo(op)
+    }
 }
 
 impl MempoolEntry {
@@ -258,6 +318,8 @@ pub struct Mempool {
     entries: BTreeMap<Hash384, MempoolEntry>,
     by_witness: HashMap<Hash384, Hash384>,
     conflicts: HashMap<OutPoint, Hash384>,
+    unconfirmed_utxos: HashMap<OutPoint, (Hash384, UtxoRecord)>,
+    children: HashMap<Hash384, Vec<Hash384>>,
     relay_budget: Option<(Instant, usize, usize)>,
     peer_rates: HashMap<[u8; 32], (Instant, usize)>,
     tracked_bytes: usize,
@@ -274,6 +336,8 @@ impl Mempool {
             entries: BTreeMap::new(),
             by_witness: HashMap::new(),
             conflicts: HashMap::new(),
+            unconfirmed_utxos: HashMap::new(),
+            children: HashMap::new(),
             relay_budget: None,
             peer_rates: HashMap::new(),
             tracked_bytes: 0,
@@ -378,13 +442,78 @@ impl Mempool {
             .filter(|(_, e)| now.saturating_duration_since(e.admitted_at) >= self.cfg.ttl)
             .map(|(k, _)| *k)
             .collect();
-        let n = expired.len();
         let tip_h = self.last_tip_height;
+        let mut removed = 0usize;
         for tid in expired {
-            self.remove_entry(&tid);
-            self.record_event(tid.to_hex(), "evicted", "ttl_expired", tip_h);
+            if self.entries.contains_key(&tid) {
+                removed += self
+                    .remove_entry_and_descendants(&tid, "evicted", "ttl_expired", tip_h)
+                    .len();
+            }
         }
-        n
+        removed
+    }
+
+    fn collect_ancestors(&self, direct_parents: &[Hash384]) -> HashSet<Hash384> {
+        let mut visited = HashSet::new();
+        let mut queue = VecDeque::new();
+        for &p in direct_parents {
+            if self.entries.contains_key(&p) && visited.insert(p) {
+                queue.push_back(p);
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            if let Some(entry) = self.entries.get(&cur) {
+                for &pp in &entry.parents {
+                    if self.entries.contains_key(&pp) && visited.insert(pp) {
+                        queue.push_back(pp);
+                    }
+                }
+            }
+        }
+        visited
+    }
+
+    fn collect_descendants(&self, root: &Hash384) -> HashSet<Hash384> {
+        let mut visited = HashSet::new();
+        let mut queue = VecDeque::new();
+        if let Some(ch) = self.children.get(root) {
+            for &c in ch {
+                if c != *root && self.entries.contains_key(&c) && visited.insert(c) {
+                    queue.push_back(c);
+                }
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            if let Some(ch) = self.children.get(&cur) {
+                for &c in ch {
+                    if c != *root && self.entries.contains_key(&c) && visited.insert(c) {
+                        queue.push_back(c);
+                    }
+                }
+            }
+        }
+        visited
+    }
+
+    fn insert_entry_indexed(&mut self, entry: MempoolEntry) {
+        let tid = entry.txid;
+        let wid = entry.witness_id;
+        for op in &entry.inputs {
+            self.conflicts.insert(*op, tid);
+        }
+        for (op, rec) in &entry.created {
+            self.unconfirmed_utxos.insert(*op, (tid, rec.clone()));
+        }
+        for &p in &entry.parents {
+            let list = self.children.entry(p).or_default();
+            if !list.contains(&tid) {
+                list.push(tid);
+            }
+        }
+        self.by_witness.insert(wid, tid);
+        self.tracked_bytes = self.tracked_bytes.saturating_add(entry.tracked_bytes);
+        self.entries.insert(tid, entry);
     }
 
     fn remove_entry(&mut self, tid: &Hash384) -> Option<MempoolEntry> {
@@ -395,8 +524,128 @@ impl Mempool {
                 self.conflicts.remove(op);
             }
         }
+        for (op, _) in &e.created {
+            if self.unconfirmed_utxos.get(op).map(|(c, _)| c) == Some(tid) {
+                self.unconfirmed_utxos.remove(op);
+            }
+        }
+        for p in &e.parents {
+            if let Some(list) = self.children.get_mut(p) {
+                list.retain(|c| c != tid);
+                if list.is_empty() {
+                    self.children.remove(p);
+                }
+            }
+        }
+        self.children.remove(tid);
         self.tracked_bytes = self.tracked_bytes.saturating_sub(e.tracked_bytes);
         Some(e)
+    }
+
+    fn remove_entry_and_descendants(
+        &mut self,
+        tid: &Hash384,
+        event: &str,
+        reason: &str,
+        tip_h: u64,
+    ) -> Vec<Hash384> {
+        let mut to_remove: Vec<Hash384> = self.collect_descendants(tid).into_iter().collect();
+        to_remove.sort_by(|a, b| a.0.cmp(&b.0));
+        to_remove.push(*tid);
+        let mut removed = Vec::new();
+        for id in to_remove {
+            if self.remove_entry(&id).is_some() {
+                self.record_event(id.to_hex(), event, reason, tip_h);
+                removed.push(id);
+            }
+        }
+        removed
+    }
+
+    /// Returns all mempool txids ordered strictly parents-before-children with `outranks` tie-break.
+    fn topological_order_ids(&self) -> Vec<Hash384> {
+        let mut remaining_parents: HashMap<Hash384, usize> =
+            HashMap::with_capacity(self.entries.len());
+        let mut ready: Vec<Hash384> = Vec::new();
+        for (&tid, e) in &self.entries {
+            let cnt = e.parents.iter().filter(|p| self.entries.contains_key(p)).count();
+            if cnt == 0 {
+                ready.push(tid);
+            } else {
+                remaining_parents.insert(tid, cnt);
+            }
+        }
+        let mut out = Vec::with_capacity(self.entries.len());
+        while !ready.is_empty() {
+            let mut best_idx = 0usize;
+            for i in 1..ready.len() {
+                let a = &self.entries[&ready[i]];
+                let b = &self.entries[&ready[best_idx]];
+                if a.outranks(b) {
+                    best_idx = i;
+                }
+            }
+            let tid = ready.swap_remove(best_idx);
+            out.push(tid);
+            if let Some(ch) = self.children.get(&tid) {
+                for &c in ch {
+                    if let Some(cnt) = remaining_parents.get_mut(&c) {
+                        *cnt = cnt.saturating_sub(1);
+                        if *cnt == 0 {
+                            remaining_parents.remove(&c);
+                            ready.push(c);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns whether `op` is currently spent by an admitted mempool transaction.
+    pub fn is_outpoint_spent(&self, op: &OutPoint) -> bool {
+        self.conflicts.contains_key(op)
+    }
+
+    /// Computes an owner's mempool spend/change delta at `prospective_height`:
+    /// - `spent`: outpoints currently consumed by mempool transactions belonging to `owner`.
+    /// - `unconfirmed`: unspent outputs created in the mempool for `owner` (stamped with `prospective_height`).
+    pub fn owner_mempool_delta(
+        &self,
+        owner: &Hash384,
+        prospective_height: u64,
+    ) -> (HashSet<OutPoint>, Vec<(OutPoint, UtxoRecord)>) {
+        let mut spent = HashSet::new();
+        for e in self.entries.values() {
+            for (op, rec) in &e.spent {
+                if rec.owner == *owner {
+                    spent.insert(*op);
+                }
+            }
+        }
+        let mut unconfirmed: Vec<(OutPoint, UtxoRecord)> = self
+            .unconfirmed_utxos
+            .iter()
+            .filter(|(op, (_, rec))| rec.owner == *owner && !self.conflicts.contains_key(op))
+            .map(|(op, (_, rec))| {
+                (
+                    *op,
+                    UtxoRecord {
+                        amount: rec.amount,
+                        owner: rec.owner,
+                        created_height: prospective_height,
+                        is_coinbase: false,
+                    },
+                )
+            })
+            .collect();
+        unconfirmed.sort_by(|a, b| {
+            a.0.txid
+                .0
+                .cmp(&b.0.txid.0)
+                .then_with(|| a.0.output_index.cmp(&b.0.output_index))
+        });
+        (spent, unconfirmed)
     }
 
     fn check_peer_rate(&mut self, peer: [u8; 32], now: Instant) -> Result<(), MempoolError> {
@@ -510,35 +759,175 @@ impl Mempool {
             }
         }
 
-        // First-seen conflict check (no-RBF v1) BEFORE expensive ML-DSA-44 verification!
+        // Detect conflicting spends and check Strict Fee-Bump Only RBF BEFORE expensive ML-DSA-44 verification!
+        let mut conflicting_txids: Vec<Hash384> = Vec::new();
         for inp in &nb.inputs {
             if let Some(&existing_txid) = self.conflicts.get(&inp.outpoint) {
-                self.record_event(
+                if !conflicting_txids.contains(&existing_txid) {
+                    conflicting_txids.push(existing_txid);
+                }
+            }
+        }
+        let mut replace_target: Option<Hash384> = None;
+        if !conflicting_txids.is_empty() {
+            let primary = conflicting_txids[0];
+            let reject_conflict = |mp: &mut Mempool, tid: Hash384, reason: &str, h: u64| {
+                mp.record_event(
                     tid.to_hex(),
                     "rejected",
-                    format!("conflict_no_rbf:{}", &existing_txid.to_hex()[..16]),
-                    view.tip().height,
+                    format!("conflict_no_rbf:{reason}:{}", &primary.to_hex()[..16]),
+                    h,
                 );
-                return Err(MempoolError::ConflictNoRbf { existing_txid });
+                Err(MempoolError::ConflictNoRbf {
+                    existing_txid: primary,
+                })
+            };
+            if conflicting_txids.len() != 1 {
+                return reject_conflict(self, tid, "multi_conflict", view.tip().height);
+            }
+            let Some(existing) = self.entries.get(&primary) else {
+                return reject_conflict(self, tid, "missing_existing", view.tip().height);
+            };
+            if self.children.get(&primary).is_some_and(|c| !c.is_empty()) {
+                return reject_conflict(self, tid, "has_children", view.tip().height);
+            }
+            let new_input_set: HashSet<OutPoint> = nb.inputs.iter().map(|i| i.outpoint).collect();
+            if !existing.inputs.iter().all(|op| new_input_set.contains(op)) {
+                return reject_conflict(self, tid, "inputs_dropped", view.tip().height);
+            }
+            if nb.burn != existing.burn {
+                return reject_conflict(self, tid, "burn_changed", view.tip().height);
+            }
+            // Strict recipient preservation: non-sender recipient outputs may never decrease.
+            let sender_owners: HashSet<Hash384> =
+                existing.spent.iter().map(|(_, rec)| rec.owner).collect();
+            let mut old_recip: HashMap<Hash384, u128> = HashMap::new();
+            let mut new_recip: HashMap<Hash384, u128> = HashMap::new();
+            if let TxBody::Normal(ref old_nb) = existing.tx.body {
+                for out in &old_nb.outputs {
+                    if !sender_owners.contains(&out.owner) {
+                        *old_recip.entry(out.owner).or_insert(0) += u128::from(out.amount);
+                    }
+                }
+            }
+            for out in &nb.outputs {
+                if !sender_owners.contains(&out.owner) {
+                    *new_recip.entry(out.owner).or_insert(0) += u128::from(out.amount);
+                }
+            }
+            if old_recip
+                .iter()
+                .any(|(owner, &amt)| new_recip.get(owner).copied().unwrap_or(0) < amt)
+            {
+                return reject_conflict(self, tid, "recipient_reduced", view.tip().height);
+            }
+            // Anti-spam fee bump: >= RBF_MIN_FEE_BUMP_PCT% (20%) absolute bump AND strictly higher fee rate.
+            let min_bump = (existing.fee / (100 / RBF_MIN_FEE_BUMP_PCT))
+                .max(upow_primitives::minimum_fee(raw.len()))
+                .max(1);
+            let min_required_fee = existing.fee.saturating_add(min_bump);
+            let new_rate_lhs =
+                u128::from(nb.fee) * u128::from(existing.raw_bytes.len().max(1) as u64);
+            let old_rate_rhs =
+                u128::from(existing.fee) * u128::from(raw.len().max(1) as u64);
+            if nb.fee < min_required_fee || new_rate_lhs <= old_rate_rhs {
+                return reject_conflict(self, tid, "insufficient_bump", view.tip().height);
+            }
+            replace_target = Some(primary);
+        }
+
+        // Identify direct in-mempool parents (unconfirmed outputs spent by this transaction).
+        let mut parents: Vec<Hash384> = Vec::new();
+        for inp in &nb.inputs {
+            if let Some(&(parent_tid, _)) = self.unconfirmed_utxos.get(&inp.outpoint) {
+                if Some(parent_tid) != replace_target && !parents.contains(&parent_tid) {
+                    parents.push(parent_tid);
+                }
             }
         }
 
-        // Shared single-source consensus validation (confirmed-only at prospective tip.height + 1).
+        // Enforce bounded unconfirmed ancestor & descendant package limits BEFORE ML-DSA-44 verification!
+        let ancestors = self.collect_ancestors(&parents);
+        if ancestors.len().saturating_add(1) > MAX_ANCESTOR_COUNT {
+            let reason = format!(
+                "ancestor count {} exceeds {}",
+                ancestors.len().saturating_add(1),
+                MAX_ANCESTOR_COUNT
+            );
+            self.record_event(tid.to_hex(), "rejected", format!("package_limit:{reason}"), view.tip().height);
+            return Err(MempoolError::PackageLimitExceeded(reason));
+        }
+        let anc_bytes: usize = ancestors
+            .iter()
+            .filter_map(|id| self.entries.get(id).map(|e| e.raw_bytes.len()))
+            .sum();
+        if anc_bytes.saturating_add(raw.len()) > MAX_PACKAGE_BYTES {
+            let reason = format!(
+                "ancestor package bytes {} exceeds {}",
+                anc_bytes.saturating_add(raw.len()),
+                MAX_PACKAGE_BYTES
+            );
+            self.record_event(tid.to_hex(), "rejected", format!("package_limit:{reason}"), view.tip().height);
+            return Err(MempoolError::PackageLimitExceeded(reason));
+        }
+        for anc_id in &ancestors {
+            let mut desc = self.collect_descendants(anc_id);
+            if let Some(rt) = replace_target {
+                desc.remove(&rt);
+            }
+            // Inclusive descendant package = {anc_id} U desc U {candidate}.
+            let desc_count = desc.len().saturating_add(2);
+            if desc_count > MAX_DESCENDANT_COUNT {
+                let reason = format!(
+                    "descendant count {desc_count} exceeds {MAX_DESCENDANT_COUNT}"
+                );
+                self.record_event(tid.to_hex(), "rejected", format!("package_limit:{reason}"), view.tip().height);
+                return Err(MempoolError::PackageLimitExceeded(reason));
+            }
+            let desc_bytes: usize = self
+                .entries
+                .get(anc_id)
+                .map_or(0, |e| e.raw_bytes.len())
+                .saturating_add(
+                    desc.iter()
+                        .filter_map(|id| self.entries.get(id).map(|e| e.raw_bytes.len()))
+                        .sum(),
+                )
+                .saturating_add(raw.len());
+            if desc_bytes > MAX_PACKAGE_BYTES {
+                let reason = format!(
+                    "descendant package bytes {desc_bytes} exceeds {MAX_PACKAGE_BYTES}"
+                );
+                self.record_event(tid.to_hex(), "rejected", format!("package_limit:{reason}"), view.tip().height);
+                return Err(MempoolError::PackageLimitExceeded(reason));
+            }
+        }
+
+        // Shared single-source consensus validation over MempoolUtxoView at prospective tip.height + 1.
         let spend_height = view
             .tip()
             .height
             .checked_add(1)
             .ok_or(ConsensusError::AmountOverflow)?;
-        let validated = match validate_normal_tx_against_view(view, &tx, spend_height) {
-            Ok(v) => v,
-            Err(e) => {
-                self.record_event(
-                    tid.to_hex(),
-                    "rejected",
-                    format!("consensus:{e}"),
-                    view.tip().height,
-                );
-                return Err(MempoolError::Consensus(e));
+        let validated = {
+            let mp_view = MempoolUtxoView {
+                base: view,
+                conflicts: &self.conflicts,
+                unconfirmed_utxos: &self.unconfirmed_utxos,
+                exclude_txid: replace_target,
+                prospective_height: spend_height,
+            };
+            match validate_normal_tx_against_view(&mp_view, &tx, spend_height) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.record_event(
+                        tid.to_hex(),
+                        "rejected",
+                        format!("consensus:{e}"),
+                        view.tip().height,
+                    );
+                    return Err(MempoolError::Consensus(e));
+                }
             }
         };
 
@@ -559,6 +948,9 @@ impl Mempool {
             fee: validated.fee,
             burn: validated.burn,
             inputs,
+            spent: validated.spent,
+            created: validated.created,
+            parents,
             input_count,
             output_count,
             auth_group_count,
@@ -569,24 +961,55 @@ impl Mempool {
             admitted_height: view.tip().height,
         };
 
-        // Decide all victims before mutating the pool. A failed bid must never
-        // evict cheaper payments when the remaining space would still be too small.
-        let mut victims = Vec::new();
-        let mut bytes = self.tracked_bytes.saturating_add(candidate.tracked_bytes);
-        let mut count = self.entries.len() + 1;
+        // Decide all victims before mutating the pool. Never evict ancestors or replace_target;
+        // account for bytes/count freed by replace_target and by any evicted victim's descendants.
+        let replaced_tracked = replace_target
+            .and_then(|rt| self.entries.get(&rt).map(|e| e.tracked_bytes))
+            .unwrap_or(0);
+        let replaced_count = usize::from(replace_target.is_some());
+        let mut protected = ancestors;
+        if let Some(rt) = replace_target {
+            protected.insert(rt);
+        }
+        let mut victims: Vec<Hash384> = Vec::new();
+        let mut planned_removed: HashSet<Hash384> = HashSet::new();
+        let mut bytes = self
+            .tracked_bytes
+            .saturating_sub(replaced_tracked)
+            .saturating_add(candidate.tracked_bytes);
+        let mut count = self.entries.len().saturating_sub(replaced_count) + 1;
         if count > self.cfg.max_tx_count || bytes > self.cfg.max_bytes {
             let mut ranked: Vec<_> = self.entries.values().collect();
-            ranked.sort_unstable_by(|a,b| {
-                if a.txid == b.txid { std::cmp::Ordering::Equal }
-                else if a.outranks(b) { std::cmp::Ordering::Greater }
-                else { std::cmp::Ordering::Less }
+            ranked.sort_unstable_by(|a, b| {
+                if a.txid == b.txid {
+                    std::cmp::Ordering::Equal
+                } else if a.outranks(b) {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Less
+                }
             });
             for entry in ranked {
-                if !candidate.outranks(entry) { break; }
+                if protected.contains(&entry.txid) || planned_removed.contains(&entry.txid) {
+                    continue;
+                }
+                if !candidate.outranks(entry) {
+                    break;
+                }
+                let mut group = self.collect_descendants(&entry.txid);
+                group.insert(entry.txid);
                 victims.push(entry.txid);
-                count -= 1;
-                bytes = bytes.saturating_sub(entry.tracked_bytes);
-                if count <= self.cfg.max_tx_count && bytes <= self.cfg.max_bytes { break; }
+                for id in group {
+                    if planned_removed.insert(id) {
+                        if let Some(re) = self.entries.get(&id) {
+                            count = count.saturating_sub(1);
+                            bytes = bytes.saturating_sub(re.tracked_bytes);
+                        }
+                    }
+                }
+                if count <= self.cfg.max_tx_count && bytes <= self.cfg.max_bytes {
+                    break;
+                }
             }
             if count > self.cfg.max_tx_count || bytes > self.cfg.max_bytes {
                 self.record_event(tid.to_hex(), "rejected", "mempool_full", view.tip().height);
@@ -594,11 +1017,22 @@ impl Mempool {
             }
         }
         let mut evicted_txids = Vec::new();
+        if let Some(old_tid) = replace_target {
+            if self.remove_entry(&old_tid).is_some() {
+                let id = old_tid.to_hex();
+                self.record_event(id.clone(), "replaced", "rbf_fee_bump", view.tip().height);
+                evicted_txids.push(id);
+            }
+        }
         for victim in victims {
-            self.remove_entry(&victim);
-            let id = victim.to_hex();
-            self.record_event(id.clone(), "evicted", "fee_eviction", view.tip().height);
-            evicted_txids.push(id);
+            for removed_id in self.remove_entry_and_descendants(
+                &victim,
+                "evicted",
+                "fee_eviction",
+                view.tip().height,
+            ) {
+                evicted_txids.push(removed_id.to_hex());
+            }
         }
 
         let receipt = AdmitReceipt {
@@ -611,12 +1045,7 @@ impl Mempool {
             tip_height: view.tip().height,
             evicted_txids,
         };
-        for op in &candidate.inputs {
-            self.conflicts.insert(*op, tid);
-        }
-        self.by_witness.insert(wid, tid);
-        self.tracked_bytes = self.tracked_bytes.saturating_add(candidate.tracked_bytes);
-        self.entries.insert(tid, candidate);
+        self.insert_entry_indexed(candidate);
         self.last_tip_id = view.tip().block_id;
         self.last_tip_height = view.tip().height;
         self.record_event(tid.to_hex(), "admitted", "ok", view.tip().height);
@@ -624,8 +1053,9 @@ impl Mempool {
     }
 
     /// Reconciles mempool after a newly committed active tip or reorg.
-    /// - Revalidates every existing entry against the new confirmed `ChainReadView` (handles
-    ///   confirmations, conflicts, maturity changes, AND `created_height` signature invalidation!).
+    /// - Drains and revalidates entries strictly in topological parent-before-child order against
+    ///   the new confirmed `ChainReadView` + already-kept mempool overlay (handles confirmations,
+    ///   conflicts, maturity changes, AND `created_height` signature shifts on unmined parents!).
     /// - Optionally attempts to requeue `detached_txs` (normal txs only; coinbase skipped).
     pub fn on_new_tip_committed(
         &mut self,
@@ -641,33 +1071,78 @@ impl Mempool {
         };
 
         let tip_h = view.tip().height;
-        let existing_ids: Vec<Hash384> = self.entries.keys().copied().collect();
-        for tid in existing_ids {
-            let err_opt = if let Some(entry) = self.entries.get(&tid) {
-                validate_normal_tx_against_view(view, &entry.tx, spend_height).err()
-            } else {
-                None
+        let topo_ids = self.topological_order_ids();
+        let mut drained = std::mem::take(&mut self.entries);
+        self.by_witness.clear();
+        self.conflicts.clear();
+        self.unconfirmed_utxos.clear();
+        self.children.clear();
+        self.tracked_bytes = 0;
+
+        let mut failed_parents: HashSet<Hash384> = HashSet::new();
+        for tid in topo_ids {
+            let Some(mut entry) = drained.remove(&tid) else {
+                continue;
             };
-            if let Some(err) = err_opt {
-                self.remove_entry(&tid);
-                let reason = match err {
-                    ConsensusError::MissingInput => "confirmed_or_spent",
-                    other => {
-                        self.record_event(
-                            tid.to_hex(),
-                            "evicted",
-                            format!("reorg_invalid:{other}"),
-                            tip_h,
-                        );
-                        stats.removed_confirmed_or_invalid += 1;
-                        continue;
-                    }
+            let had_unconfirmed_parents = !entry.parents.is_empty();
+            let parent_failed = entry.parents.iter().any(|p| failed_parents.contains(p));
+            let res = {
+                let mp_view = MempoolUtxoView {
+                    base: view,
+                    conflicts: &self.conflicts,
+                    unconfirmed_utxos: &self.unconfirmed_utxos,
+                    exclude_txid: None,
+                    prospective_height: spend_height,
                 };
-                self.record_event(tid.to_hex(), "confirmed", reason, tip_h);
-                stats.removed_confirmed_or_invalid += 1;
-            } else if let Some(entry) = self.entries.get_mut(&tid) {
-                entry.admitted_tip = view.tip().block_id;
-                entry.admitted_height = tip_h;
+                validate_normal_tx_against_view(&mp_view, &entry.tx, spend_height)
+            };
+            match res {
+                Ok(validated) => {
+                    let mut new_parents = Vec::new();
+                    for (op, _) in &validated.spent {
+                        if let Some(&(parent_tid, _)) = self.unconfirmed_utxos.get(op) {
+                            if !new_parents.contains(&parent_tid) {
+                                new_parents.push(parent_tid);
+                            }
+                        }
+                    }
+                    entry.parents = new_parents;
+                    entry.spent = validated.spent;
+                    entry.created = validated.created;
+                    entry.admitted_tip = view.tip().block_id;
+                    entry.admitted_height = tip_h;
+                    self.insert_entry_indexed(entry);
+                }
+                Err(err) => {
+                    match err {
+                        ConsensusError::MissingInput if !parent_failed => {
+                            self.record_event(tid.to_hex(), "confirmed", "confirmed_or_spent", tip_h);
+                        }
+                        ConsensusError::MissingInput => {
+                            failed_parents.insert(tid);
+                            self.record_event(tid.to_hex(), "evicted", "parent_invalidated", tip_h);
+                        }
+                        ConsensusError::InvalidSignature if had_unconfirmed_parents => {
+                            failed_parents.insert(tid);
+                            self.record_event(
+                                tid.to_hex(),
+                                "evicted",
+                                "unconfirmed_parent_height_shifted",
+                                tip_h,
+                            );
+                        }
+                        other => {
+                            failed_parents.insert(tid);
+                            self.record_event(
+                                tid.to_hex(),
+                                "evicted",
+                                format!("reorg_invalid:{other}"),
+                                tip_h,
+                            );
+                        }
+                    }
+                    stats.removed_confirmed_or_invalid += 1;
+                }
             }
         }
 
@@ -724,7 +1199,10 @@ impl Mempool {
         buf.extend_from_slice(MAGIC);
         let mut count: u32 = 0;
         buf.extend_from_slice(&0u32.to_le_bytes());
-        for entry in self.entries.values() {
+        for tid in self.topological_order_ids() {
+            let Some(entry) = self.entries.get(&tid) else {
+                continue;
+            };
             let raw = match entry.tx.encode_framed() {
                 Ok(r) => r,
                 Err(_) => continue,
@@ -812,35 +1290,44 @@ impl Mempool {
         .0
     }
 
-    /// Builds a valid local mining block template and returns exact `TemplateCapacityReport`.
-    /// Capacity skips NEVER evict the skipped transaction; lower-ranked fitting txs are still considered.
-    pub fn build_mining_template_with_report(
+    /// Selects mempool entries strictly parent-before-child using Kahn's algorithm with `outranks`
+    /// tie-breaking, respecting all 5 consensus block caps. Skipped parents never unlock their children.
+    fn select_topological_entries(
         &self,
-        view: &dyn ChainReadView,
-        recent_timestamps: &[u64],
-        miner_owner: Hash384,
-        extra_nonce: u64,
-        timestamp: u64,
-    ) -> (Block, TemplateCapacityReport) {
-        let mut ordered: Vec<&MempoolEntry> = self.entries.values().collect();
-        ordered.sort_by(|a, b| {
-            if a.txid == b.txid {
-                std::cmp::Ordering::Equal
-            } else if a.outranks(b) {
-                std::cmp::Ordering::Less
+        base_bytes: usize,
+        base_outputs: usize,
+    ) -> (Vec<Transaction>, TemplateCapacityReport, u64) {
+        let mut remaining_parents: HashMap<Hash384, usize> =
+            HashMap::with_capacity(self.entries.len());
+        let mut ready: Vec<Hash384> = Vec::new();
+        for (&tid, e) in &self.entries {
+            let cnt = e.parents.iter().filter(|p| self.entries.contains_key(p)).count();
+            if cnt == 0 {
+                ready.push(tid);
             } else {
-                std::cmp::Ordering::Greater
+                remaining_parents.insert(tid, cnt);
             }
-        });
+        }
 
         let mut selected = Vec::new();
-        let mut bytes_used = exact_block_base_bytes(1);
+        let mut bytes_used = base_bytes;
         let mut inputs_used = 0usize;
-        let mut outputs_used = 1usize; // coinbase output
+        let mut outputs_used = base_outputs;
         let mut groups_used = 0usize;
+        let mut selected_fees = 0u64;
         let mut report = TemplateCapacityReport::default();
 
-        for e in ordered {
+        while !ready.is_empty() {
+            let mut best_idx = 0usize;
+            for i in 1..ready.len() {
+                let a = &self.entries[&ready[i]];
+                let b = &self.entries[&ready[best_idx]];
+                if a.outranks(b) {
+                    best_idx = i;
+                }
+            }
+            let tid = ready.swap_remove(best_idx);
+            let e = &self.entries[&tid];
             let cap_tx = selected.len() >= MAX_NORMAL_TX_PER_BLOCK;
             let cap_bytes = bytes_used.saturating_add(e.raw_bytes.len()) > MAX_BLOCK_BYTES;
             let cap_in = inputs_used.saturating_add(e.input_count) > MAX_INPUTS_PER_BLOCK;
@@ -884,6 +1371,7 @@ impl Mempool {
                     }
                     .to_string();
                 }
+                // Do NOT unlock children when a parent does not fit in this block.
                 continue;
             }
             // Note: `e.raw_bytes` is already canonical framed tx encoding (no extra +4 prefix in Block::encode!).
@@ -891,7 +1379,20 @@ impl Mempool {
             inputs_used = inputs_used.saturating_add(e.input_count);
             outputs_used = outputs_used.saturating_add(e.output_count);
             groups_used = groups_used.saturating_add(e.auth_group_count);
+            selected_fees = selected_fees.saturating_add(e.fee);
             selected.push(e.tx.clone());
+
+            if let Some(ch) = self.children.get(&tid) {
+                for &c in ch {
+                    if let Some(cnt) = remaining_parents.get_mut(&c) {
+                        *cnt = cnt.saturating_sub(1);
+                        if *cnt == 0 {
+                            remaining_parents.remove(&c);
+                            ready.push(c);
+                        }
+                    }
+                }
+            }
         }
 
         report.bytes_used = bytes_used;
@@ -907,7 +1408,21 @@ impl Mempool {
         if report.first_limiting_resource.is_empty() {
             report.first_limiting_resource = "none".to_string();
         }
+        (selected, report, selected_fees)
+    }
 
+    /// Builds a valid local mining block template and returns exact `TemplateCapacityReport`.
+    /// Capacity skips NEVER evict the skipped transaction; lower-ranked fitting txs are still considered.
+    pub fn build_mining_template_with_report(
+        &self,
+        view: &dyn ChainReadView,
+        recent_timestamps: &[u64],
+        miner_owner: Hash384,
+        extra_nonce: u64,
+        timestamp: u64,
+    ) -> (Block, TemplateCapacityReport) {
+        let (selected, report, _fees) =
+            self.select_topological_entries(exact_block_base_bytes(1), 1);
         let blk = build_block_template_from_view(
             view,
             recent_timestamps,
@@ -953,17 +1468,6 @@ impl Mempool {
         extra_nonce: u64,
         timestamp: u64,
     ) -> Block {
-        let mut ordered: Vec<&MempoolEntry> = self.entries.values().collect();
-        ordered.sort_by(|a, b| {
-            if a.txid == b.txid {
-                std::cmp::Ordering::Equal
-            } else if a.outranks(b) {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Greater
-            }
-        });
-
         let mut unique_owners = std::collections::BTreeSet::new();
         for &(owner, weight) in payouts {
             if weight > 0 {
@@ -971,32 +1475,8 @@ impl Mempool {
             }
         }
         let payout_count = unique_owners.len().clamp(1, MAX_COINBASE_OUTPUTS);
-
-        let mut selected = Vec::new();
-        // Exact canonical base block size (no hardcoded 1024 reserve, no +4 double count).
-        let mut bytes_used = exact_block_base_bytes(payout_count);
-        let mut inputs_used = 0usize;
-        let mut outputs_used = payout_count;
-        let mut groups_used = 0usize;
-        let mut selected_fees = 0u64;
-        for e in ordered {
-            if selected.len() >= MAX_NORMAL_TX_PER_BLOCK {
-                break;
-            }
-            if bytes_used.saturating_add(e.raw_bytes.len()) > MAX_BLOCK_BYTES
-                || inputs_used.saturating_add(e.input_count) > MAX_INPUTS_PER_BLOCK
-                || outputs_used.saturating_add(e.output_count) > MAX_OUTPUTS_PER_BLOCK
-                || groups_used.saturating_add(e.auth_group_count) > MAX_AUTH_GROUPS_PER_BLOCK
-            {
-                continue;
-            }
-            bytes_used = bytes_used.saturating_add(e.raw_bytes.len());
-            inputs_used = inputs_used.saturating_add(e.input_count);
-            outputs_used = outputs_used.saturating_add(e.output_count);
-            groups_used = groups_used.saturating_add(e.auth_group_count);
-            selected_fees = selected_fees.saturating_add(e.fee);
-            selected.push(e.tx.clone());
-        }
+        let (selected, _report, selected_fees) =
+            self.select_topological_entries(exact_block_base_bytes(payout_count), payout_count);
 
         let height = view.tip().height.saturating_add(1);
         let total = block_subsidy(height).saturating_add(selected_fees);

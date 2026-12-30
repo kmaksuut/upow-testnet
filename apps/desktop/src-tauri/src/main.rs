@@ -649,7 +649,7 @@ async fn compute_max_transfer(
 ) -> Result<upow_wallet::MaxTransferEstimate, String> {
     let cfg = current_cfg(&state).await?;
     let sender = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim()).map_err(|e| e.to_string())?;
-    let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_all_owner_utxos(cfg.api_addr, sender).await?;
+    let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_spendable_owner_utxos(cfg.api_addr, sender).await?;
     let (policy_num, policy_den) = adapter::fetch_mempool_fee_policy(cfg.api_addr).await;
     let plan_intent = if intent == "burn" { upow_wallet::PlanIntent::Burn } else { upow_wallet::PlanIntent::Send };
     upow_wallet::compute_max_plan(tip_h, &utxos, sender, plan_intent, None, policy_num, policy_den).map_err(|e| e.to_string())
@@ -670,7 +670,7 @@ async fn prepare_multi_send_plan(
         let amt = upow_wallet::parse_upow_atomic_locale(&amt_s, loc).map_err(|e| e.to_string())?;
         parsed.push((addr, amt));
     }
-    let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_all_owner_utxos(cfg.api_addr, sender).await?;
+    let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_spendable_owner_utxos(cfg.api_addr, sender).await?;
     let (policy_num, policy_den) = adapter::fetch_mempool_fee_policy(cfg.api_addr).await;
     let plan = upow_wallet::prepare_plan_v2(
         upow_wallet::AddressNetwork::active(),
@@ -700,7 +700,7 @@ async fn prepare_burn_plan(
     let sender = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim()).map_err(|e| e.to_string())?;
     let loc = if locale.as_deref() == Some("tr") { upow_wallet::AmountLocale::Tr } else { upow_wallet::AmountLocale::En };
     let burn_u = upow_wallet::parse_upow_atomic_locale(&burn_amount, loc).map_err(|e| e.to_string())?;
-    let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_all_owner_utxos(cfg.api_addr, sender).await?;
+    let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_spendable_owner_utxos(cfg.api_addr, sender).await?;
     let (policy_num, policy_den) = adapter::fetch_mempool_fee_policy(cfg.api_addr).await;
     let plan = upow_wallet::prepare_plan_v2(
         upow_wallet::AddressNetwork::active(),
@@ -728,7 +728,7 @@ async fn simulate_transfer_plan(
     let cfg = current_cfg(&state).await?;
     let sender = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim()).map_err(|e| e.to_string())?;
     let plan: upow_wallet::UnsignedTransferPlan = serde_json::from_str(&plan_json).map_err(|e| e.to_string())?;
-    let (_tip_id, _tip_h, _sv, utxos) = adapter::fetch_all_owner_utxos(cfg.api_addr, sender).await?;
+    let (_tip_id, _tip_h, _sv, utxos) = adapter::fetch_spendable_owner_utxos(cfg.api_addr, sender).await?;
     let (policy_num, policy_den) = adapter::fetch_mempool_fee_policy(cfg.api_addr).await;
     Ok(upow_wallet::simulate_plan(&plan, &utxos, policy_num, policy_den))
 }

@@ -333,8 +333,10 @@ fn fetch_all_owner_utxos(
     api_addr: SocketAddr,
     owner_hex: &str,
     owner: Hash384,
+    include_mempool: bool,
 ) -> Result<OwnerUtxoSnapshot, String> {
     verify_api_network(api_addr)?;
+    let mp_qs = if include_mempool { "&include_mempool=true" } else { "" };
     'retry: for _attempt in 0..3 {
         let mut cursor: Option<String> = None;
         let mut pinned_tip: Option<Hash384> = None;
@@ -343,8 +345,8 @@ fn fetch_all_owner_utxos(
 
         loop {
             let path = match &cursor {
-                None => format!("/v1/owners/{owner_hex}/utxos?limit=256"),
-                Some(c) => format!("/v1/owners/{owner_hex}/utxos?limit=256&cursor={c}"),
+                None => format!("/v1/owners/{owner_hex}/utxos?limit=256{mp_qs}"),
+                Some(c) => format!("/v1/owners/{owner_hex}/utxos?limit=256&cursor={c}{mp_qs}"),
             };
             let (code, body) = http_request_loopback(api_addr, "GET", &path, None, None, b"")?;
             if code == 409 {
@@ -463,7 +465,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             }
             let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
             let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
-            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
+            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner, false)?;
             let bal = compute_balance(snap.tip_id, snap.tip_height, &snap.utxos);
             println!(
                 "tip_height={} state_version={} total={} mature={} immature={} utxo_count={}",
@@ -499,7 +501,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             }
             let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
             let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
-            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
+            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner, true)?;
             let plan = if let Some(fee) = explicit_fee {
                 prepare_transfer_plan(
                     net,
@@ -582,7 +584,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             }
             let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
             let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
-            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
+            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner, true)?;
             let plan = prepare_plan_v2(
                 net,
                 Hash256(ACTIVE_CHAIN_ID_BYTES),
@@ -627,7 +629,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             }
             let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
             let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
-            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
+            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner, true)?;
             let plan = prepare_plan_v2(
                 net,
                 Hash256(ACTIVE_CHAIN_ID_BYTES),
@@ -665,7 +667,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             let plan_bytes = std::fs::read(&plan_path).map_err(|e| e.to_string())?;
             let plan: UnsignedTransferPlan =
                 serde_json::from_slice(&plan_bytes).map_err(|e| e.to_string())?;
-            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner)?;
+            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner, true)?;
             let report = simulate_plan(&plan, &snap.utxos, 1, 4096);
             println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
             Ok(())
