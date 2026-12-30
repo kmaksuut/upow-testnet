@@ -206,6 +206,28 @@ def main() -> int:
     replay = replay_101_headers(Path(csv_arg)) if csv_arg else None
     if replay:
         print("=== Header Replay ===", json.dumps(replay))
+    spec_path = Path(__file__).resolve().parents[1] / "docs" / "economics-spec.json"
+    if spec_path.exists():
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        assert spec["schema"] == "upow-economics-spec-v1"
+        assert spec["network"] == "UPOW-TESTNET-2"
+        assert spec["target_block_spacing_secs"] == TARGET_SPACING
+        assert spec["era_blocks"] == ERA
+        assert spec["coin_atomic_units"] == COIN
+        assert spec["daa"]["half_life_secs"] == HALF_LIFE_SECS
+        assert spec["daa"]["max_mtp_step_secs"] == MAX_MTP_STEP_SECS
+        assert spec["daa"]["initial_expected_attempts"] == INITIAL_EXPECTED_TRIALS
+        eras = {e["era"]: e for e in spec["eras"]}
+        assert eras[0]["subsidy_upow"] == 0
+        for idx, reward_upow in enumerate(REWARDS_UPOW, start=1):
+            assert eras[idx]["subsidy_upow"] == reward_upow
+            assert eras[idx]["start_height"] == (idx - 1) * ERA + 1
+            assert eras[idx]["end_height"] == idx * ERA
+        assert eras[7]["subsidy_upow"] == TAIL_UPOW
+        assert eras[7]["start_height"] == TAIL_START
+        assert eras[7]["end_height"] is None
+        assert eras[6]["cumulative_gross_end_upow"] == 775_791_000
+        print("ECONOMICS_SPEC_MATCH=OK")
     print("VERIFY_DAA_AND_EMISSION_OK")
     return 0
 

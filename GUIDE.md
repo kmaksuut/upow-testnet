@@ -1,10 +1,10 @@
-# U-PoW 1.0.4 Integration & Operator Guide
+# U-PoW (`UPOW-TESTNET-2`) Integration & Operator Guide
 
 ## 1. Network Identity (`UPOW-TESTNET-2`)
 
 - **Network**: `UPOW-TESTNET-2` (Testnet only; no real-money value; Mainnet is not launched)
-- **Downloads**: [U-PoW 1.0.4 · Testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.4) (always use the explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` downloads are incompatible with `UPOW-TESTNET-2`; `1.0.4` upgrades `1.0.2`/`1.0.3` in place with zero chain reset)
-- **Version**: `1.0.4` (wire protocol version remains `1`; P2P magic `UPT2`; consensus compatible with `1.0.2` and `1.0.3`)
+- **Downloads**: [U-PoW `v1.0.4` · historical testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.4) (always use an explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` are incompatible with `UPOW-TESTNET-2`)
+- **Branch Version**: `1.0.5-dev` (wire protocol version remains `1`; P2P magic `UPT2`; consensus compatible with `1.0.2`–`1.0.4`)
 - **AI & Agent Discovery**: `/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/agent-card.json`, `/.well-known/ai-plugin.json`, `/sitemap.xml`, `/robots.txt`, and `Accept: text/markdown` on core routes.
 - **Chain ID**: `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf`
 - **Genesis ID**: `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6`
@@ -52,7 +52,7 @@ Only user-authorized foreground CPU mining is supported. Never enable automatic 
 
 - **Standalone CLI v2 wallet commands** (`1.0.3`): `upow-cli wallet prepare-multi-send --wallet-file wallet.json --api http://127.0.0.1:14202 --recipient ut21...:1.5 --out-plan plan.json`, `upow-cli wallet prepare-burn --wallet-file wallet.json --api http://127.0.0.1:14202 --amount 0.5 --out-plan burn.json`, and `upow-cli wallet simulate --wallet-file wallet.json --api http://127.0.0.1:14202 --plan plan.json`.
 - **Monochrome whitepaper & reports**: `docs/whitepaper/upow-whitepaper-1.0.3.pdf` (rebuilt via `python docs/whitepaper/build_whitepaper.py`), `LIVE-HEALTH.md`, `DEFENSIVE-CHECKS.md`, and `RELEASE-READINESS.md`.
-- **Public gateway routes** (behind TLS reverse proxy): `GET /api/pilot-status`, `GET /api/network/hashrate`, `GET /api/wallet/{owner}/summary`, `GET /api/wallet/{owner}/utxos`, `GET /api/tx/{txid}`, `POST /api/tx/submit-signed`, `POST /api/work/lease`, `POST /api/work/submit`.
+- **Public gateway routes** (served by `scripts/upow-gateway.py` with `scripts/pilot-gateway.py` compatibility wrapper behind TLS reverse proxy): `GET /api/status` (canonical; `/api/pilot-status` preserved as compatibility alias), `GET /api/network/hashrate`, `GET /api/wallet/{owner}/summary`, `GET /api/wallet/{owner}/utxos`, `GET /api/tx/{txid}`, `POST /api/tx/submit-signed`, `POST /api/work/lease`, `POST /api/work/submit`.
 - **Browser work routes** (Explorer same-origin only, no wildcard CORS): `POST /api/browser-work/lease`, `POST /api/browser-work/submit`, `GET /api/browser-work/status`.
 - **Loopback node API** (`127.0.0.1:14202` only — never expose directly to the internet): `/v1/status`, `/v1/network/hashrate`, `/v1/blocks/recent`, `/v1/owners/{owner}/utxos`, `/v1/owners/{owner}/activity`, `/v1/tx/{txid}/status`, `/v1/tx/submit`.
 
@@ -80,4 +80,4 @@ upow-cli repair-headers --data-dir /path/to/upow-testnet-2/chain
 
 ## 8. Formal Proofs & Verification Status
 
-Selected Lean 4 files under `formal/` were updated for `DAA-03-6H` and `smooth-6y-annual`, but the local host `elan` toolchains (`v4.32.0`, `v4.32.1`, `v4.37.1`) were missing core `.olean` files. Consequently, **no machine-checked Lean build claim is made for 1.0.2**. Cross-language bit-exact verification between Python (`scripts/verify_daa_and_emission.py`) and Rust (`upow-consensus`) covers the active DAA-03-6H and emission integer logic.
+Authoritative Lean 4 models live under `formal/UPOW/` (zero `sorry`, `admit`, or custom `axiom` declarations), reconciled against `docs/economics-spec.json` and `scripts/verify_daa_and_emission.py`. See the external engineering deliverables (`proof-matrix.md` and `status-matrix.md`) for clean-build verification status on the build host. Cross-language bit-exact verification between Python (`scripts/verify_daa_and_emission.py`) and Rust (`upow-consensus`) covers active DAA-03-6H and emission integer logic.
