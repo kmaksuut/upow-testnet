@@ -53,7 +53,10 @@ theorem startup_age_zero : referenceAge 0 = 0 ∧ referenceAge 1 = 0 ∧ referen
 
 theorem age_linear_after_warmup (h : Nat) (hh : 12 ≤ h) : referenceAge h = h - 7 := by
   unfold referenceAge
-  split_ifs <;> omega
+  have hnot : ¬ h ≤ 2 := by omega
+  simp only [hnot, ite_false]
+  change (h - 2) - min ((h - 2) / 2) 5 = h - 7
+  omega
 
 theorem genesis_idle_excluded (prev : DaaClock) (mtp : Nat) :
     (advanceClock 1 prev mtp).elapsedSecs = 0 := by
@@ -73,14 +76,13 @@ theorem clock_step_bounded (height : Nat) (hh : 2 ≤ height) (prev : DaaClock) 
   have h0 : height ≠ 0 := by omega
   have h1 : height ≠ 1 := by omega
   simp [h0, h1]
-  omega
 
 theorem clamp_in_bounds (raw : Nat) : 1 ≤ clampTarget raw ∧ clampTarget raw ≤ POW_LIMIT := by
   unfold clampTarget
   split_ifs with hz
   · decide
   · constructor
-    · omega
+    · exact Nat.le_min.mpr ⟨by omega, by unfold POW_LIMIT; decide⟩
     · exact Nat.min_le_right raw POW_LIMIT
 
 end UPOW.Ledger.Daa03
