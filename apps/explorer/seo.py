@@ -6,7 +6,10 @@ import html
 import json
 import os
 import re
-import tomllib
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # Python 3.10 fallback (e.g. Ubuntu 22.04)
+    tomllib = None  # type: ignore[assignment]
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +20,19 @@ def load_workspace_version() -> str:
     """Load the authoritative workspace package version from root Cargo.toml."""
     cargo_toml = REPO_ROOT / "Cargo.toml"
     try:
-        with cargo_toml.open("rb") as fh:
-            data = tomllib.load(fh)
-        ver = data.get("workspace", {}).get("package", {}).get("version")
-        if isinstance(ver, str) and ver.strip():
-            return ver.strip()
+        if tomllib is not None:
+            with cargo_toml.open("rb") as fh:
+                data = tomllib.load(fh)
+            ver = data.get("workspace", {}).get("package", {}).get("version")
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+        text = cargo_toml.read_text(encoding="utf-8")
+        m = re.search(
+            r"(?ms)^\[workspace\.package\].*?^version\s*=\s*\"([^\"]+)\"",
+            text,
+        )
+        if m and m.group(1).strip():
+            return m.group(1).strip()
     except OSError:
         pass
     return "0.0.0"
