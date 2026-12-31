@@ -1795,11 +1795,45 @@ async fn check_update_manifest(
         });
     }
     let ch_name = channel.as_str();
-    let manifest_url = format!(
-        "{}/releases/latest/download/release-manifest-{ch_name}-windows-x86_64.json",
-        updater_policy::TRUSTED_RELEASE_ORIGIN
-    );
-    let sig_url = format!("{manifest_url}.sig");
+    let releases_api = "https://api.github.com/repos/kmaksuut/upow-testnet/releases?per_page=15".to_string();
+    let releases_json = tokio::task::spawn_blocking(move || curl_https_get_text(&releases_api, 15))
+        .await
+        .map_err(|e| e.to_string())??;
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let Some(selected) = updater_policy::select_manifest_release_from_github_json(
+        &releases_json,
+        &current,
+        channel,
+    )? else {
+        return Ok(updater_policy::UpdateStepStatusDto {
+            stage: "up_to_date".into(),
+            channel: ch_name.into(),
+            version: Some(current),
+            asset_name: None,
+            byte_size: None,
+            sha384_hex: None,
+            release_sequence: None,
+            key_id_hex: None,
+            mining_active,
+            sfx_v4_ok: false,
+            reason: "already_up_to_date".into(),
+        });
+    };
+    let (Some(manifest_url), Some(sig_url)) = (selected.manifest_url, selected.sig_url) else {
+        return Ok(updater_policy::UpdateStepStatusDto {
+            stage: "rejected".into(),
+            channel: ch_name.into(),
+            version: Some(selected.version),
+            asset_name: None,
+            byte_size: None,
+            sha384_hex: None,
+            release_sequence: None,
+            key_id_hex: None,
+            mining_active,
+            sfx_v4_ok: false,
+            reason: "release_missing_mldsa87_manifest".into(),
+        });
+    };
     let (mf_raw, sig_raw) = tokio::task::spawn_blocking(move || {
         let m = curl_https_get_text(&manifest_url, 15)?;
         let s = curl_https_get_text(&sig_url, 15)?;

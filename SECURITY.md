@@ -23,8 +23,8 @@ Every release published at https://github.com/kmaksuut/upow-testnet/releases inc
 2. **Detached Post-Quantum Release Manifest (`ML-DSA-87`, FIPS 204)** — All Desktop, CLI, and Android self-update clients verify the detached `ML-DSA-87` manifest signature, exact `SHA3-384` artifact digest, version/channel, and persistent anti-rollback floor before launching or installing any update.
 
 3. **Hybrid Post-Quantum Installer Signature (`SFX V4`: Ed25519 + FIPS 204 ML-DSA-65)** — The Windows installer is built with open-source [`tauri-custom-installer`](https://github.com/kmaksuut/tauri-custom-installer) and pins both classical Ed25519 and post-quantum ML-DSA-65 publisher keys inside the runtime stub:
-   - Pinned Ed25519 Public Key: `2ea39cf4480fe142a1102f2e97a70e278fdca72786e5cf9980ddd62377af4273`
-   - Pinned ML-DSA-65 Public Key SHA-256: `41c8ab32a403799c2f3a32337b13659569217c88aca9aa0bffb4a86d740a3161`
+   - Pinned Ed25519 Public Key: `adb48adaf29cbbefd0b9f75e574419a7efa507c79934786ef0d969d9f686729b`
+   - Pinned ML-DSA-65 Public Key SHA-256: `815a1866a425d1785ceea9e80e815ff0e044d8283f4f50222c74d9fe2f3a28ac`
    ```powershell
    npx @tauri-custom-installer/cli@0.4.3 cert verify .\upow-desktop-1.0.8-x64-setup.exe
    ```

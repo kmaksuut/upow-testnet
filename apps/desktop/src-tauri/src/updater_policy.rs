@@ -99,16 +99,22 @@ pub fn reject_ui_supplied_override(url: Option<&str>, digest: Option<&str>) -> R
     Ok(())
 }
 
-/// Parses pinned ML-DSA-87 release root public keys compiled into the binary (or empty when none pinned).
-/// Fail-closed: if no trusted root key is configured, manifest verification ALWAYS rejects!
+/// Default pinned ML-DSA-87 release manifest root public key (PQ03 / K04).
+/// Key ID: `dd786d5f0449f8d6deef1659825ddc3dccd1f0da1d807a73fad7015fb221261c`
+pub const DEFAULT_PINNED_RELEASE_ROOT_MLDSA87_PK_HEX: &str = "f312a0fbc5f2c64c179fee073e0adb34de30a17fad28d34565f1a211bbe4bc99d3466f8280f0567bfbb658e762c61e6993a87040f9b995e9498bb91f4640fcb452e31462ea8240d24e0d3a37f3514ffd6ca2ed9e2e561ba4453f119f1e810a43575baa7835d6ca9959488ac2634f5cd2b39ec403e072359ab83743011fa3286d6ff636853c595fd08307f9097a716dbda3863b0bf0cc009925d024a8913f738d276a0c5211448081feb00585901cd9144f365e4d196862d4ff489f819a99c244d98671864f62546665503a6b115320c4c4e923c8cb54080f09ad6b4f5e9c805bc9f541fa5839e65a7eaf9bd2fe819b718ef620c98b39eaa4e5129b90f7db5c83568ba4e42d3bd40accce8dc37bc543f627ef90a0c6f6722955b89d795bede5123851bdd2ea7412b418b596904c0cf6ece93dadffd875be375a9923ec958cecd7edf859c1bea0e15079018f70c62ede2c15d2c431ee25dde5a09761b8321fc2eb83e01a5a4eda19735c1c6ecd53bcb2f98da395ebd89a3f42e9a2bfc10432591d462c1de59003e90c556ed736119f9d978ef2b05e6114ce1f512b33be0ce81a9fd0fc26a3ab7aff6938bc7848c1e1f43d8e1c8cd5625938ddb72f94f6efe4087ad97e5b215503bebc26a5f4cf88981cfd716a9b4d3d726333565deab3fefad1b2717e16e23ccd3ec283013f28f09e1f7ce123edaabb35f1866032814a822ed1169e6737823684d59ecf2c981793311b3c5161abed7a6582219175cd25ae81651b8b80e387cfbf651cc7ec3558f2c0efbbfff0b1378d4bc998e8ec04245a8b6203a15bedfea750d6e348ba4880e641aeb2460f49160af3d7b630d6d1c4c659ed31fd23577b5df9e30920192c41e5e911428bc1615a5a6ef859e865e8657e7095fa5150af21148082be55e6bfbb89646970b24743c1bf19de263ad27ea39c2fb7c0cdafb31d0a607e826f3bc7d4a1f47061176070f3dd09a4d5606fd8ff2cbe3ff4e19961cad2630853050c22eb37e51aa7cd8d6ce782e7133f3aaa9295dbfeaee1e844ece4e2f78f5405534227c76a0f62ab8f3a5bda674ee1372b906d6acaea9fbdf181d6033635eff836b55684c1a40e9d54d38352e286c113878cedc26ce991bfcb290b638f528bfdfa2e52608e8a8324051a6a029107dee462446c807e7d5d001155f17956efcaaa5a417a65ddb04cdcb7ef840c2fa4466a5f278f3ca44855d071cb58f1bed30289187c011bfe7f722351859a6d47bc3b8b872db5b4984e4960af1c02516952287e748577c4cc3e9e7513fc23aac07ccb22ee0a63107fc5d7c57999043c0dcac0d6e36825cbc9ace96a8464af196b4e11a8e10fdde52a0f2961b6acea41d871252bb3207331c1a2295f9939d7efb197e5af662f4a3e5a43b80a9e1e5798e2f42e1a9472a3ea7ed6dfdc9f69f821c29c4cf475a04522971d4f880e2f8724b53f32327e10bf4c356583903103dc0b3c65ff2add6fd8a5e05db35b98caf4dd50f1ee6a4a414ab93e19808bcdcbc216164f9c96dadeb79994ea8669d770905002e1cda2ed496d84ec3956b009027b4cc99ad8026fc09fcb54a3d056f9aa7b1db7d41cb953e3aece68c9e3b1f71ae710819f2318fcdfcacd2086714c0919fbce42788268faf83568ff1b1b4af2080d0342b46e73e0d4e79ba4db9398829b190e2547166f8c35de50f6bd2b59fabd7a2cd9de2c1d500ae29c6a10db8dfa4c60299fd9c8b62b43b24b58fcff011e9c1fab18f904a57ff0f6feb0355327f4b691254be9d6a5d805bb065816152fd011e58ebcfdf765a238642c4b1b0eb3e990a4ba642352d0e5827705f2914fa81bdf383d94731c7f0313fec5eeb1977542d735db9a945732dd1018c0ec0ca4a7332b382e20ffdedf55a75caf70f9206af99b981e3c4ee493f25af1d31904b332505c594687b1eea412ec694f0b5c2cd0abb1e2dd6fee6299a828f32d85e818ec34c3a66000e30eaf6817bd0303f73f396114d037ca9e464ffb4d02cb28270623418eb45c4498a8ec257a2634f25622cd06131202e50bf38ddf15baa05737597b062c7e613b7f3870315065a264bc110e10a4ef06c77fa965afe027a33739377ec1c2478105dacd5c3fc467b75eb4c399fe6d215102880b057cd0f5df52d0a1b2822ac75f94e2a55052f6fe247d33333abc04f193994934a406838a67c00a7aced1d3ac10ae373bc2be80c629567c26dbe6a85a81cf1999f7eafc5c1dde6d1f2df9b18ad4b398ebb2fe94741d5ab659a8d592c99866b308270bfdc16da23dbfe4f92fa899feb5c4f05b113652f1c7a3266c6fef530c320ee4b570ff74c95d3a486af500b82ce2b4634c6ca67988a5493baab1cb0791a95c1c8bd4a0b9fa1476ef459a5faa47472d840835d2ab307eb5959380753f480f046e68858fc3a39be1278aba1cc71363e6c5f1f5b2f5f7fb3500939b5122f8340d84da92bdea8998147d293aaa32b0230ddaa14955cd2d094d48d2cb28faa883f818b97e0a57b2ad85d8bd45be6beba6aba27eb1cad79d5e473e811d0ff751e81746e552a979a5bf4a1231caf44fec0ff476faca45a87df72e9ec97d11832aa38cc6e5bd729b118ec63b3bb6f7b7274ef82f26859e64b3b52eb81323462f287db5f951dda85df39f7b225e6657295141d7f794baf20111c0bc84916d215da523a7eda384db8515ad2fe1d0c55c845a0ee7e5e04cf19421557310fcc40f40e01007f0f42bbe51415daa6b34da054930ae298607f0455569dcfd7eb18dbb6b335f699d788aaedbf569f8b1509c502fa396627647825d30dba62d74a8a49c04fb9c9a2a5de68c8afb70c7bd4dafeeeeee3b3d25b526e23a1b64e7157c8d9e4c9361afbe752e3aa7c694f6aa8dbeb83bae76df768baa3c80fbd1799671a50d495f0acb9d81362635c98e68f82a4acbcb67ffa4fa836eb42dc9575b5fe629f5ffa0721e6e0436c297876dfd01fa40d0ceaa92fc3a5d9147fa9abf27e9080a0d315aba3419a8c6d4583f48a7675a80e3793f8e7fdf19fcb994438a9034f390b7978a0a7623d71b443d1be5fff2174835b3dec3e9fa0e6a93331ddc1c82eb1bfcd36d4fa4663729583547dc9400b569f0ae85c7f0b83fdf01f661502d29e3c4e09ba66a1d5eae7de9dac94f85717afe677bbfd75d77b7ac5cc84611fd687d42d946e7eea24a72d7fa5b2c27d7ca836bf04d6650419e73647ee3626da30999428da4ef8d9309b21083609b6822089b5e0ffe49938ea94a06df7a36934290dfb9799a1db8affa957f9b93d760ef67c7bc8b06cc1f603623f7d8091ed3e80315e89c25dfa46c9a86bff16a28f71fbe8b5926658fa6c80691389b375e79615458856752fdef6d6394dba7f823f18e96d4097f9b7d455ad5cadd75cedf623f831b35c860169a3f3f864af43fefa964dc818649b38088a366e837b2d9bf1228a312ef51a96d700f96ce19135d4432781d73bf227c72e2440d97416e3c0c9159095dd220f8707fedf46880763076e9e14f3b9c6677a089c83660dea04fb8f5da6b8c43023ac291672870e99cdc9e3d73d5a376fc3a6a24a8d85ab34fabdb0438f7c380a5045f58655bac810aeb019e1b0537e8f45adbbdb6ba8ad79be8f90869802def813788304578ad2a3d72dc39091c3921e2b7052c8cbf8d3b3cf126ae34";
+
+/// Parses pinned ML-DSA-87 release root public keys compiled into the binary
+/// (prefers `UPOW_RELEASE_ROOT_MLDSA87_PK_HEX` override, falls back to the pinned default key).
+/// Fail-closed: if no valid trusted root key is configured, manifest verification ALWAYS rejects!
 pub fn compiled_pinned_release_roots() -> BTreeMap<String, Vec<u8>> {
     let mut map = BTreeMap::new();
-    if let Some(hex_pk) = option_env!("UPOW_RELEASE_ROOT_MLDSA87_PK_HEX") {
-        let clean = hex_pk.trim();
-        if let Ok(raw) = hex::decode(clean) {
-            if let Ok(pk) = upow_crypto::mldsa87::MlDsa87PublicKey::from_bytes(&raw) {
-                map.insert(pk.key_id_hex(), pk.as_bytes().to_vec());
-            }
+    let hex_pk = option_env!("UPOW_RELEASE_ROOT_MLDSA87_PK_HEX")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_PINNED_RELEASE_ROOT_MLDSA87_PK_HEX);
+    if let Ok(raw) = hex::decode(hex_pk.trim()) {
+        if let Ok(pk) = upow_crypto::mldsa87::MlDsa87PublicKey::from_bytes(&raw) {
+            map.insert(pk.key_id_hex(), pk.as_bytes().to_vec());
         }
     }
     map
@@ -340,7 +346,14 @@ pub fn update_prefs_path(data_dir: &Path) -> PathBuf {
 pub fn load_update_prefs(data_dir: &Path) -> DesktopUpdatePrefs {
     let p = update_prefs_path(data_dir);
     if !p.is_file() {
-        return DesktopUpdatePrefs::default();
+        return DesktopUpdatePrefs {
+            channel: if upow_primitives::PUBLIC_TESTNET {
+                UpdateChannel::Beta
+            } else {
+                UpdateChannel::Stable
+            },
+            ..Default::default()
+        };
     }
     std::fs::read_to_string(&p)
         .ok()
@@ -570,6 +583,97 @@ pub fn parse_sha256sums_entry(sums_text: &str, asset_name: &str) -> Option<Strin
         }
     }
     None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedManifestRelease {
+    pub tag_name: String,
+    pub version: String,
+    pub manifest_url: Option<String>,
+    pub sig_url: Option<String>,
+}
+
+/// Selects the highest-SemVer published GitHub release matching `channel` newer than
+/// `current_version`, locating detached ML-DSA-87 manifest (`release-manifest-{ch}-windows-x86_64.json`
+/// or `release-manifest-windows-x86_64.json`) and `.sig` assets.
+pub fn select_manifest_release_from_github_json(
+    releases_json: &str,
+    current_version: &str,
+    channel: UpdateChannel,
+) -> Result<Option<ParsedManifestRelease>, String> {
+    let arr: Vec<serde_json::Value> =
+        serde_json::from_str(releases_json).map_err(|e| format!("invalid releases json: {e}"))?;
+    let ch_str = channel.as_str();
+    let preferred_name = format!("release-manifest-{ch_str}-windows-x86_64.json");
+    let preferred_sig = format!("{preferred_name}.sig");
+    let mut best: Option<ParsedManifestRelease> = None;
+
+    for rel in arr {
+        let is_draft = rel["draft"].as_bool().unwrap_or(true);
+        let is_pre = rel["prerelease"].as_bool().unwrap_or(false);
+        let tag = rel["tag_name"].as_str().unwrap_or("").trim();
+        let lower_tag = tag.to_ascii_lowercase();
+        let is_nightly_tag = lower_tag.contains("-nightly");
+        if is_draft {
+            continue;
+        }
+        let channel_match = match channel {
+            UpdateChannel::Stable => !is_pre,
+            UpdateChannel::Beta => is_pre && !is_nightly_tag,
+            UpdateChannel::Nightly => is_pre,
+        };
+        if !channel_match {
+            continue;
+        }
+        let ver = tag
+            .trim_start_matches("desktop-v")
+            .trim_start_matches('v')
+            .to_string();
+        if parse_semver(&ver).is_err() {
+            continue;
+        }
+        if !matches!(is_newer_version(current_version, &ver), Ok(true)) {
+            continue;
+        }
+        let mut manifest_url: Option<String> = None;
+        let mut sig_url: Option<String> = None;
+        if let Some(assets) = rel["assets"].as_array() {
+            for a in assets {
+                let name = a["name"].as_str().unwrap_or("").trim();
+                let url = a["browser_download_url"].as_str().unwrap_or("").trim();
+                if !is_safe_github_release_url(url) {
+                    continue;
+                }
+                if name.eq_ignore_ascii_case(&preferred_name) {
+                    manifest_url = Some(url.to_string());
+                } else if name.eq_ignore_ascii_case(&preferred_sig) {
+                    sig_url = Some(url.to_string());
+                } else if manifest_url.is_none()
+                    && name.eq_ignore_ascii_case("release-manifest-windows-x86_64.json")
+                {
+                    manifest_url = Some(url.to_string());
+                } else if sig_url.is_none()
+                    && name.eq_ignore_ascii_case("release-manifest-windows-x86_64.json.sig")
+                {
+                    sig_url = Some(url.to_string());
+                }
+            }
+        }
+        let candidate = ParsedManifestRelease {
+            tag_name: tag.to_string(),
+            version: ver,
+            manifest_url,
+            sig_url,
+        };
+        let replace = match &best {
+            None => true,
+            Some(prev) => matches!(is_newer_version(&prev.version, &candidate.version), Ok(true)),
+        };
+        if replace {
+            best = Some(candidate);
+        }
+    }
+    Ok(best)
 }
 
 /// Strictly selects the highest-SemVer published GitHub pre-release newer than `current_version`.
@@ -946,5 +1050,45 @@ mod tests {
         assert!(verify_manifest_for_desktop(&rb_raw, &rb_sig, &pinned, &floor_path, UpdateChannel::Beta, "1.0.7", 2100, false).is_err());
         assert_eq!(hooks.stops, 1);
         assert_eq!(hooks.launches, 1);
+    }
+
+    #[test]
+    fn select_manifest_release_respects_channel_and_semver() {
+        let json = serde_json::json!([
+            {
+                "tag_name": "v1.0.9-draft",
+                "draft": true,
+                "prerelease": true,
+                "assets": [
+                    {"name": "release-manifest-beta-windows-x86_64.json", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.9-draft/release-manifest-beta-windows-x86_64.json"},
+                    {"name": "release-manifest-beta-windows-x86_64.json.sig", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.9-draft/release-manifest-beta-windows-x86_64.json.sig"}
+                ]
+            },
+            {
+                "tag_name": "v1.0.9",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {"name": "release-manifest-beta-windows-x86_64.json", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.9/release-manifest-beta-windows-x86_64.json"},
+                    {"name": "release-manifest-beta-windows-x86_64.json.sig", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.9/release-manifest-beta-windows-x86_64.json.sig"}
+                ]
+            }
+        ]).to_string();
+
+        // Beta discovers pre-release v1.0.9 with detached manifest + sig
+        let beta = select_manifest_release_from_github_json(&json, "1.0.8", UpdateChannel::Beta).unwrap().unwrap();
+        assert_eq!(beta.version, "1.0.9");
+        assert!(beta.manifest_url.is_some() && beta.sig_url.is_some());
+
+        // Stable ignores pre-release
+        assert!(select_manifest_release_from_github_json(&json, "1.0.8", UpdateChannel::Stable).unwrap().is_none());
+
+        // Already up to date returns None
+        assert!(select_manifest_release_from_github_json(&json, "1.0.9", UpdateChannel::Beta).unwrap().is_none());
+
+        // Compiled default root key must be valid & match expected key_id
+        let roots = compiled_pinned_release_roots();
+        assert_eq!(roots.len(), 1);
+        assert!(roots.contains_key("dd786d5f0449f8d6deef1659825ddc3dccd1f0da1d807a73fad7015fb221261c"));
     }
 }

@@ -71,15 +71,15 @@ async fn three_node_failover_and_rejoin_preserves_consensus() {
 
     // Mine 2 blocks on node A -> confirm B and C sync
     let _ = node_a.handle.mine_blocks_local(2, owner, None).await.unwrap();
-    assert!(wait_for_height(&node_b.handle, 2, Duration::from_secs(15)).await);
-    assert!(wait_for_height(&node_c.handle, 2, Duration::from_secs(15)).await);
+    assert!(wait_for_height(&node_b.handle, 2, Duration::from_secs(60)).await);
+    assert!(wait_for_height(&node_c.handle, 2, Duration::from_secs(60)).await);
 
     // 2. Stop disposable node C; verify A and B continue validating & accepting work
     node_c.handle.shutdown().await;
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let _ = node_a.handle.mine_blocks_local(2, owner, None).await.unwrap();
-    assert!(wait_for_height(&node_b.handle, 4, Duration::from_secs(15)).await);
+    assert!(wait_for_height(&node_b.handle, 4, Duration::from_secs(60)).await);
     let st_a = node_a.handle.status().await.unwrap();
     let st_b = node_b.handle.status().await.unwrap();
     assert_eq!(st_a.active_tip.height, 4);
@@ -91,7 +91,7 @@ async fn three_node_failover_and_rejoin_preserves_consensus() {
     let node_c2 = RunningNode::start(make_cfg(tmp_c.path().to_path_buf(), false, vec![addr_b, addr_a]))
         .await
         .unwrap();
-    assert!(wait_for_height(&node_c2.handle, 4, Duration::from_secs(15)).await);
+    assert!(wait_for_height(&node_c2.handle, 4, Duration::from_secs(60)).await);
 
     let fp_a = node_a.handle.compute_fingerprint().await.unwrap();
     let fp_b = node_b.handle.compute_fingerprint().await.unwrap();

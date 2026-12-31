@@ -1249,10 +1249,36 @@ pub fn run_wallet_cmd_exit(args: &[String]) -> Result<u8, String> {
 
 pub fn run_release_cmd(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
-        return Err("expected release subcommand: sign-manifest|verify-manifest".into());
+        return Err("expected release subcommand: keygen|sign-manifest|verify-manifest".into());
     }
     let sub = &args[1..];
     match args[0].as_str() {
+        "keygen" => {
+            let out_pk = PathBuf::from(require_flag(sub, "--out-pk")?);
+            let out_sk = PathBuf::from(require_flag(sub, "--out-sk")?);
+            if out_pk.exists() || out_sk.exists() {
+                return Err("refusing to overwrite existing ML-DSA-87 key file (no-clobber)".into());
+            }
+            let kp = upow_crypto::mldsa87::MlDsa87KeyPair::generate()
+                .map_err(|e| format!("ML-DSA-87 keygen failed: {e}"))?;
+            let pk_hex = hex::encode(kp.pk.as_bytes());
+            let sk_raw = kp.export_secret_bytes();
+            let sk_hex = hex::encode(&*sk_raw);
+            write_noclobber(&out_pk, format!("{pk_hex}\n").as_bytes())?;
+            write_noclobber(&out_sk, format!("{sk_hex}\n").as_bytes())?;
+            let out = serde_json::json!({
+                "status": "generated",
+                "key_id_hex": kp.pk.key_id_hex(),
+                "pk_hex": pk_hex,
+                "pk_file": out_pk.display().to_string(),
+                "sk_file": out_sk.display().to_string(),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
         "sign-manifest" => {
             let manifest_path = PathBuf::from(require_flag(sub, "--manifest")?);
             let pk_path = PathBuf::from(require_flag(sub, "--pk-file")?);

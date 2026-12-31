@@ -81,12 +81,14 @@ jobs:
         env:
           TCI_SIGNING_PRIVATE_KEY: ${{ secrets.TCI_SIGNING_PRIVATE_KEY }}
           TCI_SIGNING_MLDSA65_SEED: ${{ secrets.TCI_SIGNING_MLDSA65_SEED }}
-          UPOW_RELEASE_MLDSA87_KEY_B64: ${{ secrets.UPOW_RELEASE_MLDSA87_KEY_B64 }}
+          UPOW_RELEASE_MLDSA87_PK_HEX: ${{ secrets.UPOW_RELEASE_MLDSA87_PK_HEX }}
+          UPOW_RELEASE_MLDSA87_SK_HEX: ${{ secrets.UPOW_RELEASE_MLDSA87_SK_HEX }}
         run: |
           $missing = @()
           if (-not $env:TCI_SIGNING_PRIVATE_KEY) { $missing += "TCI_SIGNING_PRIVATE_KEY" }
           if (-not $env:TCI_SIGNING_MLDSA65_SEED) { $missing += "TCI_SIGNING_MLDSA65_SEED" }
-          if (-not $env:UPOW_RELEASE_MLDSA87_KEY_B64) { $missing += "UPOW_RELEASE_MLDSA87_KEY_B64" }
+          if (-not $env:UPOW_RELEASE_MLDSA87_PK_HEX) { $missing += "UPOW_RELEASE_MLDSA87_PK_HEX" }
+          if (-not $env:UPOW_RELEASE_MLDSA87_SK_HEX) { $missing += "UPOW_RELEASE_MLDSA87_SK_HEX" }
           if ($missing.Count -gt 0) {
             throw "RELEASE_BLOCKED: Missing required production signing secrets: $($missing -join ', '). Auto-keygen is forbidden."
           }
@@ -138,34 +140,69 @@ jobs:
 
       - name: Emit SHA256SUMS, SHA-384 manifest and detached ML-DSA-87 signature
         env:
-          UPOW_RELEASE_MLDSA87_KEY_B64: ${{ secrets.UPOW_RELEASE_MLDSA87_KEY_B64 }}
+          UPOW_RELEASE_MLDSA87_PK_HEX: ${{ secrets.UPOW_RELEASE_MLDSA87_PK_HEX }}
+          UPOW_RELEASE_MLDSA87_SK_HEX: ${{ secrets.UPOW_RELEASE_MLDSA87_SK_HEX }}
         run: |
           $out = "dist-desktop"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $ch = "${{ steps.meta.outputs.channel }}"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          Copy-Item -Force apps/desktop/src-tauri/target/release/upow-desktop.exe "$out/upow-desktop-${{ steps.meta.outputs.version }}-windows-x64.exe"
+          Copy-Item -Force apps/desktop/src-tauri/target/release/upow-desktop.exe "$out/upow-desktop-$ver-windows-x64.exe"
           $setupExe = Get-ChildItem apps/desktop/dist-installer/*-Setup-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          Copy-Item -Force $setupExe.FullName "$out/upow-desktop-${{ steps.meta.outputs.version }}-x64-setup.exe"
-          Copy-Item -Force target/x86_64-pc-windows-msvc/release/upow-cli.exe "$out/upow-cli-${{ steps.meta.outputs.version }}-windows-x64.exe"
+          Copy-Item -Force $setupExe.FullName "$out/upow-desktop-$ver-x64-setup.exe"
+          Copy-Item -Force target/x86_64-pc-windows-msvc/release/upow-cli.exe "$out/upow-cli-$ver-windows-x64.exe"
           $lines = @()
           foreach ($f in Get-ChildItem $out -File | Sort-Object Name) {
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
             $lines += "$h  $($f.Name)"
           }
           $lines | Set-Content "$out/SHA256SUMS.txt" -Encoding ascii
-          $keyTmp = Join-Path $env:RUNNER_TEMP "release-mldsa87.key"
+          $pkTmp = Join-Path $env:RUNNER_TEMP "release-mldsa87.pk.hex"
+          $skTmp = Join-Path $env:RUNNER_TEMP "release-mldsa87.sk.hex"
           try {
-            [System.IO.File]::WriteAllBytes($keyTmp, [Convert]::FromBase64String($env:UPOW_RELEASE_MLDSA87_KEY_B64))
-            & "$out/upow-cli-${{ steps.meta.outputs.version }}-windows-x64.exe" release sign-manifest `
-              --channel "${{ steps.meta.outputs.channel }}" `
-              --platform "windows-x86_64" `
-              --version "${{ steps.meta.outputs.version }}" `
-              --artifacts-dir "$out" `
-              --key-file "$keyTmp" `
-              --out-manifest "$out/latest-${{ steps.meta.outputs.channel }}.json" `
-              --out-sig "$out/latest-${{ steps.meta.outputs.channel }}.json.sig"
+            $env:UPOW_RELEASE_MLDSA87_PK_HEX.Trim() | Set-Content -LiteralPath $pkTmp -NoNewline -Encoding ascii
+            $env:UPOW_RELEASE_MLDSA87_SK_HEX.Trim() | Set-Content -LiteralPath $skTmp -NoNewline -Encoding ascii
+            $setupPath = "$out/upow-desktop-$ver-x64-setup.exe"
+            $sha384 = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA384).Hash.ToLower()
+            $sha256 = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLower()
+            $size = (Get-Item -LiteralPath $setupPath).Length
+            $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            $mfPath = "$out/release-manifest-$ch-windows-x86_64.json"
+            $sigPath = "$mfPath.sig"
+            $mfObj = [ordered]@{
+              schema_version = 1
+              profile_id = "release-manifest-mldsa87-sha384-v1"
+              network = "UPOW-TESTNET-2"
+              channel = $ch
+              platform = "windows-x86_64"
+              version = $ver
+              release_sequence = $nowUnix
+              key_id = "dd786d5f0449f8d6deef1659825ddc3dccd1f0da1d807a73fad7015fb221261c"
+              issued_at_unix = $nowUnix - 300
+              expires_at_unix = $nowUnix + 15552000
+              digest_algorithm = "sha-384"
+              trusted_source_origin = "https://github.com/kmaksuut/upow-testnet"
+              artifacts = @(
+                [ordered]@{
+                  name = "upow-desktop-$ver-x64-setup.exe"
+                  role = "installer"
+                  url = "https://github.com/kmaksuut/upow-testnet/releases/download/desktop-v$ver/upow-desktop-$ver-x64-setup.exe"
+                  byte_size = $size
+                  sha384_hex = $sha384
+                  sha256_hex = $sha256
+                }
+              )
+            }
+            [System.IO.File]::WriteAllText($mfPath, ($mfObj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+            & "$out/upow-cli-$ver-windows-x64.exe" release sign-manifest `
+              --manifest $mfPath `
+              --pk-file $pkTmp `
+              --sk-file $skTmp `
+              --out-sig $sigPath
             if ($LASTEXITCODE -ne 0) { throw "ML-DSA-87 manifest signing failed" }
           } finally {
-            if (Test-Path $keyTmp) { Remove-Item -Force $keyTmp }
+            if (Test-Path $pkTmp) { Remove-Item -Force $pkTmp }
+            if (Test-Path $skTmp) { Remove-Item -Force $skTmp }
           }
 
       - name: Upload built artifacts for attestation job

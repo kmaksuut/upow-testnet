@@ -26,9 +26,9 @@
   "sign": {
     "ed25519PrivateKeyPath": "certs/tci-signing.key.pem",
     "ed25519PrivateKeyEnv": "TCI_SIGNING_PRIVATE_KEY",
-    "ed25519PublicKeyHex": "2ea39cf4480fe142a1102f2e97a70e278fdca72786e5cf9980ddd62377af4273",
+    "ed25519PublicKeyHex": "adb48adaf29cbbefd0b9f75e574419a7efa507c79934786ef0d969d9f686729b",
     "mlDsa65SeedPath": "certs/tci-signing-mldsa65.seed.hex",
     "mlDsa65SeedEnv": "TCI_SIGNING_MLDSA65_SEED",
-    "mlDsa65PublicKeySha256": "41c8ab32a403799c2f3a32337b13659569217c88aca9aa0bffb4a86d740a3161"
+    "mlDsa65PublicKeySha256": "815a1866a425d1785ceea9e80e815ff0e044d8283f4f50222c74d9fe2f3a28ac"
   }
 }

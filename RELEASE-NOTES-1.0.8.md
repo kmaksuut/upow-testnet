@@ -31,11 +31,17 @@
 - **O09 / O11 / O13:** Rebuilt deterministic locked `miner.wasm` & `keys.wasm`, gateway `request_queue_size = 128`, reproducible Gradle `8.11.1` wrapper, and `directTestnet`/`playStore` Android flavors.
 
 ## Assets in This Pre-Release
-- `upow-android-1.0.8-arm64-v8a.apk` (`directTestnet`, `versionCode = 10009`, signed with existing owner testnet keystore)
+- `upow-android-1.0.8-arm64-v8a.apk` (`directTestnet`, `versionCode = 10009`, signed with existing owner testnet keystore, pinned `ML-DSA-87` release root key)
 - `upow-cli-1.0.8-windows-x64.exe` (static CRT)
 - `upow-desktop-1.0.8-windows-x64-portable.zip` (`upow-desktop.exe` + `upow-cli.exe`)
+- `upow-desktop-1.0.8-x64-setup.exe` (SFX V4 Hybrid `Ed25519` + FIPS 204 `ML-DSA-65` signed & armored installer, `tci cert verify` valid)
 - `upow-solo-1.0.8-windows-x64.exe` (static CRT)
 - `upow-whitepaper-1.0.8.pdf`
 - `SHA256SUMS.txt`
+- `release-manifest-beta-windows-x86_64.json` + `release-manifest-beta-windows-x86_64.json.sig` (detached `ML-DSA-87` / `SHA-384` manifest, `key_id = dd786d5f0449f8d6deef1659825ddc3dccd1f0da1d807a73fad7015fb221261c`)
+- `release-manifest.json` + `release-manifest.json.sig` (Android detached `ML-DSA-87` / `SHA-384` manifest, `key_id = dd786d5f0449f8d6deef1659825ddc3dccd1f0da1d807a73fad7015fb221261c`)
 
-> **Note:** `upow-desktop-1.0.8-x64-setup.exe` (SFX V4 signed installer) is intentionally omitted from this build because the owner TCI signing keys (`apps/desktop/certs/tci-signing.key.pem`, `tci-signing-mldsa65.seed.hex`) are not present on this build host (auto-keygen is permanently disabled). Full verification report: `docs/REMEDIATION-1.0.7-EVIDENCE-REPORT.md`.
+> **Updater & Signing Pins:**
+> - **TCI SFX V4 Hybrid Pins:** `Ed25519 = adb48adaf29cbbefd0b9f75e574419a7efa507c79934786ef0d969d9f686729b`, `ML-DSA-65 pub SHA-256 = 815a1866a425d1785ceea9e80e815ff0e044d8283f4f50222c74d9fe2f3a28ac`.
+> - **Release Manifest Root Key (`ML-DSA-87`):** `key_id = dd786d5f0449f8d6deef1659825ddc3dccd1f0da1d807a73fad7015fb221261c`.
+> - Full verification report: `docs/REMEDIATION-1.0.7-EVIDENCE-REPORT.md`.
