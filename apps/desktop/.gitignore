@@ -1,5 +1,7 @@
 node_modules/
 dist/
+!installer/.tci-sdk/client/dist/
+!installer/.tci-sdk/client/dist/**
 src-tauri/target/
 src-tauri/gen/
 .tci/
@@ -9,6 +11,8 @@ installer/src-tauri/payload/
 installer/src-tauri/target/
 installer/node_modules/
 installer/dist/
+!installer/.tci-sdk/client/dist/
+!installer/.tci-sdk/client/dist/**
 certs/
 *.pfx
 *.p12

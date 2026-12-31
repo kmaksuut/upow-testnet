@@ -45,6 +45,8 @@ __pycache__/
 **/.kotlin/
 **/node_modules/
 **/dist/
+!apps/desktop/installer/.tci-sdk/client/dist/
+!apps/desktop/installer/.tci-sdk/client/dist/**
 **/dist-installer/
 **/.tci/
 **/certs/
