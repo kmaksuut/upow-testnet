@@ -20,7 +20,62 @@ data class WalletAccountItem(
     val isWatchOnly: Boolean = false,
     val createdAtUnix: Long = 0L,
     val isActive: Boolean = false,
+    val pendingOpId: String? = null,
 )
+
+data class SpendReadinessDecision(
+    val ready: Boolean,
+    val reasonCode: String,
+    val userMessage: String,
+)
+
+/**
+ * K02: Single canonical spend readiness check shared by Overview, Wallet Max,
+ * Review, Sign, and Retry actions.
+ */
+fun evaluateSpendReadiness(
+    account: WalletAccountItem?,
+    balance: BalanceBreakdown,
+    walletBusy: Boolean = false,
+): SpendReadinessDecision {
+    if (account == null) {
+        return SpendReadinessDecision(false, "no_account", "Create or select an account first.")
+    }
+    if (account.isWatchOnly) {
+        return SpendReadinessDecision(false, "watch_only", "Watch-only accounts cannot sign or spend.")
+    }
+    if (!account.pendingOpId.isNullOrBlank()) {
+        return SpendReadinessDecision(false, "account_pending_recovery", "Finish account verification before spending.")
+    }
+    if (walletBusy) {
+        return SpendReadinessDecision(false, "busy", "Another wallet operation is in progress.")
+    }
+    if (!balance.isLoaded) {
+        return SpendReadinessDecision(false, "balance_not_loaded", "Waiting for a fresh balance snapshot from the gateway.")
+    }
+    if (balance.isStale) {
+        val reason = balance.staleReason.ifBlank { "stale" }
+        return SpendReadinessDecision(
+            false,
+            "stale_snapshot",
+            "Spending paused: snapshot is stale ($reason). Wait for healthy peer agreement.",
+        )
+    }
+    if (balance.dataState !in setOf(WalletDataState.FRESH, WalletDataState.FRESH_ZERO)) {
+        return SpendReadinessDecision(
+            false,
+            "data_not_fresh",
+            "Spending paused until live gateway readiness recovers (${balance.dataState.name}).",
+        )
+    }
+    if (!balance.canSpend) {
+        return SpendReadinessDecision(false, "read_only", "Current snapshot is read-only; spending is paused.")
+    }
+    if (balance.error != null) {
+        return SpendReadinessDecision(false, "balance_error", balance.error)
+    }
+    return SpendReadinessDecision(true, "ready", "")
+}
 
 enum class WalletDataState {
     LOADING,
@@ -230,13 +285,14 @@ data class PreparedTransferDraft(
     val totalDebitedAtomic: String,
     val inputCount: Int,
     val tipHeight: Long,
+    val tipId: String = "",
     val sourceNodeId: String,
 )
 
 data class TransferReceiptState(
     val txid: String,
     val intent: String,
-    val status: String, // accepted | failed | unknown
+    val status: String, // accepted | rate_limited | failed | unknown
     val httpCode: Int,
     val message: String,
     val amount: String,
@@ -246,12 +302,14 @@ data class TransferReceiptState(
     val canRetry: Boolean = false,
     val rawHexForRetry: String = "",
     val accountId: String = "",
+    val witnessId: String = "",
+    val retryAfterSecs: Long? = null,
 )
 
 data class DeviceSafetySnapshot(
     val batteryPct: Int = -1,
-    val tempCelsius: Float = 0f,
-    val thermalStatus: String = "normal", // normal | elevated | severe
+    val tempCelsius: Float = -1f,
+    val thermalStatus: String = "unavailable", // normal | elevated | severe | unavailable
     val lowMemory: Boolean = false,
     val isInteractive: Boolean = true,
 )

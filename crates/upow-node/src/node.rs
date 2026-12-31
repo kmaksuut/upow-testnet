@@ -5,7 +5,7 @@
 //!   `SyncEngine`, and `Mempool`. Receives bounded `ActorCmd` (`mpsc` cap = 64).
 //! - Global `PowScheduler` owns exactly **1** `128 MiB` `ConsensusPowScratch` (shared by header
 //!   verification, block apply/reorg via `with_scratch_blocking`, and explicit opt-in local mining).
-//! - `NoiseTransport` TCP listener + manual peer dialer run on `tokio`, relaying headers,
+//! - `PqTlsTransport` (TLS 1.3 + SecP384r1MLKEM1024 + mutual ML-DSA-87) TCP listener + manual peer dialer run on `tokio`, relaying headers,
 //!   requested blocks, and admitted transactions.
 //! - `upow-api` calls strictly bounded `NodeHandle` async methods (zero direct DB access).
 
@@ -26,9 +26,10 @@ use upow_consensus::{ChainManifest, ChainReadView, ConsensusError};
 use upow_crypto::{block_id, owner_commitment, tx_id};
 use upow_mempool::{AdmitReceipt, Mempool, MempoolConfig, MempoolError, MempoolStatus, MempoolTxSummary};
 use upow_net::{
-    Envelope, HelloMsg, NetMessage, NodeIdentity, NoiseTransport, NotFoundReason, PeerId,
-    PeerLimits, PeerRegistry, RejectCode, HANDSHAKE_TIMEOUT, IDLE_TIMEOUT, MAX_HEADERS_PER_MSG,
-    P2P_PROTOCOL_VERSION, SERVICE_ARCHIVE, SERVICE_PRUNED, SERVICE_TX_RELAY, SMALL_MSG_TIMEOUT,
+    Envelope, HelloMsg, NetMessage, NodeIdentity, NotFoundReason, PeerId, PeerLimits,
+    PeerRegistry, PqTlsTransport, RejectCode, TransportBindContext, HANDSHAKE_TIMEOUT,
+    IDLE_TIMEOUT, MAX_HEADERS_PER_MSG, P2P_PROTOCOL_VERSION, SERVICE_ARCHIVE, SERVICE_PRUNED,
+    SERVICE_TX_RELAY, SMALL_MSG_TIMEOUT,
 };
 use upow_pow::evaluate_consensus_header_pow;
 use upow_primitives::{Block, BlockHeader, Hash384, OutPoint, TxBody, MAX_BLOCK_BYTES};
@@ -932,8 +933,13 @@ impl RunningNode {
         let spool = BlockSpool::open(&spool_dir, cfg.spool_max_bytes)?;
         let scheduler = PowScheduler::spawn(cfg.pow_config.clone())
             .map_err(|e| NodeError::Sync(SyncError::Pow(e)))?;
-        let identity = NodeIdentity::generate()
-            .map_err(|e| NodeError::Network(format!("identity keygen failed: {e}")))?;
+        let identity_path = cfg.data_dir.join("peer-identity-v2.json");
+        let identity = NodeIdentity::load_or_enroll(&identity_path).map_err(|e| {
+            NodeError::Network(format!(
+                "identity load/enroll failed ({}): {e}",
+                identity_path.display()
+            ))
+        })?;
 
         let listener = TcpListener::bind(cfg.listen_addr)
             .await
@@ -1873,12 +1879,19 @@ async fn attach_peer(
     addr: SocketAddr,
     inbound: bool,
 ) -> Result<(), NodeError> {
+    let active_manifest = ChainManifest::active_network();
+    let bind = TransportBindContext::p2p_with_genesis(
+        P2P_PROTOCOL_VERSION,
+        active_manifest.chain_id,
+        active_manifest.genesis_id,
+    );
     let mut transport = if inbound {
-        NoiseTransport::accept(stream, &node.net.identity).await
+        PqTlsTransport::accept(stream, &node.net.identity, &bind).await
     } else {
-        NoiseTransport::connect(stream, &node.net.identity).await
+        PqTlsTransport::connect(stream, &node.net.identity, &bind).await
     }
     .map_err(|e| NodeError::Network(e.to_string()))?;
+    let session_info = transport.session_info().clone();
     let peer_id = transport.remote_peer_id();
     let nonce = rand::rngs::OsRng.next_u64();
     let our_hello = node.build_hello(nonce).await?;
@@ -1928,6 +1941,9 @@ async fn attach_peer(
             "inbound": inbound,
             "peer_count": peer_count_after,
             "remote_tip_height": remote_hello.tip_height,
+            "transport_profile": session_info.profile_id,
+            "kx_group": session_info.key_exchange_group,
+            "peer_sig_scheme": session_info.peer_signature_scheme,
         }),
     );
 
@@ -1939,7 +1955,7 @@ async fn attach_peer(
 
 async fn run_peer(
     node: NodeHandle,
-    transport: NoiseTransport,
+    transport: PqTlsTransport,
     addr: SocketAddr,
     peer_id: PeerId,
     out_tx: mpsc::Sender<Envelope>,

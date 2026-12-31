@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-check-update-manifest"
+description = "Enables the check_update_manifest command without any pre-configured scope."
+commands.allow = ["check_update_manifest"]
+
+[[permission]]
+identifier = "deny-check-update-manifest"
+description = "Denies the check_update_manifest command without any pre-configured scope."
+commands.deny = ["check_update_manifest"]

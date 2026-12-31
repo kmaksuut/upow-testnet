@@ -15,7 +15,8 @@ pub mod spool;
 pub mod store;
 
 pub use backup::{
-    restore_local_backup_v2, BackupManifestV2, RestoreTrustPolicy, BACKUP_FORMAT_VERSION,
+    inspect_backup_dir, restore_local_backup_v2, BackupDirStatus, BackupManifestV2,
+    RestoreTrustPolicy, BACKUP_FORMAT_VERSION,
 };
 pub use error::{ErrorClass, StorageError};
 pub use failpoint::{FailMode, Failpoint, FailpointHook};

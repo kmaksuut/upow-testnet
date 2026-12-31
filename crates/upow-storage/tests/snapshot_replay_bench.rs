@@ -8,6 +8,20 @@ use upow_consensus::RefChainState;
 use upow_pow::ConsensusPowScratch;
 use upow_primitives::{Block, Hash384};
 
+/// Explicit CI/operator replay verification job that FAILS/reports BLOCKED when
+/// `UPOW_REQUIRE_SNAPSHOT_DB=1` and no authorized SQLite snapshot is supplied (K06).
+#[test]
+fn replay_live_snapshot_strict_job() {
+    if std::env::var("UPOW_REQUIRE_SNAPSHOT_DB").ok().as_deref() != Some("1") {
+        return;
+    }
+    let db_path = std::env::var("UPOW_SNAPSHOT_DB").unwrap_or_default();
+    if db_path.trim().is_empty() || !std::path::Path::new(&db_path).is_file() {
+        panic!("BLOCKED: UPOW_REQUIRE_SNAPSHOT_DB=1 but UPOW_SNAPSHOT_DB is missing or not a file");
+    }
+    replay_live_snapshot_read_only_if_configured();
+}
+
 #[test]
 fn replay_live_snapshot_read_only_if_configured() {
     let Ok(db_path) = std::env::var("UPOW_SNAPSHOT_DB") else {

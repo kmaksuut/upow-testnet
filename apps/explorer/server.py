@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import struct
+import subprocess
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,16 +35,37 @@ BASE32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32M = 0x2BC830A3
 # UPOW-TESTNET-2 constants (smooth-6y-annual, DAA-03-6H, uncapped duration).
 NETWORK_NAME = "UPOW-TESTNET-2"
-APP_VERSION = "1.0.7"
-BUILD_GIT_REV = os.environ.get("UPOW_BUILD_GIT_SHA", "staging")
+APP_VERSION = seo.APP_VERSION
+
+
+def _resolve_git_revision() -> str:
+    env_sha = os.environ.get("UPOW_BUILD_GIT_SHA", "").strip()
+    if env_sha and env_sha.lower() not in ("staging", "configured", "dev", "unknown"):
+        return env_sha
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(HERE.parent.parent),
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        )
+        sha = out.decode("ascii", errors="ignore").strip()
+        if sha:
+            return sha
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "Unknown"
+
+
+BUILD_GIT_REV = _resolve_git_revision()
 TARGET_BLOCK_SECONDS = 120
 MEMPOOL_PAGE_SIZE = 25
 WEB_MINER_DIR = HERE.parent / "web-miner"
 WEB_WALLET_DIR = HERE.parent / "web-wallet"
 STATIC_DIR = HERE / "static"
 GUIDE_MD_PATH = HERE.parent.parent / "GUIDE.md"
-WHITEPAPER_MD_PATH = HERE.parent.parent / "docs" / "whitepaper" / "whitepaper-1.0.7.md"
-WHITEPAPER_PDF_PATH = HERE.parent.parent / "docs" / "whitepaper" / "upow-whitepaper-1.0.7.pdf"
+WHITEPAPER_MD_PATH = HERE.parent.parent / "docs" / "whitepaper" / f"whitepaper-{APP_VERSION}.md"
+WHITEPAPER_PDF_PATH = HERE.parent.parent / "docs" / "whitepaper" / f"upow-whitepaper-{APP_VERSION}.pdf"
 SPA_DIST_DIR = HERE / "dist"
 ADDRESS_PAGE_DEFAULT = 25
 ADDRESS_PAGE_MAX = 100
@@ -51,11 +73,69 @@ WINDOW_SECONDS = {"24h": 86_400, "7d": 604_800, "30d": 2_592_000, "all": None}
 SHORT_WINDOW_INTERVALS = 12
 SHORT_WINDOW_STALE_SECONDS = 600
 POW_LIMIT_INT = (1 << 252) - 1
-READ_FILES = {"/": ("home.html", "text/html"), "/explorer": ("index.html", "text/html"),
-              "/orbit.js": ("orbit.js", "text/javascript"), "/legal": ("legal.html", "text/html"),
-              "/addresses": ("index.html", "text/html"),
-              "/mempool": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
-              "/app.js": ("app.js", "text/javascript")}
+EXPLORER_SPA_SUBPATHS = {
+    "/explorer",
+    "/explorer/",
+    "/explorer/blocks",
+    "/explorer/transactions",
+    "/explorer/addresses",
+    "/explorer/mempool",
+    "/explorer/supply",
+    "/explorer/status",
+    "/explorer/charts",
+}
+SAFE_STORAGE_ALLOWLIST = (
+    "db_file_bytes",
+    "wal_file_bytes",
+    "shm_file_bytes",
+    "spool_bytes",
+    "utxo_count",
+    "canonical_chain_bytes",
+    "archive_storage_bytes",
+    "pruned_storage_bytes",
+    "block_count",
+    "header_count",
+    "pruned_block_count",
+    "allocated_bytes",
+    "reusable_bytes",
+    "owner_index_enabled",
+)
+
+
+def is_valid_spa_route(path: str) -> str | None:
+    """Return canonical route string for valid SPA HTML routes, or None for genuine 404s."""
+    if path in ("/", "/mine/", "/guide", "/whitepaper", "/legal"):
+        return path
+    if path == "/explorer/":
+        return "/explorer"
+    if path in EXPLORER_SPA_SUBPATHS:
+        return path
+    if path.startswith("/explorer/block/"):
+        seg = path[len("/explorer/block/"):]
+        if seg and "/" not in seg and (seg.isdecimal() or HEX_ID.fullmatch(seg.lower())):
+            return path
+        return None
+    if path.startswith("/explorer/tx/"):
+        seg = path[len("/explorer/tx/"):]
+        if seg and "/" not in seg and HEX_ID.fullmatch(seg.lower()):
+            return path
+        return None
+    if path.startswith("/explorer/address/"):
+        seg = path[len("/explorer/address/"):]
+        if seg and "/" not in seg and seg.lower().startswith("ut21") and len(seg) == 89:
+            return path
+        return None
+    return None
+
+
+def file_mtime_date(path: Path) -> str | None:
+    """Return ISO YYYY-MM-DD from file mtime, or None if unavailable."""
+    try:
+        if path.is_file():
+            return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%d")
+    except OSError:
+        pass
+    return None
 
 
 def read_meta_u128(db):
@@ -220,7 +300,7 @@ def reward_info_for_height(h: int):
 
 def render_guide_html() -> bytes:
     import html as _html
-    raw = GUIDE_MD_PATH.read_text(encoding="utf-8") if GUIDE_MD_PATH.is_file() else "# U-PoW 1.0.2 Guide\nGuide file not found."
+    raw = GUIDE_MD_PATH.read_text(encoding="utf-8") if GUIDE_MD_PATH.is_file() else f"# U-PoW {APP_VERSION} Guide\nGuide file not found."
     escaped_lines = []
     in_code = False
     for line in raw.splitlines():
@@ -260,37 +340,30 @@ def render_guide_html() -> bytes:
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>U-PoW {APP_VERSION} Integration Guide</title>
-<link rel="stylesheet" href="/style.css">
+<title>U-PoW v{APP_VERSION} Integration Guide</title>
 <style>
+:root{{color-scheme:dark;background:#0e1013;color:#f2f1ed;font-family:Inter,'Segoe UI',system-ui,sans-serif}}
+body{{margin:0;padding:0;background:#0e1013;color:#f2f1ed}}
+header nav{{display:flex;gap:14px;flex-wrap:wrap;max-width:880px;margin:0 auto;padding:1rem 1.25rem;border-bottom:1px solid #262b34}}
+header nav a{{color:#ffb38b;text-decoration:none;font-size:14px}}
 main.guide{{max-width:880px;margin:0 auto;padding:2rem 1.25rem;line-height:1.6}}
-.guide pre.code-block{{background:rgba(0,0,0,.35);padding:1rem;border-radius:10px;overflow-x:auto;font-family:ui-monospace,monospace;font-size:.88rem}}
-.guide input.guide-search{{width:100%;max-width:420px;padding:.6rem .9rem;border-radius:8px;margin-bottom:1.25rem}}
+.guide pre.code-block{{background:#14171c;border:1px solid #262b34;padding:1rem;border-radius:10px;overflow-x:auto;font-family:ui-monospace,monospace;font-size:.88rem}}
 .guide a.anchor{{color:inherit;text-decoration:none}}
 </style>
 </head>
 <body>
-<header><nav>
+<header><nav aria-label="Primary navigation">
   <a href="/">Home</a>
   <a href="/explorer">Explorer</a>
-  <a href="/mine/">Web Miner</a>
+  <a href="/mine/">Mine</a>
   <a href="/guide" aria-current="page">Guide</a>
+  <a href="/whitepaper">Whitepaper</a>
   <a href="https://github.com/kmaksuut/upow-testnet" target="_blank" rel="noopener noreferrer">GitHub</a>
 </nav></header>
 <main class="guide">
-  <p><strong>U-PoW {APP_VERSION} · {NETWORK_NAME}</strong> · <a href="https://github.com/kmaksuut/upow-testnet/blob/main/GUIDE.md" target="_blank" rel="noopener noreferrer">Source GUIDE.md</a></p>
-  <input class="guide-search" id="guide-search" type="search" placeholder="Filter guide sections…" aria-label="Filter guide sections">
+  <p><strong>U-PoW v{APP_VERSION} · {NETWORK_NAME}</strong> · <a href="https://github.com/kmaksuut/upow-testnet/blob/main/GUIDE.md" target="_blank" rel="noopener noreferrer">Source GUIDE.md</a></p>
   <article id="guide-content">{body}</article>
 </main>
-<script>
-const gs=document.getElementById("guide-search");
-gs?.addEventListener("input",()=>{{
-  const q=gs.value.trim().toLowerCase();
-  for(const el of document.querySelectorAll("#guide-content > *")){{
-    el.style.display=(!q || el.textContent.toLowerCase().includes(q))?"":"none";
-  }}
-}});
-</script>
 </body></html>"""
     return doc.encode("utf-8")
 
@@ -1018,22 +1091,33 @@ class Explorer:
         short_hr = compute_short_window_hashrate(headers, int(time()))
         wps = hr_data["estimated_hps"] if hr_data["display_state"] in ("live", "estimating") else None
         rel_diff = relative_difficulty_str(tip["target"])
+        if other_tip and other_tip.get("id"):
+            if other_tip["id"] == this_id:
+                same_tip = True
+                comparison_state = "agreed"
+            else:
+                same_tip = False
+                comparison_state = "tip_mismatch"
+        else:
+            same_tip = None
+            comparison_state = "comparison_unavailable"
         return {
             "version": APP_VERSION,
+            "git_revision": BUILD_GIT_REV,
             "sources": list(self.sources.keys()),
             "source": source, "network": live.get("network", NETWORK_NAME),
             "chain_id": live.get("chain_id"), "genesis_id": live.get("genesis_id"),
             "updated": int(time()), "live": bool(live), "active": block_view(tip, index),
-            "candidate": candidate, "other_active": other_tip, "same_tip": bool(other_tip and other_tip["id"] == this_id),
+            "candidate": candidate, "other_active": other_tip,
+            "same_tip": same_tip,
+            "comparison_state": comparison_state,
             "peers": live.get("peer_count"),
             "active_nodes_count": live.get("active_nodes_count", live.get("peer_count")),
             "active_nodes_scope": live.get("active_nodes_scope", "directly_connected_excluding_self"),
             "mempool": pool.get("tx_count") if pool.get("tip_id") == this_id else None,
             "spool_bytes": live.get("spool_used_bytes"), "pruned_below": pruned_below,
-            "storage": {key: storage.get(key) for key in (
-                "db_file_bytes", "wal_file_bytes", "shm_file_bytes", "spool_bytes", "utxo_count",
-                "canonical_chain_bytes", "archive_storage_bytes", "pruned_storage_bytes",
-            )} if storage.get("active_tip_id") == this_id else {},
+            "storage": {key: storage.get(key) for key in SAFE_STORAGE_ALLOWLIST if key in storage}
+            if storage.get("active_tip_id") == this_id else {},
             "minted_atomic": str(minted_u128), "burned_atomic": str(burned_u128),
             "supply": supply_view(minted_u128, burned_u128),
             "reward_info": reward_info_for_height(height),
@@ -1071,7 +1155,21 @@ def make_handler(explorer):
             # Avoid recording address and transaction search strings.
             self.log_message("%s %s %s", self.command, urlsplit(self.path).path, code)
 
-        def send(self, status, data, content_type, extra_headers=None, cache_control="no-store"):
+        def _security_headers(self, allow_wasm: bool = False):
+            script_src = "script-src 'self' 'wasm-unsafe-eval'" if allow_wasm else "script-src 'self'"
+            return {
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+                "Content-Security-Policy": (
+                    f"default-src 'self'; {script_src}; worker-src 'self'; "
+                    "style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; "
+                    "connect-src 'self'; font-src 'self'; object-src 'none'; "
+                    "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+                ),
+            }
+
+        def send(self, status, data, content_type, extra_headers=None, cache_control="no-store", allow_wasm=False):
             body = data
             use_gzip = (
                 content_type in compressible_types
@@ -1094,13 +1192,8 @@ def make_handler(explorer):
             else:
                 self.send_header("Vary", "Accept")
             self.send_header("Cache-Control", cache_control)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
-            )
+            for hk, hv in self._security_headers(allow_wasm=allow_wasm).items():
+                self.send_header(hk, hv)
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -1120,7 +1213,8 @@ def make_handler(explorer):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
+                for hk, hv in self._security_headers(allow_wasm=False).items():
+                    self.send_header(hk, hv)
                 self.end_headers()
                 self.wfile.write(b"retry: 2000\n\n")
                 previous = None
@@ -1156,7 +1250,8 @@ def make_handler(explorer):
                 try:
                     headers = [(name.encode("ascii"), value.encode("latin-1")) for name, value in self.headers.items()]
                     ws.initiate_upgrade_connection(headers, self.path)
-                    response = ws.send(AcceptConnection())
+                    sec_hdrs = [(k.encode("ascii"), v.encode("ascii")) for k, v in self._security_headers(allow_wasm=False).items()]
+                    response = ws.send(AcceptConnection(extra_headers=sec_hdrs))
                 except (LocalProtocolError, RemoteProtocolError, UnicodeError):
                     self.send_error(400)
                     return
@@ -1255,8 +1350,9 @@ def make_handler(explorer):
             url = urlsplit(self.path)
             query = parse_qs(url.query, max_num_fields=12)
             origin = seo.resolve_origin(self.headers)
-            wp_md = WHITEPAPER_MD_PATH if WHITEPAPER_MD_PATH.is_file() else (HERE.parent.parent / "docs" / "whitepaper" / "whitepaper-1.0.3.md")
-            wp_pdf = WHITEPAPER_PDF_PATH if WHITEPAPER_PDF_PATH.is_file() else (HERE.parent.parent / "docs" / "whitepaper" / "upow-whitepaper-1.0.3.pdf")
+            # Current edition only: never silently fall back to older whitepaper revisions.
+            wp_md = WHITEPAPER_MD_PATH
+            wp_pdf = WHITEPAPER_PDF_PATH
 
             # Static root icons, PWA manifest, and OpenGraph image
             if url.path in seo.STATIC_FILES:
@@ -1273,8 +1369,19 @@ def make_handler(explorer):
                 self.send(200, seo.build_robots_txt(origin), "text/plain", cache_control="public, max-age=300")
                 return
             if url.path == "/sitemap.xml":
-                lastmod = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-                self.send(200, seo.build_sitemap_xml(origin, lastmod), "application/xml", cache_control="public, max-age=300")
+                spa_lm = file_mtime_date(SPA_DIST_DIR / "index.html")
+                guide_lm = file_mtime_date(GUIDE_MD_PATH)
+                wp_md_lm = file_mtime_date(wp_md)
+                wp_pdf_lm = file_mtime_date(wp_pdf)
+                lastmod_map = {
+                    "/": spa_lm,
+                    "/mine/": spa_lm,
+                    "/guide": guide_lm,
+                    "/whitepaper": wp_md_lm,
+                    "/whitepaper.pdf": wp_pdf_lm,
+                    "/legal": spa_lm,
+                }
+                self.send(200, seo.build_sitemap_xml(origin, lastmod_map), "application/xml", cache_control="public, max-age=300")
                 return
             if url.path == "/llms.txt":
                 self.send(200, seo.build_llms_txt(origin, APP_VERSION, NETWORK_NAME, _current_tip_height()), "text/markdown", cache_control="public, max-age=300")
@@ -1292,15 +1399,28 @@ def make_handler(explorer):
                 self.send(200, seo.build_ai_plugin_json(origin, APP_VERSION), "application/json", cache_control="public, max-age=300")
                 return
 
+            qs_suffix = f"?{url.query}" if url.query else ""
             if url.path in ("/guide/", "/integration-guide", "/integration-guide/"):
-                self._redirect_308("/guide")
+                self._redirect_308("/guide" + qs_suffix)
                 return
             if url.path == "/mine":
-                self._redirect_308("/mine/")
+                self._redirect_308("/mine/" + qs_suffix)
+                return
+            if url.path in ("/addresses", "/addresses/"):
+                self._redirect_308("/explorer/addresses" + qs_suffix)
+                return
+            if url.path in ("/mempool", "/mempool/"):
+                self._redirect_308("/explorer/mempool" + qs_suffix)
+                return
+            if url.path in ("/status", "/status/"):
+                self._redirect_308("/explorer/status" + qs_suffix)
+                return
+            if url.path == "/explorer/":
+                self._redirect_308("/explorer" + qs_suffix)
                 return
 
             # Markdown-for-Agents negotiation on core HTML routes
-            if url.path in ("/", "/explorer", "/guide", "/whitepaper", "/status") and seo.wants_markdown(self.headers, query):
+            if url.path in ("/", "/explorer", "/explorer/supply", "/explorer/status", "/guide", "/whitepaper") and seo.wants_markdown(self.headers, query):
                 self.send(
                     200,
                     seo.build_route_markdown(url.path, origin, APP_VERSION, NETWORK_NAME, _current_tip_height(), GUIDE_MD_PATH, wp_md),
@@ -1364,6 +1484,7 @@ def make_handler(explorer):
                             html_bytes,
                             "text/html",
                             cache_control="no-store",
+                            allow_wasm=True,
                             extra_headers={
                                 "Cross-Origin-Opener-Policy": "same-origin",
                                 "Cross-Origin-Embedder-Policy": "require-corp",
@@ -1377,13 +1498,13 @@ def make_handler(explorer):
                     return
                 candidate = (WEB_MINER_DIR / rel).resolve()
                 if not (candidate.is_file() and str(candidate).startswith(str(WEB_MINER_DIR.resolve()))):
-                    if rel in ("create.js", "keys.js"):
+                    if rel in ("create.js", "keys.js", "keys.wasm"):
                         alt = (WEB_WALLET_DIR / rel).resolve()
                         if alt.is_file() and str(alt).startswith(str(WEB_WALLET_DIR.resolve())):
                             candidate = alt
                 if candidate.is_file() and (
                     str(candidate).startswith(str(WEB_MINER_DIR.resolve()))
-                    or (rel in ("create.js", "keys.js") and str(candidate).startswith(str(WEB_WALLET_DIR.resolve())))
+                    or (rel in ("create.js", "keys.js", "keys.wasm") and str(candidate).startswith(str(WEB_WALLET_DIR.resolve())))
                 ):
                     mime = {
                         ".html": "text/html",
@@ -1391,7 +1512,7 @@ def make_handler(explorer):
                         ".wasm": "application/wasm",
                         ".css": "text/css",
                     }.get(candidate.suffix.lower(), "application/octet-stream")
-                    self.send(200, candidate.read_bytes(), mime, extra_headers={
+                    self.send(200, candidate.read_bytes(), mime, allow_wasm=True, extra_headers={
                         "Cross-Origin-Opener-Policy": "same-origin",
                         "Cross-Origin-Embedder-Policy": "require-corp",
                         "Cross-Origin-Resource-Policy": "same-origin",
@@ -1450,32 +1571,73 @@ def make_handler(explorer):
                 fn, port = explorer.sources["pilot"]
                 live = api_get(port, "/v1/status")
                 hr = normalize_hashrate(api_get(port, "/v1/network/hashrate") if live else None)
+                peer_live = {}
+                if len(explorer.sources) > 1:
+                    peer_port = 4202 if port == 14202 else 14202
+                    peer_live = api_get(peer_port, "/v1/status")
+                    if peer_live and peer_live.get("network") not in (None, NETWORK_NAME):
+                        peer_live = {}
                 try:
                     with snapshot(fn) as db:
                         short_hr = compute_short_window_hashrate(recent_headers(db, 14), int(time()))
                 except (sqlite3.Error, OSError):
                     short_hr = compute_short_window_hashrate([], int(time()))
                 gw_port = getattr(explorer, "gateway_port", None)
+                if gw_port:
+                    gw_probe = api_get(gw_port, "/readyz")
+                    if gw_probe.get("ready") is True:
+                        gw_state = "healthy"
+                    elif gw_probe:
+                        gw_state = "degraded"
+                    else:
+                        gw_state = "not_probed"
+                else:
+                    gw_state = "unavailable"
+                active_tip = live.get("active_tip") if isinstance(live.get("active_tip"), dict) else {}
+                other_tip = peer_live.get("active_tip") if isinstance(peer_live.get("active_tip"), dict) else {}
+                if other_tip and other_tip.get("id") and active_tip.get("id"):
+                    if other_tip["id"] == active_tip["id"]:
+                        same_tip = True
+                        comparison_state = "agreed"
+                    else:
+                        same_tip = False
+                        comparison_state = "tip_mismatch"
+                    source_count = 2
+                    independent_comparison = True
+                else:
+                    same_tip = None
+                    comparison_state = "comparison_unavailable"
+                    source_count = 1 if live else 0
+                    independent_comparison = False
                 self.send(200, json.dumps({
+                    "schema_version": "1.1",
                     "version": APP_VERSION,
+                    "git_revision": BUILD_GIT_REV,
                     "network": NETWORK_NAME,
                     "observed_at_unix": int(time()),
-                    "source_count": 1,
-                    "independent_comparison": False,
+                    "source_count": source_count,
+                    "independent_comparison": independent_comparison,
+                    "same_tip": same_tip,
+                    "comparison_state": comparison_state,
                     "components": {
                         "explorer": "healthy",
                         "node": "healthy" if live and live.get("ready") else "unavailable",
-                        "gateway": "configured" if gw_port else "unavailable",
-                        "job_provider": "configured" if gw_port else "unavailable",
+                        "gateway": gw_state,
+                        "job_provider": "not_probed" if gw_port else "unavailable",
                         "hashrate_state": hr["display_state"],
                         "short_window_hashrate_state": short_hr["display_state"],
                     },
                     "short_window_hashrate": short_hr,
-                    "active_height": (live.get("active_tip") or {}).get("height") if live else None,
+                    "active_height": active_tip.get("height") if active_tip else None,
+                    "active_tip_id": active_tip.get("id") if active_tip else None,
                     "sync_stage": live.get("sync_stage") if live else "unavailable",
                     "peer_count": live.get("peer_count") if live else None,
                     "storage_health": live.get("storage_health") if live else "unavailable",
-                    "scope_note": "Single operator observation source; independent peer agreement is not established by one node.",
+                    "scope_note": (
+                        "Two local sources compared; independent operator diversity is not verified by loopback."
+                        if source_count == 2
+                        else "Single operator observation source; independent peer agreement is not established by one node."
+                    ),
                 }).encode(), "application/json")
                 return
             if url.path == "/api/charts":
@@ -1527,13 +1689,13 @@ def make_handler(explorer):
                         return
                 self.send(404, b'{"error":"asset_not_found"}', "application/json")
                 return
-            if url.path in READ_FILES or url.path in ("/status", "/whitepaper", "/guide"):
-                # Serve built React SPA with SSR route metadata & semantic initial HTML
+            canonical_spa = is_valid_spa_route(url.path)
+            if canonical_spa is not None:
                 spa_index = SPA_DIST_DIR / "index.html"
-                if spa_index.is_file() and not url.path.endswith((".js", ".css")):
+                if spa_index.is_file():
                     html_bytes = seo.render_ssr_html(
                         spa_index.read_text(encoding="utf-8"),
-                        url.path,
+                        canonical_spa,
                         origin,
                         APP_VERSION,
                         NETWORK_NAME,
@@ -1547,16 +1709,25 @@ def make_handler(explorer):
                         extra_headers={"Link": '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/openapi+json"'},
                     )
                     return
-                if url.path in READ_FILES:
-                    file, kind = READ_FILES[url.path]
-                    if url.path == "/" and ("q" in parse_qs(url.query) or "view" in parse_qs(url.query)):
-                        file = "index.html"
-                    self.send(200, (HERE / file).read_bytes(), kind)
+                if canonical_spa == "/guide":
+                    self.send(200, render_guide_html(), "text/html")
                     return
+                missing_html = (
+                    f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                    f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    f"<title>U-PoW v{APP_VERSION} — UI Build Missing</title></head>"
+                    f"<body style='background:#0e1013;color:#f2f1ed;font-family:system-ui,sans-serif;padding:2rem'>"
+                    f"<h1>U-PoW Explorer UI Not Built</h1>"
+                    f"<p>The production frontend bundle at <code>apps/explorer/dist/index.html</code> is missing. "
+                    f"Run <code>npm --prefix apps/explorer/ui run build</code>.</p></body></html>"
+                ).encode("utf-8")
+                self.send(503, missing_html, "text/html")
+                return
+            if url.path not in {"/api/dashboard", "/api/blocks", "/api/search", "/api/addresses", "/api/mempool"}:
+                self.send(404, b'{"error":"not_found"}', "application/json")
+                return
             try:
-                payload = explorer.get(url.path, parse_qs(url.query, max_num_fields=12)) if url.path in {
-                    "/api/dashboard", "/api/blocks", "/api/search", "/api/addresses", "/api/mempool"
-                } else None
+                payload = explorer.get(url.path, parse_qs(url.query, max_num_fields=12))
                 status = 200 if payload is not None else 404
             except ValueError as error:
                 status, payload = 400, {"error": str(error)}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sign-and-submit-draft"
+description = "Enables the sign_and_submit_draft command without any pre-configured scope."
+commands.allow = ["sign_and_submit_draft"]
+
+[[permission]]
+identifier = "deny-sign-and-submit-draft"
+description = "Denies the sign_and_submit_draft command without any pre-configured scope."
+commands.deny = ["sign_and_submit_draft"]

@@ -70,7 +70,11 @@ function formatBlockAge(secs: number | null): string {
 
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
+  // O06: separate privacy mask (UI display only) from real session lock (blocks Rust signing & clears drafts).
+  const [masked, setMasked] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [requiresPassToUnlock, setRequiresPassToUnlock] = useState(false);
+  const [unlockPass, setUnlockPass] = useState("");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [explorerQuery, setExplorerQuery] = useState("");
   const [updateOutcome, setUpdateOutcome] = useState<UpdateCheckOutcome | null>(null);
@@ -251,6 +255,34 @@ export function App() {
     return () => clearInterval(tmr);
   }, [tab]);
 
+  const handleLockSession = async () => {
+    try {
+      await callBackend("lock_session");
+      const st = await callBackend<{ locked: boolean; requires_passphrase_to_unlock: boolean }>(
+        "get_session_lock_status"
+      ).catch(() => ({ locked: true, requires_passphrase_to_unlock: false }));
+      setLocked(true);
+      setRequiresPassToUnlock(Boolean(st.requires_passphrase_to_unlock));
+      setUnlockPass("");
+      notify("info", "Wallet session locked (drafts cleared, signing disabled)");
+    } catch (e) {
+      notify("bad", String(e));
+    }
+  };
+
+  const handleUnlockSession = async () => {
+    try {
+      await callBackend("unlock_session", {
+        passphrase: requiresPassToUnlock ? unlockPass : null,
+      });
+      setLocked(false);
+      setUnlockPass("");
+      notify("ok", "Wallet session unlocked");
+    } catch (e) {
+      notify("bad", String(e));
+    }
+  };
+
   const handleSelectAccount = async (id: string) => {
     setActiveAcctId(id);
     try {
@@ -370,13 +402,31 @@ export function App() {
 
         <main className="desk-main">
           {locked ? (
-            <div className="upow-card" style={{ maxWidth: 420 }}>
-              <h2 style={{ marginTop: 0 }}>UI Locked</h2>
-              <p style={{ color: "var(--muted)", fontSize: 13 }}>
-                Unlock to resume viewing wallet balances and sending transactions.
+            <div className="upow-card" style={{ maxWidth: 420, display: "grid", gap: 12 }}>
+              <h2 style={{ margin: 0 }}>Session Locked</h2>
+              <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>
+                All transfer drafts are cleared and signing is blocked in Rust until you unlock the session.
               </p>
-              <button type="button" className="upow-btn primary" onClick={() => setLocked(false)}>
-                Unlock UI
+              {requiresPassToUnlock && (
+                <div>
+                  <label className="upow-label" htmlFor="desk-unlock-pass">Wallet Password</label>
+                  <input
+                    id="desk-unlock-pass"
+                    type="password"
+                    className="upow-input"
+                    placeholder="Enter wallet password"
+                    value={unlockPass}
+                    onChange={(e) => setUnlockPass(e.target.value)}
+                  />
+                </div>
+              )}
+              <button
+                type="button"
+                className="upow-btn primary"
+                disabled={requiresPassToUnlock && !unlockPass}
+                onClick={() => void handleUnlockSession()}
+              >
+                Unlock Session
               </button>
             </div>
           ) : (
@@ -387,6 +437,7 @@ export function App() {
                 const shmBytes = Number(safeBigInt(storageStatus?.shm_file_bytes));
                 const spoolBytes = Number(safeBigInt(storageStatus?.spool_bytes));
                 const totalArchiveBytes = dbBytes + walBytes + shmBytes;
+                const prunedBelow = safeBigInt(storageStatus?.pruned_below_height);
                 const hasStorage = storageStatus !== null;
                 return (
                   <div style={{ display: "grid", gap: 16, width: "100%" }}>
@@ -484,7 +535,9 @@ export function App() {
                           value={status?.archive_enabled ? "Archive" : status ? "Pruned" : "—"}
                           sub={
                             storageStatus
-                              ? `${storageStatus.owner_index_enabled ? "Owner index on" : "Owner index off"} · Pruned < ${storageStatus.pruned_below_height}`
+                              ? `${storageStatus.owner_index_enabled ? "Owner index on" : "Owner index off"} · ${
+                                  prunedBelow > 0n ? `Pruned below #${prunedBelow.toLocaleString("en-US")}` : "None pruned"
+                                }`
                               : "Waiting for node"
                           }
                         />
@@ -493,7 +546,7 @@ export function App() {
                           value={hasStorage ? formatBytes(totalArchiveBytes) : "—"}
                           sub={
                             hasStorage
-                              ? `DB ${formatBytes(dbBytes)} · WAL ${formatBytes(walBytes)} · Spool ${formatBytes(spoolBytes)}`
+                              ? `DB ${formatBytes(dbBytes)} · WAL ${formatBytes(walBytes)} · SHM ${formatBytes(shmBytes)} (Spool ${formatBytes(spoolBytes)})`
                               : "Unavailable"
                           }
                           tone="ok"
@@ -522,6 +575,7 @@ export function App() {
                   contacts={contacts}
                   tipHeight={status?.active_tip?.height ?? "0"}
                   mempoolTxCount={status?.mempool_tx_count ?? 0}
+                  masked={masked}
                   onSelectAccount={(id) => void handleSelectAccount(id)}
                   onOpenCreateWallet={() => setCreateModalOpen(true)}
                   onRefreshWallet={() => void refreshWallet()}
@@ -737,8 +791,10 @@ export function App() {
                 <SettingsView
                   animationsEnabled={animationsEnabled}
                   onToggleAnimations={setAnimationsEnabled}
+                  masked={masked}
+                  onToggleMask={() => setMasked((v) => !v)}
                   locked={locked}
-                  onToggleLock={() => setLocked((v) => !v)}
+                  onToggleLock={() => (locked ? void handleUnlockSession() : void handleLockSession())}
                   updateOutcome={updateOutcome}
                   onUpdateOutcome={setUpdateOutcome}
                   onNotify={notify}

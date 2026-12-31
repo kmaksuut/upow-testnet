@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.7"
+version = "1.0.8"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0 OR MIT"
@@ -40,6 +40,11 @@ snow = "0.10"
 bech32 = "0.12"
 aes-gcm = "0.10"
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query", "matched-path"] }
+sha2 = "0.10"
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "prefer-post-quantum"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
+aws-lc-rs = "1.19.0"
+rustls-pki-types = "1.16.0"
 
 [profile.release]
 opt-level = 3

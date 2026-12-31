@@ -6,7 +6,13 @@
 //! - Power-of-two split Merkle tree (no last-leaf duplication)
 //! - Pure FIPS 204 `ML-DSA-44` wrapper (`fips204`, empty context)
 
+#[cfg(feature = "pq-governance")]
+pub mod agility;
 pub mod mldsa;
+#[cfg(feature = "pq-governance")]
+pub mod mldsa87;
+#[cfg(feature = "pq-governance")]
+pub mod release_manifest;
 pub mod sha256;
 
 use sha3::{Digest, Sha3_256, Sha3_384};

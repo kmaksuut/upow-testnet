@@ -41,7 +41,17 @@ export function extractToc(markdown: string): TocHeading[] {
 
 function isSafeHref(href: string): boolean {
   const trimmed = href.trim();
-  if (trimmed.startsWith("#") || trimmed.startsWith("/")) return true;
+  if (!trimmed) return false;
+  // Reject control characters / whitespace obfuscation (e.g. java\nscript:)
+  const normalized = trimmed.replace(/[\u0000-\u0020\u007f]+/g, "").toLowerCase();
+  if (
+    normalized.startsWith("javascript:") ||
+    normalized.startsWith("vbscript:") ||
+    normalized.startsWith("data:")
+  ) {
+    return false;
+  }
+  if (trimmed.startsWith("#") || (trimmed.startsWith("/") && !trimmed.startsWith("//"))) return true;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:";
@@ -218,7 +228,14 @@ export function SafeMarkdown({
         const blob = `${headers.join(" ")} ${rows.map((r) => r.join(" ")).join(" ")}`.toLowerCase();
         if (!fq || blob.includes(fq)) {
           items.push(
-            <div key={`tbl-${i}`} className="upow-table-wrap" style={{ margin: "12px 0" }}>
+            <div
+              key={`tbl-${i}`}
+              className="upow-table-wrap"
+              role="region"
+              aria-label={`Scrollable data table: ${headers[0] || "details"}`}
+              tabIndex={0}
+              style={{ margin: "12px 0" }}
+            >
               <table className="upow-table">
                 <thead>
                   <tr>

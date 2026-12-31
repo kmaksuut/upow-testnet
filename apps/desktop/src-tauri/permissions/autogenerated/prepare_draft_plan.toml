@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-prepare-draft-plan"
+description = "Enables the prepare_draft_plan command without any pre-configured scope."
+commands.allow = ["prepare_draft_plan"]
+
+[[permission]]
+identifier = "deny-prepare-draft-plan"
+description = "Denies the prepare_draft_plan command without any pre-configured scope."
+commands.deny = ["prepare_draft_plan"]

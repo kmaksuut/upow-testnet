@@ -37,6 +37,8 @@ import android.os.Handler
 import android.os.Looper
 import local.upow.testnet1.BuildConfig
 import local.upow.testnet1.data.AppUpdater
+import local.upow.testnet1.data.StagedUpdateState
+import local.upow.testnet1.data.UpdateStage
 import local.upow.testnet1.miner.MinerController
 import local.upow.testnet1.notifications.UpowNotifier
 import local.upow.testnet1.theme.MonoStyle
@@ -59,6 +61,7 @@ fun SettingsScreen(
     var showTokens by remember { mutableStateOf(false) }
     var profileJson by remember(ui.profile.rawJson) { mutableStateOf(ui.profile.rawJson) }
     var updateBusy by remember { mutableStateOf(false) }
+    var stagedUpdate by remember { mutableStateOf(StagedUpdateState()) }
     var updateStatus by remember { mutableStateOf("") }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val notifEnabled = UpowNotifier.hasNotificationPermission(context)
@@ -185,44 +188,124 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("App Updates", style = MaterialTheme.typography.titleMedium, color = UpowColors.Text)
-                    StatusPill(text = "Pre-release", tone = PillTone.ACCENT)
-                }
-                Text(
-                    "Checks published UPOW-TESTNET-2 pre-releases, verifies SHA-256 against SHA256SUMS.txt, and launches the Android installer automatically when you tap below.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = UpowColors.Muted,
-                )
-                if (updateStatus.isNotBlank()) {
-                    Text(
-                        updateStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = UpowColors.Accent,
+                    StatusPill(
+                        text = if (BuildConfig.ALLOW_SELF_UPDATE) "Direct · ML-DSA-87" else "Store-managed",
+                        tone = if (BuildConfig.ALLOW_SELF_UPDATE) PillTone.ACCENT else PillTone.INFO,
                     )
                 }
-                PrimaryActionButton(
-                    label = if (updateBusy) "Updating…" else "Check for updates",
-                    enabled = !updateBusy,
-                    onClick = {
-                        if (updateBusy) return@PrimaryActionButton
-                        updateBusy = true
-                        updateStatus = "Checking GitHub pre-releases…"
-                        val miningNow = MinerController.state.value.isRunning
-                        Thread {
-                            val res = AppUpdater.checkAndInstallPrereleaseUpdate(
-                                context = context.applicationContext,
-                                currentVersion = BuildConfig.VERSION_NAME,
-                                isMiningActive = miningNow,
-                                onStatus = { msg -> mainHandler.post { updateStatus = msg } },
-                            )
-                            mainHandler.post {
-                                updateBusy = false
+                if (!BuildConfig.ALLOW_SELF_UPDATE) {
+                    Text(
+                        "In-app APK self-updating is disabled in the Play Store flavor. Updates are delivered through the store.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UpowColors.Muted,
+                    )
+                } else {
+                    Text(
+                        "Separate Check, Download, Verify, and Install steps. Verifies detached ML-DSA-87 release manifests, SHA-384 digests, and Android package archive metadata before launching the installer.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UpowColors.Muted,
+                    )
+                    if (AppUpdater.PINNED_ROOT_KEYS.isEmpty()) {
+                        NoticeBanner(
+                            tone = PillTone.WARN,
+                            title = "Verification fail-closed",
+                            body = "No pinned ML-DSA-87 release root keys are embedded in this build yet. Self-install is blocked until release keys are pinned.",
+                        )
+                    }
+                    if (updateStatus.isNotBlank()) {
+                        Text(
+                            updateStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (stagedUpdate.isError) UpowColors.Warn else UpowColors.Accent,
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryActionButton(
+                            label = "Check",
+                            enabled = !updateBusy,
+                            onClick = {
+                                updateBusy = true
+                                updateStatus = "Checking GitHub pre-releases…"
+                                Thread {
+                                    val res = AppUpdater.checkForUpdate(
+                                        currentVersion = BuildConfig.VERSION_NAME,
+                                        onStatus = { msg -> mainHandler.post { updateStatus = msg } },
+                                    )
+                                    mainHandler.post {
+                                        updateBusy = false
+                                        updateStatus = res.message
+                                        res.staged?.let { stagedUpdate = it }
+                                        appState.postMessage(res.message)
+                                    }
+                                }.start()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SecondaryActionButton(
+                            label = "Download",
+                            enabled = !updateBusy && stagedUpdate.stage == UpdateStage.CHECKED,
+                            onClick = {
+                                val current = stagedUpdate
+                                updateBusy = true
+                                updateStatus = "Downloading release artifacts…"
+                                Thread {
+                                    val res = AppUpdater.downloadUpdate(
+                                        context = context.applicationContext,
+                                        staged = current,
+                                        onStatus = { msg -> mainHandler.post { updateStatus = msg } },
+                                    )
+                                    mainHandler.post {
+                                        updateBusy = false
+                                        updateStatus = res.message
+                                        res.staged?.let { stagedUpdate = it }
+                                        appState.postMessage(res.message)
+                                    }
+                                }.start()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryActionButton(
+                            label = "Verify",
+                            enabled = !updateBusy && stagedUpdate.stage == UpdateStage.DOWNLOADED,
+                            onClick = {
+                                val current = stagedUpdate
+                                updateBusy = true
+                                updateStatus = "Verifying ML-DSA-87 manifest & SHA-384…"
+                                Thread {
+                                    val res = AppUpdater.verifyDownloadedUpdate(
+                                        context = context.applicationContext,
+                                        staged = current,
+                                        onStatus = { msg -> mainHandler.post { updateStatus = msg } },
+                                    )
+                                    mainHandler.post {
+                                        updateBusy = false
+                                        updateStatus = res.message
+                                        res.staged?.let { stagedUpdate = it }
+                                        appState.postMessage(res.message)
+                                    }
+                                }.start()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        PrimaryActionButton(
+                            label = "Install",
+                            enabled = !updateBusy && stagedUpdate.stage == UpdateStage.VERIFIED,
+                            onClick = {
+                                val miningNow = MinerController.state.value.isRunning
+                                val res = AppUpdater.launchInstaller(
+                                    context = context.applicationContext,
+                                    staged = stagedUpdate,
+                                    isMiningActive = miningNow,
+                                )
                                 updateStatus = res.message
                                 appState.postMessage(res.message)
-                            }
-                        }.start()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
 
             UpowCard {
@@ -232,7 +315,7 @@ fun SettingsScreen(
                 KeyValueRow("Network", BuildConfig.NETWORK_NAME)
                 KeyValueRow("Cryptography", "ML-DSA-44 · SHA3-384")
                 KeyValueRow("PoW algorithm", "Argon2d · 128 MiB")
-                KeyValueRow("Distribution", "Unified single APK")
+                KeyValueRow("Distribution", BuildConfig.DISTRIBUTION_FLAVOR)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryActionButton(
                         label = "Guide",

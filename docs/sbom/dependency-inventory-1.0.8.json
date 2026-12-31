@@ -1,0 +1,101 @@
+{
+  "generated_at": "2026-12-31T15:02:27.361295+00:00",
+  "cargo_lockfiles": [
+    {
+      "name": "root-workspace",
+      "components": 220,
+      "lock_sha256_prefix": "1d7fe4b833badad5"
+    },
+    {
+      "name": "desktop-tauri",
+      "components": 431,
+      "lock_sha256_prefix": "d9f10a8ff794af8f"
+    },
+    {
+      "name": "desktop-installer",
+      "components": 418,
+      "lock_sha256_prefix": "f5bb7845f1e22bbc"
+    },
+    {
+      "name": "android-rust",
+      "components": 99,
+      "lock_sha256_prefix": "5febb2adf60369b3"
+    },
+    {
+      "name": "web-miner",
+      "components": 33,
+      "lock_sha256_prefix": "3950681484f31b0e"
+    },
+    {
+      "name": "web-wallet",
+      "components": 71,
+      "lock_sha256_prefix": "8075694589d4d948"
+    }
+  ],
+  "npm": {
+    "packages/network-model/package.json": {
+      "version": "1.0.8",
+      "dependencies": {},
+      "devDependencies": {
+        "typescript": "^5.8.3",
+        "vitest": "^5.1.2"
+      }
+    },
+    "packages/ui/package.json": {
+      "version": "1.0.8",
+      "dependencies": {
+        "lucide-react": "^1.96.0"
+      },
+      "devDependencies": {
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0",
+        "typescript": "^5.8.3"
+      }
+    },
+    "apps/explorer/ui/package.json": {
+      "version": "1.0.8",
+      "dependencies": {
+        "@upow/network-model": "file:../../../packages/network-model",
+        "@upow/ui": "file:../../../packages/ui",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0"
+      },
+      "devDependencies": {
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "@vitejs/plugin-react": "^4.3.4",
+        "typescript": "^5.8.3",
+        "vite": "^6.3.5"
+      }
+    },
+    "apps/desktop/package.json": {
+      "version": "1.0.8",
+      "dependencies": {
+        "@tauri-apps/api": "^2.5.0",
+        "@upow/network-model": "file:../../packages/network-model",
+        "@upow/ui": "file:../../packages/ui",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0"
+      },
+      "devDependencies": {
+        "@tauri-apps/cli": "^2.5.0",
+        "@tauri-custom-installer/cli": "^0.4.3",
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "@vitejs/plugin-react": "^4.3.4",
+        "typescript": "^5.8.3",
+        "vite": "^6.3.5"
+      }
+    }
+  },
+  "python_dev_build_only": [
+    "playwright (dev/test)",
+    "reportlab (whitepaper PDF)"
+  ],
+  "gradle_wrapper": {
+    "version": "8.11.1",
+    "sha256": "f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6"
+  }
+}

@@ -2,7 +2,7 @@
   "template": "react",
   "productName": "U-PoW Desktop",
   "identifier": "local.upow.testnet1.desktop",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "publisher": "U-PoW Network",
   "mainBinaryName": "upow-desktop.exe",
   "obfuscate": false,

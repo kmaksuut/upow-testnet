@@ -94,7 +94,11 @@ fn print_usage() {
          \x20 miner pool          --server <host:port> --payout-address <address> [--worker <name>] [--threads <n>] [--cpu-duty 10..100]\n\
          \x20 miner remote        [--gateway https://host:port] --payout-address <address> [--work-token-file <file>] [--cpu-duty 10..85] [--once]\n\
          \x20 node status         --api <loopback>\n\
-         \x20 wallet new|address|balance|prepare-transfer|sign|submit|backup|restore ...\n\
+         \x20 node identity show  --data-dir <dir> [--file <path>]\n\
+         \x20 node identity rotate --data-dir <dir> [--file <path>] [--backup-dir <dir>]\n\
+         \x20 release sign-manifest   --manifest <path> --pk-file <path> --sk-file <path> --out-sig <path>\n\
+         \x20 release verify-manifest --manifest <path> --sig <path> --root-pk-file <path> --network <net> --channel <ch> --platform <plat> --origin <url> [--floor-file <path>] [--artifact <path>] [--current-version <ver>] [--commit-floor]\n\
+         \x20 wallet new|address|balance|prepare-transfer|prepare-multi-send|prepare-burn|simulate|sign|submit|backup|restore ...\n\
          "
     );
 }
@@ -147,11 +151,11 @@ fn print_stats(store: &SqliteChainStore, profile: StorageProfile) -> Result<(), 
     Ok(())
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<u8, String> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         print_usage();
-        return Ok(());
+        return Ok(0);
     }
     let cmd = args[1].as_str();
     let rest = &args[2..];
@@ -177,16 +181,16 @@ fn run() -> Result<(), String> {
             println!("network={} chain_id={} genesis_id={} timestamp={} minimum_fee_per_4096={} hrp={}",
                 m.network_name, m.chain_id.to_hex(), m.genesis_id.to_hex(), m.genesis_timestamp,
                 upow_primitives::minimum_fee(4096),upow_wallet::AddressNetwork::active().hrp_str());
-            Ok(())
+            Ok(0)
         }
         "miner" if rest == ["workers"] => {
             let n = upow_miner::default_auto_threads();
             println!("auto_workers={n} miner_scratch_mib={} node_scratch_mib=128", n * 128);
-            Ok(())
+            Ok(0)
         }
         "payments" if rest.first().map(String::as_str) == Some("inspect") => {
             println!("offline_owner_commitment={}",upow_consensus::payment_lab::inspect(&rest[1..].join(" "))?);
-            Ok(())
+            Ok(0)
         }
         "payments" => {
             if rest.len()!=2 {return Err("expected payments demo <uni> or payments issuance <height>".into());}
@@ -196,15 +200,15 @@ fn run() -> Result<(), String> {
                 "demo" if (1..=600000).contains(&n)=>println!("{}",upow_consensus::payment_lab::run(n).map_err(|e|e.to_string())?),
                 _=>return Err("expected demo <1..600000 uni> or issuance <height>".into())
             }
-            Ok(())
+            Ok(0)
         }
         "-h" | "--help" | "help" => {
             print_usage();
-            Ok(())
+            Ok(0)
         }
         "-V" | "--version" | "version" => {
             println!("upow-cli {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
+            Ok(0)
         }
         "repair-headers" => {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
@@ -218,7 +222,7 @@ fn run() -> Result<(), String> {
                 "REPAIR_HEADERS_OK repaired={repaired} still_invalid={remaining_invalid} data_dir={}",
                 dir.display()
             );
-            Ok(())
+            Ok(0)
         }
         "init" => {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
@@ -226,7 +230,8 @@ fn run() -> Result<(), String> {
             let store = SqliteChainStore::open_pilot(&db_file(&dir), profile, owner_idx)
                 .map_err(|e| e.to_string())?;
             println!("INIT_OK data_dir={}", dir.display());
-            print_stats(&store, profile)
+            print_stats(&store, profile)?;
+            Ok(0)
         }
         "status" | "storage-stats" => {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
@@ -236,7 +241,8 @@ fn run() -> Result<(), String> {
                 profile,
             )
             .map_err(|e| e.to_string())?;
-            print_stats(&store, profile)
+            print_stats(&store, profile)?;
+            Ok(0)
         }
         "validate-block" => {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
@@ -254,7 +260,7 @@ fn run() -> Result<(), String> {
                 undo.applied_height(),
                 undo.applied_block_id().to_hex()
             );
-            Ok(())
+            Ok(0)
         }
         "replay" => {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
@@ -286,7 +292,7 @@ fn run() -> Result<(), String> {
                 store.tip().height,
                 fp.to_hex()
             );
-            Ok(())
+            Ok(0)
         }
         "utxo-get" => {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
@@ -308,7 +314,7 @@ fn run() -> Result<(), String> {
             match store.get_utxo_point(&op).map_err(|e| e.to_string())? {
                 None => {
                     println!("UTXO_NOT_FOUND");
-                    Ok(())
+                    Ok(0)
                 }
                 Some(r) => {
                     println!(
@@ -318,7 +324,7 @@ fn run() -> Result<(), String> {
                         r.created_height,
                         r.is_coinbase
                     );
-                    Ok(())
+                    Ok(0)
                 }
             }
         }
@@ -339,7 +345,7 @@ fn run() -> Result<(), String> {
                 amt,
                 cnt
             );
-            Ok(())
+            Ok(0)
         }
         "backup" => {
             let sub = rest.first().map(|s| s.as_str()).unwrap_or("");
@@ -360,7 +366,7 @@ fn run() -> Result<(), String> {
                         mf.db_sha3_384_hex,
                         mf.state_fingerprint_hex
                     );
-                    Ok(())
+                    Ok(0)
                 }
                 "restore" => {
                     let dest = PathBuf::from(require_flag(sub_args, "--data-dir")?);
@@ -387,7 +393,7 @@ fn run() -> Result<(), String> {
                         "BACKUP_RESTORE_OK validation_origin={origin} height={} state_fingerprint={}",
                         mf.tip_height, mf.state_fingerprint_hex
                     );
-                    Ok(())
+                    Ok(0)
                 }
                 _ => Err("expected 'backup create' or 'backup restore'".into()),
             }
@@ -412,7 +418,7 @@ fn run() -> Result<(), String> {
                 sum.file_bytes,
                 sum.state_fingerprint.to_hex()
             );
-            Ok(())
+            Ok(0)
         }
         "snapshot-inspect-v1" => {
             let inp = PathBuf::from(require_flag(rest, "--in")?);
@@ -431,7 +437,7 @@ fn run() -> Result<(), String> {
                 sum.utxo_count,
                 sum.state_fingerprint.to_hex()
             );
-            Ok(())
+            Ok(0)
         }
         "prune" => {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
@@ -445,7 +451,7 @@ fn run() -> Result<(), String> {
                 "PRUNE_OK pruned_below_height={} blocks_pruned={} undos_deleted={} storage_revision={}",
                 ps.pruned_below_height, ps.blocks_pruned, ps.undos_deleted, ps.storage_revision
             );
-            Ok(())
+            Ok(0)
         }
         "mine-local" => {
             let dir = PathBuf::from(require_flag(rest, "--data-dir")?);
@@ -522,19 +528,21 @@ fn run() -> Result<(), String> {
                 total_nonces,
                 fp.to_hex()
             );
-            Ok(())
+            Ok(0)
         }
-        "node" => net_cli::run_node_cmd(rest, profile),
-        "pool" => net_cli::run_pool_cmd(rest, profile),
-        "miner" => net_cli::run_miner_cmd(rest),
-        "wallet" => net_cli::run_wallet_cmd(rest),
+        "node" => net_cli::run_node_cmd(rest, profile).map(|()| 0),
+        "pool" => net_cli::run_pool_cmd(rest, profile).map(|()| 0),
+        "miner" => net_cli::run_miner_cmd(rest).map(|()| 0),
+        "wallet" => net_cli::run_wallet_cmd_exit(rest),
+        "release" => net_cli::run_release_cmd(rest).map(|()| 0),
         other => Err(format!("unknown subcommand '{other}'")),
     }
 }
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("ERROR: {e}");
             ExitCode::FAILURE

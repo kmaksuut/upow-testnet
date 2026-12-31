@@ -2,11 +2,13 @@ import React, { useEffect, useState } from "react";
 import { APP_VERSION, CHAIN_ID, DEFAULT_BOOTSTRAP_PEER, NETWORK_NAME } from "@upow/network-model";
 import { StatusBadge, type ToastTone } from "@upow/ui";
 import { callBackend } from "../lib/tauriBridge";
-import type { DesktopUpdatePrefs, PrereleaseUpdateCheckDto, UpdateCheckOutcome } from "../lib/types";
+import type { DesktopUpdatePrefs, UpdateCheckOutcome, UpdateStepStatusDto } from "../lib/types";
 
 export function SettingsView({
   animationsEnabled,
   onToggleAnimations,
+  masked,
+  onToggleMask,
   locked,
   onToggleLock,
   updateOutcome,
@@ -15,6 +17,8 @@ export function SettingsView({
 }: {
   animationsEnabled: boolean;
   onToggleAnimations: (enabled: boolean) => void;
+  masked: boolean;
+  onToggleMask: () => void;
   locked: boolean;
   onToggleLock: () => void;
   updateOutcome: UpdateCheckOutcome | null;
@@ -22,14 +26,14 @@ export function SettingsView({
   onNotify: (tone: ToastTone, msg: string) => void;
 }) {
   const [prefs, setPrefs] = useState<DesktopUpdatePrefs>({
-    channel: "beta",
+    channel: "stable",
     auto_download: false,
   });
   const [about, setAbout] = useState<{ desktop_version: string; node_version: string | null } | null>(null);
   const [peerInput, setPeerInput] = useState(DEFAULT_BOOTSTRAP_PEER);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateStage, setUpdateStage] = useState<string>("");
-  const [lastCheck, setLastCheck] = useState<PrereleaseUpdateCheckDto | null>(null);
+  const [stepStatus, setStepStatus] = useState<UpdateStepStatusDto | null>(null);
 
   useEffect(() => {
     callBackend<DesktopUpdatePrefs>("get_update_prefs").then(setPrefs).catch(() => {});
@@ -40,66 +44,96 @@ export function SettingsView({
 
   const persistPrefs = async (next: DesktopUpdatePrefs) => {
     setPrefs(next);
+    setStepStatus(null);
+    setUpdateStage("");
     try {
       await callBackend("save_update_prefs", { prefs: next });
-      onNotify("ok", "Update preferences saved");
+      onNotify("ok", `Update channel saved (${next.channel})`);
     } catch (e) {
       onNotify("bad", String(e));
     }
   };
 
-  const handleCheckAndAutoUpdate = async () => {
+  // K04/PQ03: separated Check -> Download -> Verify -> Install honoring saved channel,
+  // with ZERO UI-supplied URL or digest.
+  const handleCheckManifest = async () => {
     if (updateBusy) return;
     setUpdateBusy(true);
-    setUpdateStage("Checking GitHub pre-releases…");
+    setUpdateStage(`Checking signed ML-DSA-87 manifest for ${prefs.channel}…`);
     try {
-      const check = await callBackend<PrereleaseUpdateCheckDto>("check_prerelease_update");
-      setLastCheck(check);
-      if (!check.available || !check.latest_version || !check.download_url || !check.asset_name) {
-        onUpdateOutcome({
-          eligible: false,
-          reason: check.reason,
-          version: check.latest_version ?? check.current_version,
-          channel: "beta",
-        });
-        setUpdateStage(
-          check.reason === "up_to_date"
-            ? `You are up to date (v${check.current_version}).`
-            : `No newer pre-release installed (${check.reason.replace(/_/g, " ")}).`
-        );
-        onNotify("info", `Up to date on pre-release channel (v${check.current_version}).`);
-        return;
-      }
-
+      const res = await callBackend<UpdateStepStatusDto>("check_update_manifest");
+      setStepStatus(res);
+      const eligible = res.stage === "checked" && !res.mining_active;
       onUpdateOutcome({
-        eligible: true,
-        reason: "prerelease_available",
-        version: check.latest_version,
-        channel: "beta",
+        eligible,
+        reason: res.reason,
+        version: res.version ?? about?.desktop_version ?? APP_VERSION,
+        channel: res.channel,
       });
-
-      if (check.mining_active) {
-        setUpdateStage(`Update v${check.latest_version} found. Stop mining before installing.`);
-        onNotify("warn", `v${check.latest_version} available — stop mining first to update.`);
-        return;
+      if (res.stage === "checked") {
+        setUpdateStage(`Verified ML-DSA-87 manifest for v${res.version} (seq ${res.release_sequence}). Ready to download.`);
+        onNotify("ok", `Verified manifest for v${res.version}.`);
+      } else {
+        setUpdateStage(`Check stopped: ${res.reason.replace(/_/g, " ")}.`);
+        onNotify("info", `Update check: ${res.reason.replace(/_/g, " ")}.`);
       }
-      if (!check.sha256) {
-        setUpdateStage(`Update v${check.latest_version} found, but SHA256SUMS.txt entry is missing.`);
-        onNotify("bad", "Missing SHA-256 digest in release; auto-update aborted.");
-        return;
-      }
-
-      setUpdateStage(`Downloading v${check.latest_version} & verifying SHA-256…`);
-      onNotify("info", `Downloading verified update v${check.latest_version}…`);
-      await callBackend("download_and_install_prerelease_update", {
-        downloadUrl: check.download_url,
-        assetName: check.asset_name,
-        expectedSha256: check.sha256,
-      });
-      setUpdateStage(`Installer launched for v${check.latest_version}. Closing app…`);
     } catch (e) {
       const msg = String(e);
-      setUpdateStage(`Update failed: ${msg}`);
+      setStepStatus(null);
+      setUpdateStage(`Manifest check rejected: ${msg}`);
+      onNotify("bad", msg);
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const handleDownload = async () => {
+    if (updateBusy || stepStatus?.stage !== "checked") return;
+    setUpdateBusy(true);
+    setUpdateStage(`Downloading verified artifact ${stepStatus.asset_name ?? ""}…`);
+    try {
+      const res = await callBackend<UpdateStepStatusDto>("download_update_artifact");
+      setStepStatus(res);
+      setUpdateStage(`Downloaded ${res.asset_name} (${res.byte_size} bytes). Run Verify before installing.`);
+      onNotify("ok", "Download complete — ready to verify.");
+    } catch (e) {
+      const msg = String(e);
+      setUpdateStage(`Download failed: ${msg}`);
+      onNotify("bad", msg);
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const handleVerify = async () => {
+    if (updateBusy || stepStatus?.stage !== "downloaded") return;
+    setUpdateBusy(true);
+    setUpdateStage("Verifying SHA-384 digest and SFX V4 signature footer…");
+    try {
+      const res = await callBackend<UpdateStepStatusDto>("verify_staged_update");
+      setStepStatus(res);
+      setUpdateStage(`Verified SHA-384 & SFX V4 footer for v${res.version}. Ready to install.`);
+      onNotify("ok", `v${res.version} verified and ready to install.`);
+    } catch (e) {
+      const msg = String(e);
+      setStepStatus(null);
+      setUpdateStage(`Verification failed: ${msg}`);
+      onNotify("bad", msg);
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const handleInstall = async () => {
+    if (updateBusy || stepStatus?.stage !== "verified") return;
+    setUpdateBusy(true);
+    setUpdateStage("Running pre-handoff re-hash and launching verified installer…");
+    try {
+      await callBackend("install_verified_update");
+      setUpdateStage(`Installer launched for v${stepStatus.version}. Closing app…`);
+    } catch (e) {
+      const msg = String(e);
+      setUpdateStage(`Install aborted: ${msg}`);
       onNotify("bad", msg);
     } finally {
       setUpdateBusy(false);
@@ -111,34 +145,80 @@ export function SettingsView({
       <h1 style={{ margin: 0 }}>Settings</h1>
 
       <div className="desk-two-col">
-        {/* Pre-Release Auto-Updater */}
+        {/* Signed ML-DSA-87 Updater (Check -> Download -> Verify -> Install) */}
         <section className="upow-card" style={{ display: "grid", gap: 12, alignContent: "start" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <div>
               <h2 style={{ margin: 0, fontSize: 15 }}>Updates</h2>
               <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
-                Manual pre-release auto-updater · verifies SHA-256 against SHA256SUMS.txt before installing
+                Detached ML-DSA-87 manifest verification · SHA-384 + SFX V4 check · monotonic rollback floor
               </div>
             </div>
-            <StatusBadge tone="accent">PRE-RELEASE</StatusBadge>
+            <StatusBadge tone="accent">{prefs.channel.toUpperCase()}</StatusBadge>
           </div>
 
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <div style={{ fontSize: 13 }}>
               Installed: <strong className="tabular">v{about?.desktop_version ?? APP_VERSION}</strong>
-              {lastCheck?.latest_version && lastCheck.available ? (
+              {stepStatus?.version ? (
                 <span style={{ color: "var(--accent-strong)", marginLeft: 10 }}>
-                  Latest pre-release: v{lastCheck.latest_version}
+                  Candidate: v{stepStatus.version}
                 </span>
               ) : null}
             </div>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+              <span style={{ color: "var(--muted)" }}>Channel</span>
+              <select
+                aria-label="Update channel"
+                className="upow-select"
+                style={{ width: "auto" }}
+                value={prefs.channel}
+                onChange={(e) =>
+                  void persistPrefs({
+                    ...prefs,
+                    channel: e.target.value as DesktopUpdatePrefs["channel"],
+                  })
+                }
+              >
+                <option value="stable">Stable</option>
+                <option value="beta">Beta</option>
+                <option value="nightly">Nightly</option>
+              </select>
+            </label>
+          </div>
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button
               type="button"
               className="upow-btn primary"
               disabled={updateBusy}
-              onClick={() => void handleCheckAndAutoUpdate()}
+              onClick={() => void handleCheckManifest()}
             >
-              {updateBusy ? "Updating…" : "Check for Updates"}
+              1. Check
+            </button>
+            <button
+              type="button"
+              className="upow-btn"
+              disabled={updateBusy || stepStatus?.stage !== "checked"}
+              onClick={() => void handleDownload()}
+            >
+              2. Download
+            </button>
+            <button
+              type="button"
+              className="upow-btn"
+              disabled={updateBusy || stepStatus?.stage !== "downloaded"}
+              onClick={() => void handleVerify()}
+            >
+              3. Verify
+            </button>
+            <button
+              type="button"
+              className="upow-btn danger"
+              disabled={updateBusy || stepStatus?.stage !== "verified" || Boolean(stepStatus?.mining_active)}
+              onClick={() => void handleInstall()}
+            >
+              4. Install
             </button>
           </div>
 
@@ -148,12 +228,17 @@ export function SettingsView({
                 <strong>Status:</strong>{" "}
                 {updateStage ||
                   (updateOutcome?.eligible
-                    ? `Update v${updateOutcome.version} available`
+                    ? `Update v${updateOutcome.version} verified`
                     : updateOutcome?.reason.replace(/_/g, " "))}
               </div>
-              {lastCheck?.release_notes && lastCheck.available && (
-                <div style={{ fontSize: 11.5, color: "var(--muted)", whiteSpace: "pre-wrap", maxHeight: 110, overflowY: "auto" }}>
-                  {lastCheck.release_notes.slice(0, 400)}
+              {stepStatus?.key_id_hex && (
+                <div className="mono" style={{ fontSize: 11, color: "var(--muted)", overflowWrap: "anywhere" }}>
+                  Signer Key ID: {stepStatus.key_id_hex}
+                </div>
+              )}
+              {stepStatus?.sha384_hex && (
+                <div className="mono" style={{ fontSize: 11, color: "var(--muted)", overflowWrap: "anywhere" }}>
+                  SHA-384: {stepStatus.sha384_hex}
                 </div>
               )}
             </div>
@@ -163,10 +248,10 @@ export function SettingsView({
             <input
               type="checkbox"
               checked={prefs.auto_download}
-              onChange={(e) => void persistPrefs({ ...prefs, channel: "beta", auto_download: e.target.checked })}
+              onChange={(e) => void persistPrefs({ ...prefs, auto_download: e.target.checked })}
               style={{ accentColor: "var(--accent-strong)" }}
             />
-            Remember pre-release auto-update preference (installs only when you click Check for Updates)
+            Remember update channel preference (no automatic install without your approval)
           </label>
         </section>
 
@@ -216,8 +301,11 @@ export function SettingsView({
             >
               Stop Node
             </button>
+            <button type="button" className="upow-btn" onClick={onToggleMask}>
+              {masked ? "Show Balances" : "Privacy Mask"}
+            </button>
             <button type="button" className="upow-btn" onClick={onToggleLock}>
-              {locked ? "Unlock UI" : "Lock UI"}
+              {locked ? "Unlock Session" : "Lock Session"}
             </button>
           </div>
         </section>

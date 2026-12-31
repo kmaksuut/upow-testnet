@@ -41,7 +41,7 @@ describe("@upow/network-model", () => {
     expect(first.progress).toBe(0);
     expect(first.reductionDeltaUpow).toBe(300n);
     expect(first.reductionPct).toBe(30);
-    expect(first.explanation).toContain("1,000 to 700 UPOW");
+    expect(first.explanation).toContain("1,000 → 700 UPOW");
     expect(first.explanation).toContain("30%");
 
     const zero = halvingScheduleState(0n);
@@ -246,10 +246,38 @@ describe("@upow/network-model", () => {
     expect(estimateMiningYield(0, 100, 1000n)).toBeNull();
   });
 
-  it("uses English-only plain Halving terminology", () => {
-    expect(MESSAGES.halving).toBe("Halving");
-    expect(MESSAGES.halvingSchedule).toBe("Halving Schedule");
+  it("verifies H-1, H, and H+1 transitions around 262,981 and 1,577,881", () => {
+    expect(blockRewardAtHeight(262_980n)).toBe(1000n);
+    expect(blockRewardAtHeight(262_981n)).toBe(700n);
+    expect(blockRewardAtHeight(262_982n)).toBe(700n);
+    expect(rewardInfo(262_980n).nextSubsidyUpow).toBe(700n);
+    expect(rewardInfo(262_981n).nextReductionHeight).toBe(525_961n);
+    expect(rewardInfo(262_981n).nextSubsidyUpow).toBe(500n);
+
+    expect(blockRewardAtHeight(525_960n)).toBe(700n);
+    expect(blockRewardAtHeight(525_961n)).toBe(500n);
+    expect(blockRewardAtHeight(788_940n)).toBe(500n);
+    expect(blockRewardAtHeight(788_941n)).toBe(350n);
+    expect(blockRewardAtHeight(1_051_920n)).toBe(350n);
+    expect(blockRewardAtHeight(1_051_921n)).toBe(240n);
+    expect(blockRewardAtHeight(1_314_900n)).toBe(240n);
+    expect(blockRewardAtHeight(1_314_901n)).toBe(160n);
+
+    expect(blockRewardAtHeight(1_577_880n)).toBe(160n);
+    expect(rewardInfo(1_577_880n).remainingBlocks).toBe(1n);
+    expect(rewardInfo(1_577_880n).tailActive).toBe(false);
+    expect(blockRewardAtHeight(1_577_881n)).toBe(100n);
+    expect(rewardInfo(1_577_881n).tailActive).toBe(true);
+    expect(rewardInfo(1_577_881n).nextReductionHeight).toBeNull();
+    expect(blockRewardAtHeight(1_577_882n)).toBe(100n);
+    expect(rewardInfo(1_577_882n).tailActive).toBe(true);
+  });
+
+  it("uses English-only Reward Schedule terminology", () => {
+    expect(MESSAGES.halving).toBe("Reward Schedule");
+    expect(MESSAGES.halvingSchedule).toBe("Reward Schedule");
     expect(t("blockHeight")).toBe("Block Height");
-    expect(MESSAGES.halvingExplanation).toContain("30% reduction");
+    expect(MESSAGES.halvingExplanation).toContain("smooth-6y-annual");
+    expect(MESSAGES.halvingExplanation).toContain("−30%");
   });
 });

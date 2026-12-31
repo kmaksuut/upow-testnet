@@ -7,6 +7,7 @@ import pathlib
 import sqlite3
 import tempfile
 import sys
+import tomllib
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -59,8 +60,10 @@ class TestGatewayAndExplorer103(unittest.TestCase):
         cls.exp = load_module("explorer_103", REPO / "apps" / "explorer" / "server.py")
 
     def test_version_and_hashrate_normalizer(self):
-        self.assertEqual(self.gw.GATEWAY_VERSION, "1.0.5")
-        self.assertEqual(self.exp.APP_VERSION, "1.0.5")
+        with (REPO / "Cargo.toml").open("rb") as fh:
+            expected_version = tomllib.load(fh)["workspace"]["package"]["version"]
+        self.assertEqual(self.gw.GATEWAY_VERSION, expected_version)
+        self.assertEqual(self.exp.APP_VERSION, expected_version)
         live = self.exp.normalize_hashrate({"display_state": "live", "estimated_hps": 94.43, "source_health": "healthy"})
         self.assertEqual(live["display_state"], "live")
         self.assertEqual(live["estimated_hps"], 94.43)
@@ -199,6 +202,8 @@ class TestGatewayAndExplorer103(unittest.TestCase):
         self.assertEqual(hdrs.get("Retry-After"), "7")
 
     def test_seo_and_agentic_discovery_generators(self):
+        with (REPO / "Cargo.toml").open("rb") as fh:
+            expected_version = tomllib.load(fh)["workspace"]["package"]["version"]
         seo = self.exp.seo
         origin = "https://193.35.154.178"
         robots = seo.build_robots_txt(origin).decode("utf-8")
@@ -207,15 +212,15 @@ class TestGatewayAndExplorer103(unittest.TestCase):
         self.assertIn(f"Sitemap: {origin}/sitemap.xml", robots)
         sm = seo.build_sitemap_xml(origin, "2026-12-29").decode("utf-8")
         self.assertIn("<loc>https://193.35.154.178/llms.txt</loc>", sm)
-        llms = seo.build_llms_txt(origin, "1.0.4", "UPOW-TESTNET-2", 480).decode("utf-8")
+        llms = seo.build_llms_txt(origin, expected_version, "UPOW-TESTNET-2", 480).decode("utf-8")
         self.assertIn("Argon2d", llms)
         self.assertIn("ML-DSA-44", llms)
         self.assertIn("1,000", llms)
-        openapi = seo.build_openapi_json(origin, "1.0.4", "UPOW-TESTNET-2").decode("utf-8")
+        openapi = seo.build_openapi_json(origin, expected_version, "UPOW-TESTNET-2").decode("utf-8")
         self.assertIn('"openapi": "3.1.0"', openapi)
-        card = seo.build_agent_card_json(origin, "1.0.4", "UPOW-TESTNET-2").decode("utf-8")
+        card = seo.build_agent_card_json(origin, expected_version, "UPOW-TESTNET-2").decode("utf-8")
         self.assertIn("upow", card.lower())
-        plugin = seo.build_ai_plugin_json(origin, "1.0.4").decode("utf-8")
+        plugin = seo.build_ai_plugin_json(origin, expected_version).decode("utf-8")
         self.assertIn("openapi.json", plugin)
         self.assertTrue(seo.wants_markdown({"Accept": "text/markdown"}, {}))
         self.assertFalse(seo.wants_markdown({"Accept": "text/html,application/xhtml+xml"}, {}))

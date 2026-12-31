@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adapter;
+mod draft_store;
 mod history_store;
 mod launcher;
 mod secure_store;
@@ -15,6 +16,9 @@ use tokio::sync::{Mutex, RwLock};
 struct AppState {
     conn: Arc<RwLock<Option<adapter::ConnectionConfig>>>,
     last_plan: Arc<RwLock<Option<upow_wallet::UnsignedTransferPlan>>>,
+    draft_store: Arc<Mutex<draft_store::DraftStore>>,
+    session_lock: Arc<Mutex<draft_store::SessionLockState>>,
+    verified_update: Arc<Mutex<Option<updater_policy::VerifiedUpdateSession>>>,
     data_dir: Arc<RwLock<Option<PathBuf>>>,
     submit_guard: Arc<Mutex<wallet_manager::SubmitIdempotencyGuard>>,
     restart_guard: Arc<Mutex<launcher::RestartGuard>>,
@@ -215,6 +219,8 @@ async fn set_active_wallet_account(
     account_id: String,
 ) -> Result<wallet_manager::WalletAccountsViewDto, String> {
     let data_dir = resolve_state_data_dir(&state).await?;
+    state.draft_store.lock().await.clear_all();
+    *state.last_plan.write().await = None;
     wallet_manager::set_active_wallet_account(&data_dir, &account_id)
 }
 
@@ -301,6 +307,9 @@ async fn sign_and_submit_bound_plan(
     passphrase: Option<String>,
     account_id: Option<String>,
 ) -> Result<adapter::SignedSubmitResultDto, String> {
+    if state.session_lock.lock().await.locked {
+        return Err("Session is locked. Unlock your wallet before signing.".into());
+    }
     let data_dir = resolve_state_data_dir(&state).await?;
     let cfg = current_cfg(&state).await?;
     let plan: upow_wallet::UnsignedTransferPlan = serde_json::from_str(&expected_plan_json)
@@ -333,6 +342,367 @@ async fn sign_and_submit_bound_plan(
         }
     }
     res
+}
+
+#[tauri::command]
+async fn prepare_draft_plan(
+    state: tauri::State<'_, AppState>,
+    account_id: Option<String>,
+    sender_address: String,
+    intent: String,
+    recipient_address: Option<String>,
+    amount: Option<String>,
+    recipients: Option<Vec<(String, String)>>,
+    burn_amount: Option<String>,
+    fee_tier: Option<String>,
+    locale: Option<String>,
+) -> Result<draft_store::DraftSummaryDto, String> {
+    if state.session_lock.lock().await.locked {
+        return Err("Session is locked. Unlock your wallet before preparing a draft.".into());
+    }
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let cfg = current_cfg(&state).await?;
+    let acct_id = account_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| wallet_manager::active_account_id(&data_dir));
+    let sender = upow_wallet::decode_owner_address(
+        upow_wallet::AddressNetwork::active(),
+        sender_address.trim(),
+    )
+    .map_err(|e| e.to_string())?;
+    let loc = if locale.as_deref() == Some("tr") {
+        upow_wallet::AmountLocale::Tr
+    } else {
+        upow_wallet::AmountLocale::En
+    };
+    let (tip_id, tip_h, sv, utxos) =
+        adapter::fetch_spendable_owner_utxos(cfg.api_addr, sender).await?;
+    let (policy_num, policy_den) = adapter::fetch_mempool_fee_policy(cfg.api_addr).await;
+
+    let plan_intent = match intent.trim() {
+        "multi_send" | "multi" => upow_wallet::PlanIntent::MultiSend,
+        "burn" => upow_wallet::PlanIntent::Burn,
+        _ => upow_wallet::PlanIntent::Send,
+    };
+
+    let mut plan = match plan_intent {
+        upow_wallet::PlanIntent::Send => {
+            let to = recipient_address.unwrap_or_default();
+            let amt_s = amount.unwrap_or_default();
+            let amt = upow_wallet::parse_upow_atomic_locale(&amt_s, loc).map_err(|e| e.to_string())?;
+            upow_wallet::prepare_plan_v2(
+                upow_wallet::AddressNetwork::active(),
+                upow_primitives::Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES),
+                tip_h,
+                &utxos,
+                sender,
+                upow_wallet::PlanIntent::Send,
+                &[(to.trim().to_string(), amt)],
+                0,
+                None,
+                policy_num,
+                policy_den,
+            )
+            .map_err(|e| e.to_string())?
+        }
+        upow_wallet::PlanIntent::MultiSend => {
+            let raw_rows = recipients.unwrap_or_default();
+            let checked_rows = draft_store::validate_multisend_rows(&raw_rows)?;
+            let mut parsed = Vec::with_capacity(checked_rows.len());
+            for (idx, (addr, amt_s)) in checked_rows.into_iter().enumerate() {
+                let amt = upow_wallet::parse_upow_atomic_locale(&amt_s, loc)
+                    .map_err(|e| format!("Row {} amount error: {e}", idx + 1))?;
+                parsed.push((addr, amt));
+            }
+            upow_wallet::prepare_plan_v2(
+                upow_wallet::AddressNetwork::active(),
+                upow_primitives::Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES),
+                tip_h,
+                &utxos,
+                sender,
+                upow_wallet::PlanIntent::MultiSend,
+                &parsed,
+                0,
+                None,
+                policy_num,
+                policy_den,
+            )
+            .map_err(|e| e.to_string())?
+        }
+        upow_wallet::PlanIntent::Burn => {
+            let burn_s = burn_amount.unwrap_or_default();
+            let burn_u =
+                upow_wallet::parse_upow_atomic_locale(&burn_s, loc).map_err(|e| e.to_string())?;
+            upow_wallet::prepare_plan_v2(
+                upow_wallet::AddressNetwork::active(),
+                upow_primitives::Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES),
+                tip_h,
+                &utxos,
+                sender,
+                upow_wallet::PlanIntent::Burn,
+                &[],
+                burn_u,
+                None,
+                policy_num,
+                policy_den,
+            )
+            .map_err(|e| e.to_string())?
+        }
+    };
+
+    // O02: iterative exact framed-size fee tier quoting when user chose normal/priority.
+    if let Some(tier) = fee_tier.as_deref() {
+        if matches!(tier, "normal" | "priority") && plan_intent == upow_wallet::PlanIntent::Send {
+            let tiers = adapter::fetch_mempool_fee_tiers(cfg.api_addr, plan.estimated_frame_bytes).await;
+            let desired = if tier == "priority" {
+                tiers.priority_uni
+            } else {
+                tiers.normal_uni
+            };
+            if desired > plan.fee {
+                let extra = desired - plan.fee;
+                if plan.change_amount >= extra {
+                    plan.fee = desired;
+                    plan.change_amount -= extra;
+                    let out_cnt = plan.effective_recipients().map(|r| r.len()).unwrap_or(0)
+                        + usize::from(plan.change_amount > 0);
+                    plan.estimated_frame_bytes =
+                        upow_wallet::framed_v1_tx_len(plan.inputs.len(), out_cnt);
+                    plan.fee_source = format!("mempool_tier_{tier}");
+                }
+            }
+        }
+    }
+
+    let sim = wallet_manager::revalidate_plan_live(&data_dir, &cfg, &acct_id, &plan, None).await?;
+    let stored = state.draft_store.lock().await.insert_draft(
+        acct_id,
+        plan,
+        tip_id.to_hex(),
+        tip_h,
+        sv,
+    );
+    Ok(draft_store::build_draft_summary(&stored, sim))
+}
+
+#[tauri::command]
+async fn simulate_draft_plan(
+    state: tauri::State<'_, AppState>,
+    draft_id: String,
+    account_id: Option<String>,
+) -> Result<draft_store::SimulationReportDto, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let cfg = current_cfg(&state).await?;
+    let acct_id = account_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| wallet_manager::active_account_id(&data_dir));
+    let stored = state.draft_store.lock().await.get_draft(&draft_id, &acct_id)?;
+    let sim = wallet_manager::revalidate_plan_live(&data_dir, &cfg, &acct_id, &stored.plan, None).await?;
+    Ok(draft_store::SimulationReportDto::from(sim))
+}
+
+#[tauri::command]
+async fn sign_and_submit_draft(
+    state: tauri::State<'_, AppState>,
+    draft_id: String,
+    passphrase: Option<String>,
+    account_id: Option<String>,
+) -> Result<adapter::SignedSubmitResultDto, String> {
+    if state.session_lock.lock().await.locked {
+        return Err("Session is locked. Unlock your wallet before signing.".into());
+    }
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let cfg = current_cfg(&state).await?;
+    let acct_id = account_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| wallet_manager::active_account_id(&data_dir));
+    let stored = state.draft_store.lock().await.get_draft(&draft_id, &acct_id)?;
+    let digest = wallet_manager::SubmitIdempotencyGuard::account_plan_digest_hex(&acct_id, &stored.plan)?;
+    {
+        let mut guard = state.submit_guard.lock().await;
+        match guard.try_begin(&digest) {
+            Ok(()) => {}
+            Err(Some(cached)) => return Ok(cached),
+            Err(None) => return Err("transfer already in progress. Wait for the result".into()),
+        }
+    }
+    let res = wallet_manager::sign_and_submit_bound_plan_for_account(
+        &data_dir,
+        &cfg,
+        &acct_id,
+        &stored.plan,
+        passphrase,
+    )
+    .await;
+    {
+        let mut guard = state.submit_guard.lock().await;
+        match &res {
+            Ok(dto) => {
+                guard.finish(&digest, dto.clone());
+                state.draft_store.lock().await.remove_draft(&draft_id);
+            }
+            Err(_) => guard.abort(&digest),
+        }
+    }
+    res
+}
+
+#[tauri::command]
+async fn discard_draft(state: tauri::State<'_, AppState>, draft_id: Option<String>) -> Result<(), String> {
+    let mut store = state.draft_store.lock().await;
+    match draft_id.filter(|s| !s.trim().is_empty()) {
+        Some(id) => store.remove_draft(&id),
+        None => store.clear_all(),
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn preview_rbf_speed_up(
+    state: tauri::State<'_, AppState>,
+    account_id: Option<String>,
+    txid: String,
+    bump_pct: Option<u64>,
+) -> Result<draft_store::RbfPreviewDto, String> {
+    if state.session_lock.lock().await.locked {
+        return Err("Session is locked. Unlock your wallet before preparing RBF speed-up.".into());
+    }
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let cfg = current_cfg(&state).await?;
+    let acct_id = account_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| wallet_manager::active_account_id(&data_dir));
+    let (new_plan, old_fee, new_fee, old_bytes, new_bytes, old_chg, new_chg, pct, added_utxo) =
+        wallet_manager::build_rbf_speed_up_plan(&data_dir, &cfg, &acct_id, txid.trim(), bump_pct)
+            .await?;
+    let stored = state.draft_store.lock().await.insert_rbf_draft(draft_store::StoredRbfDraft {
+        rbf_draft_id: String::new(),
+        account_id: acct_id.clone(),
+        original_txid: txid.trim().to_string(),
+        new_plan: new_plan.clone(),
+        old_fee_atomic: old_fee,
+        new_fee_atomic: new_fee,
+        old_bytes,
+        new_bytes,
+        old_change_atomic: old_chg,
+        new_change_atomic: new_chg,
+        bump_pct: pct,
+        created_at_unix: 0,
+    });
+    Ok(draft_store::RbfPreviewDto {
+        rbf_draft_id: stored.rbf_draft_id,
+        account_id: acct_id,
+        original_txid: txid.trim().to_string(),
+        old_fee_atomic: old_fee.to_string(),
+        new_fee_atomic: new_fee.to_string(),
+        fee_delta_atomic: new_fee.saturating_sub(old_fee).to_string(),
+        old_change_atomic: old_chg.to_string(),
+        new_change_atomic: new_chg.to_string(),
+        old_bytes,
+        new_bytes,
+        input_count: new_plan.inputs.len(),
+        bump_pct: pct,
+        added_spare_utxo: added_utxo,
+    })
+}
+
+#[tauri::command]
+async fn commit_rbf_speed_up(
+    state: tauri::State<'_, AppState>,
+    rbf_draft_id: String,
+    account_id: Option<String>,
+    passphrase: Option<String>,
+) -> Result<adapter::SignedSubmitResultDto, String> {
+    if state.session_lock.lock().await.locked {
+        return Err("Session is locked. Unlock your wallet before signing RBF speed-up.".into());
+    }
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let cfg = current_cfg(&state).await?;
+    let acct_id = account_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| wallet_manager::active_account_id(&data_dir));
+    let stored = state.draft_store.lock().await.get_rbf_draft(&rbf_draft_id, &acct_id)?;
+    let digest = wallet_manager::SubmitIdempotencyGuard::account_plan_digest_hex(&acct_id, &stored.new_plan)?;
+    {
+        let mut guard = state.submit_guard.lock().await;
+        match guard.try_begin(&digest) {
+            Ok(()) => {}
+            Err(Some(cached)) => return Ok(cached),
+            Err(None) => return Err("RBF replacement already in progress. Wait for the result".into()),
+        }
+    }
+    let res = wallet_manager::commit_rbf_replacement_plan(
+        &data_dir,
+        &cfg,
+        &acct_id,
+        &stored.original_txid,
+        &stored.new_plan,
+        passphrase,
+    )
+    .await;
+    {
+        let mut guard = state.submit_guard.lock().await;
+        match &res {
+            Ok(dto) => {
+                guard.finish(&digest, dto.clone());
+                state.draft_store.lock().await.remove_rbf_draft(&rbf_draft_id);
+            }
+            Err(_) => guard.abort(&digest),
+        }
+    }
+    res
+}
+
+#[tauri::command]
+async fn get_session_lock_status(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let locked = state.session_lock.lock().await.locked;
+    let cap = wallet_manager::get_account_signing_capability(&data_dir, None).ok();
+    let requires_passphrase = cap.map(|c| c.requires_passphrase).unwrap_or(false);
+    Ok(serde_json::json!({
+        "locked": locked,
+        "requires_passphrase_to_unlock": requires_passphrase,
+    }))
+}
+
+#[tauri::command]
+async fn lock_session(state: tauri::State<'_, AppState>) -> Result<bool, String> {
+    state.session_lock.lock().await.locked = true;
+    state.draft_store.lock().await.clear_all();
+    *state.last_plan.write().await = None;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn unlock_session(
+    state: tauri::State<'_, AppState>,
+    passphrase: Option<String>,
+) -> Result<bool, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    if let Ok(cap) = wallet_manager::get_account_signing_capability(&data_dir, None) {
+        if cap.exists && cap.requires_passphrase {
+            let pass = passphrase
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| "Enter your wallet password to unlock the session.".to_string())?;
+            let reg = wallet_manager::list_wallet_accounts(&data_dir)?;
+            let acct = reg
+                .accounts
+                .iter()
+                .find(|a| a.id == reg.active_account_id)
+                .ok_or_else(|| "Active wallet account not found.".to_string())?;
+            let ks_path = wallet_manager::wallets_dir(&data_dir).join(
+                if acct.is_legacy_default {
+                    "default.wallet.json".to_string()
+                } else {
+                    format!("acct_{}.wallet.json", acct.id)
+                },
+            );
+            upow_wallet::WalletKeystore::load_encrypted(&ks_path, pass.as_bytes())
+                .map_err(|_| "Incorrect wallet password.".to_string())?;
+        }
+    }
+    state.session_lock.lock().await.locked = false;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -661,7 +1031,12 @@ async fn delete_contact(state: tauri::State<'_, AppState>, id: String) -> Result
 #[tauri::command]
 async fn list_tx_journal(state: tauri::State<'_, AppState>) -> Result<Vec<upow_wallet::JournalEntry>, String> {
     let data_dir = resolve_state_data_dir(&state).await?;
-    let j = upow_wallet::TxJournal::load_or_empty(&data_dir.join("tx_journal.json")).map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let j = upow_wallet::TxJournal::load_strict(&data_dir.join("tx_journal.json"), now)
+        .map_err(|e| format!("transaction journal error (corrupt file preserved): {e}"))?;
     Ok(j.entries)
 }
 
@@ -669,8 +1044,12 @@ async fn list_tx_journal(state: tauri::State<'_, AppState>) -> Result<Vec<upow_w
 async fn abandon_draft_tx(state: tauri::State<'_, AppState>, approval_key: String) -> Result<(), String> {
     let data_dir = resolve_state_data_dir(&state).await?;
     let path = data_dir.join("tx_journal.json");
-    let mut j = upow_wallet::TxJournal::load_or_empty(&path).map_err(|e| e.to_string())?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut j = upow_wallet::TxJournal::load_strict(&path, now)
+        .map_err(|e| format!("transaction journal error (corrupt file preserved): {e}"))?;
     j.abandon_draft(&approval_key, now).map_err(|e| e.to_string())?;
     j.save_atomic(&path).map_err(|e| e.to_string())
 }
@@ -697,11 +1076,13 @@ async fn prepare_multi_send_plan(
     locale: Option<String>,
 ) -> Result<upow_wallet::UnsignedTransferPlan, String> {
     let cfg = current_cfg(&state).await?;
+    let checked = draft_store::validate_multisend_rows(&recipients)?;
     let sender = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim()).map_err(|e| e.to_string())?;
     let loc = if locale.as_deref() == Some("tr") { upow_wallet::AmountLocale::Tr } else { upow_wallet::AmountLocale::En };
-    let mut parsed = Vec::with_capacity(recipients.len());
-    for (addr, amt_s) in recipients {
-        let amt = upow_wallet::parse_upow_atomic_locale(&amt_s, loc).map_err(|e| e.to_string())?;
+    let mut parsed = Vec::with_capacity(checked.len());
+    for (idx, (addr, amt_s)) in checked.into_iter().enumerate() {
+        let amt = upow_wallet::parse_upow_atomic_locale(&amt_s, loc)
+            .map_err(|e| format!("Row {} amount error: {e}", idx + 1))?;
         parsed.push((addr, amt));
     }
     let (_tip_id, tip_h, _sv, utxos) = adapter::fetch_spendable_owner_utxos(cfg.api_addr, sender).await?;
@@ -758,13 +1139,15 @@ async fn simulate_transfer_plan(
     state: tauri::State<'_, AppState>,
     sender_address: String,
     plan_json: String,
-) -> Result<upow_wallet::SimulationReport, String> {
+) -> Result<draft_store::SimulationReportDto, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
     let cfg = current_cfg(&state).await?;
-    let sender = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim()).map_err(|e| e.to_string())?;
+    let _ = upow_wallet::decode_owner_address(upow_wallet::AddressNetwork::active(), sender_address.trim())
+        .map_err(|e| e.to_string())?;
+    let acct_id = wallet_manager::active_account_id(&data_dir);
     let plan: upow_wallet::UnsignedTransferPlan = serde_json::from_str(&plan_json).map_err(|e| e.to_string())?;
-    let (_tip_id, _tip_h, _sv, utxos) = adapter::fetch_spendable_owner_utxos(cfg.api_addr, sender).await?;
-    let (policy_num, policy_den) = adapter::fetch_mempool_fee_policy(cfg.api_addr).await;
-    Ok(upow_wallet::simulate_plan(&plan, &utxos, policy_num, policy_den))
+    let sim = wallet_manager::revalidate_plan_live(&data_dir, &cfg, &acct_id, &plan, None).await?;
+    Ok(draft_store::SimulationReportDto::from(sim))
 }
 
 #[tauri::command]
@@ -1388,51 +1771,205 @@ async fn check_prerelease_update(
 }
 
 #[tauri::command]
-async fn download_and_install_prerelease_update(
+async fn check_update_manifest(
+    state: tauri::State<'_, AppState>,
+) -> Result<updater_policy::UpdateStepStatusDto, String> {
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let prefs = updater_policy::load_update_prefs(&data_dir);
+    let mining_active = is_mining_active_now(&state).await;
+    let channel = prefs.channel;
+    let pinned_roots = updater_policy::compiled_pinned_release_roots();
+    if pinned_roots.is_empty() {
+        return Ok(updater_policy::UpdateStepStatusDto {
+            stage: "rejected".into(),
+            channel: channel.as_str().into(),
+            version: None,
+            asset_name: None,
+            byte_size: None,
+            sha384_hex: None,
+            release_sequence: None,
+            key_id_hex: None,
+            mining_active,
+            sfx_v4_ok: false,
+            reason: "missing_pinned_release_root_key".into(),
+        });
+    }
+    let ch_name = channel.as_str();
+    let manifest_url = format!(
+        "{}/releases/latest/download/release-manifest-{ch_name}-windows-x86_64.json",
+        updater_policy::TRUSTED_RELEASE_ORIGIN
+    );
+    let sig_url = format!("{manifest_url}.sig");
+    let (mf_raw, sig_raw) = tokio::task::spawn_blocking(move || {
+        let m = curl_https_get_text(&manifest_url, 15)?;
+        let s = curl_https_get_text(&sig_url, 15)?;
+        Ok::<(String, String), String>((m, s))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let floor_path = updater_policy::update_policy_floor_path(&data_dir);
+    let (session, _outcome) = updater_policy::verify_manifest_for_desktop(
+        mf_raw.as_bytes(),
+        &sig_raw,
+        &pinned_roots,
+        &floor_path,
+        channel,
+        env!("CARGO_PKG_VERSION"),
+        now_unix,
+        mining_active,
+    )?;
+    let dto = updater_policy::UpdateStepStatusDto {
+        stage: "checked".into(),
+        channel: channel.as_str().into(),
+        version: Some(session.manifest.version.clone()),
+        asset_name: Some(session.artifact.name.clone()),
+        byte_size: Some(session.artifact.byte_size.to_string()),
+        sha384_hex: Some(session.artifact.sha384_hex.clone()),
+        release_sequence: Some(session.manifest.release_sequence.to_string()),
+        key_id_hex: Some(session.manifest.key_id.clone()),
+        mining_active,
+        sfx_v4_ok: false,
+        reason: "manifest_verified_mldsa87".into(),
+    };
+    *state.verified_update.lock().await = Some(session);
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn download_update_artifact(
+    state: tauri::State<'_, AppState>,
+) -> Result<updater_policy::UpdateStepStatusDto, String> {
+    let mining_active = is_mining_active_now(&state).await;
+    if mining_active {
+        return Err("Stop mining before downloading an update.".into());
+    }
+    let session = state
+        .verified_update
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "Run Check for Updates first (no verified ML-DSA-87 manifest).".to_string())?;
+    let upd_dir = std::env::temp_dir().join("upow-updates");
+    std::fs::create_dir_all(&upd_dir).map_err(|e| format!("create temp update dir: {e}"))?;
+    let dest = upd_dir.join(&session.artifact.name);
+    let url_clone = session.artifact.url.clone();
+    let dest_clone = dest.clone();
+    let expected_size = session.artifact.byte_size;
+    tokio::task::spawn_blocking(move || {
+        curl_https_download_file(&url_clone, &dest_clone, 180)?;
+        let meta = std::fs::metadata(&dest_clone).map_err(|e| e.to_string())?;
+        if meta.len() != expected_size {
+            let _ = std::fs::remove_file(&dest_clone);
+            return Err(format!(
+                "downloaded size mismatch ({} != {expected_size}); file removed",
+                meta.len()
+            ));
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Some(ref mut s) = *state.verified_update.lock().await {
+        s.staged_path = Some(dest);
+        s.verified_sha384_hex = None;
+    }
+    Ok(updater_policy::UpdateStepStatusDto {
+        stage: "downloaded".into(),
+        channel: session.manifest.channel,
+        version: Some(session.manifest.version),
+        asset_name: Some(session.artifact.name),
+        byte_size: Some(session.artifact.byte_size.to_string()),
+        sha384_hex: Some(session.artifact.sha384_hex),
+        release_sequence: Some(session.manifest.release_sequence.to_string()),
+        key_id_hex: Some(session.manifest.key_id),
+        mining_active,
+        sfx_v4_ok: false,
+        reason: "artifact_downloaded_pending_verify".into(),
+    })
+}
+
+#[tauri::command]
+async fn verify_staged_update(
+    state: tauri::State<'_, AppState>,
+) -> Result<updater_policy::UpdateStepStatusDto, String> {
+    let mining_active = is_mining_active_now(&state).await;
+    let mut guard = state.verified_update.lock().await;
+    let session = guard
+        .as_mut()
+        .ok_or_else(|| "No verified manifest session found. Check and download first.".to_string())?;
+    let path = session
+        .staged_path
+        .clone()
+        .ok_or_else(|| "No downloaded installer staged yet.".to_string())?;
+    if let Err(e) = updater_policy::verify_staged_installer_file(session, &path, true) {
+        let _ = std::fs::remove_file(&path);
+        session.staged_path = None;
+        session.verified_sha384_hex = None;
+        return Err(format!("verification failed (staged file deleted): {e}"));
+    }
+    Ok(updater_policy::UpdateStepStatusDto {
+        stage: "verified".into(),
+        channel: session.manifest.channel.clone(),
+        version: Some(session.manifest.version.clone()),
+        asset_name: Some(session.artifact.name.clone()),
+        byte_size: Some(session.artifact.byte_size.to_string()),
+        sha384_hex: session.verified_sha384_hex.clone(),
+        release_sequence: Some(session.manifest.release_sequence.to_string()),
+        key_id_hex: Some(session.manifest.key_id.clone()),
+        mining_active,
+        sfx_v4_ok: true,
+        reason: "sha384_and_sfx_v4_verified".into(),
+    })
+}
+
+#[tauri::command]
+async fn install_verified_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-    download_url: String,
-    asset_name: String,
-    expected_sha256: String,
 ) -> Result<(), String> {
     if is_mining_active_now(&state).await {
         return Err("Stop mining before installing an update.".into());
     }
-    if !updater_policy::is_safe_github_release_url(&download_url) {
-        return Err("Rejected non-GitHub or insecure update URL.".into());
-    }
-    if !updater_policy::is_safe_windows_setup_name(&asset_name) {
-        return Err("Rejected unexpected installer filename.".into());
-    }
-    let clean_sha = expected_sha256.trim().to_ascii_lowercase();
-    if clean_sha.len() != 64 || !clean_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("Missing or invalid SHA-256 checksum.".into());
-    }
-
-    let upd_dir = std::env::temp_dir().join("upow-updates");
-    std::fs::create_dir_all(&upd_dir).map_err(|e| format!("create temp update dir: {e}"))?;
-    let dest = upd_dir.join(&asset_name);
-    let url_clone = download_url.clone();
-    let dest_clone = dest.clone();
-
-    tokio::task::spawn_blocking(move || curl_https_download_file(&url_clone, &dest_clone, 180))
+    let data_dir = resolve_state_data_dir(&state).await?;
+    let floor_path = updater_policy::update_policy_floor_path(&data_dir);
+    let session = state
+        .verified_update
+        .lock()
         .await
-        .map_err(|e| e.to_string())??;
-
-    let bytes = std::fs::read(&dest).map_err(|e| format!("read downloaded installer: {e}"))?;
-    if !updater_policy::verify_digest_hex(&bytes, &clean_sha) {
-        let _ = std::fs::remove_file(&dest);
-        return Err("SHA-256 verification failed; downloaded installer deleted.".into());
-    }
-
-    // Stop managed local node gracefully if running before launching installer.
-    let _ = stop_managed_node(state).await;
-
-    std::process::Command::new(&dest)
+        .clone()
+        .ok_or_else(|| "No verified update ready to install.".to_string())?;
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let verified_path =
+        updater_policy::pre_handoff_reverify_and_commit_floor(&session, &floor_path, now_unix, true)?;
+    let _ = launcher::stop_managed_node(&data_dir);
+    *state.conn.write().await = None;
+    std::process::Command::new(&verified_path)
         .spawn()
-        .map_err(|e| format!("failed to launch installer: {e}"))?;
+        .map_err(|e| format!("failed to launch verified installer: {e}"))?;
     app.exit(0);
     Ok(())
+}
+
+#[tauri::command]
+async fn download_and_install_prerelease_update(
+    _app: tauri::AppHandle,
+    _state: tauri::State<'_, AppState>,
+    download_url: String,
+    _asset_name: String,
+    expected_sha256: String,
+) -> Result<(), String> {
+    // K04: unconditionally reject ANY UI-supplied URL or digest.
+    updater_policy::reject_ui_supplied_override(Some(&download_url), Some(&expected_sha256))?;
+    Err("Use check_update_manifest -> download_update_artifact -> verify_staged_update -> install_verified_update.".into())
 }
 
 #[tauri::command]
@@ -1475,6 +2012,9 @@ fn main() {
     let app_state = AppState {
         conn: Arc::new(RwLock::new(None)),
         last_plan: Arc::new(RwLock::new(None)),
+        draft_store: Arc::new(Mutex::new(draft_store::DraftStore::default())),
+        session_lock: Arc::new(Mutex::new(draft_store::SessionLockState::default())),
+        verified_update: Arc::new(Mutex::new(None)),
         data_dir: Arc::new(RwLock::new(None)),
         submit_guard: Arc::new(Mutex::new(wallet_manager::SubmitIdempotencyGuard::default())),
         restart_guard: Arc::new(Mutex::new(launcher::RestartGuard::default())),
@@ -1518,12 +2058,25 @@ fn main() {
             simulate_transfer_plan,
             export_history_csv_cmd,
             verify_updater_manifest_policy,
+            check_update_manifest,
+            download_update_artifact,
+            verify_staged_update,
+            install_verified_update,
             check_prerelease_update,
             download_and_install_prerelease_update,
             get_update_prefs,
             save_update_prefs,
             apply_desktop_update_decision,
             get_desktop_about_info,
+            get_session_lock_status,
+            lock_session,
+            unlock_session,
+            prepare_draft_plan,
+            simulate_draft_plan,
+            sign_and_submit_draft,
+            discard_draft,
+            preview_rbf_speed_up,
+            commit_rbf_speed_up,
             get_account_signing_capability,
             reorder_wallet_accounts,
             read_cached_balance_history,

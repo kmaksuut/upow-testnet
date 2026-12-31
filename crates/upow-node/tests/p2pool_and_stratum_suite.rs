@@ -1,0 +1,231 @@
+//! K08, O17, O18, O19 regression suite for P2Pool durable sharechain & PQ TLS 1.3 Stratum.
+
+use std::collections::BTreeMap;
+use upow_consensus::ChainManifest;
+use upow_node::p2pool::{LoadOutcome, P2PoolConfig, P2PoolEngine, ShareAdmitResult};
+use upow_pow::PowEvaluation;
+use upow_primitives::{BlockHeader, Hash256, Hash384, Target256};
+
+fn synthetic_header(height: u64, nonce: u64) -> BlockHeader {
+    let m = ChainManifest::active_network();
+    BlockHeader {
+        version: 1,
+        chain_id: m.chain_id,
+        height,
+        timestamp: m.genesis_timestamp + height * 120,
+        parent_id: m.genesis_id,
+        tx_root: Hash384([1; 48]),
+        witness_root: Hash384([2; 48]),
+        target: Target256::POW_LIMIT,
+        nonce,
+    }
+}
+
+fn synthetic_eval(header: &BlockHeader) -> PowEvaluation {
+    PowEvaluation {
+        preimage: Vec::new(),
+        salt: Hash256::ZERO,
+        mhf_output: Hash256::ZERO,
+        digest: Hash256([0x00; 32]),
+        block_id: upow_crypto::block_id(&header.encode()),
+        accepted: false,
+        verified_token: None,
+    }
+}
+
+#[test]
+fn k08_p2pool_share_credit_survives_restart_and_corrupt_state_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("p2pool-state-v1.json");
+    let m = ChainManifest::active_network();
+    let owner_a = Hash384([0xaa; 48]);
+    let owner_b = Hash384([0xbb; 48]);
+    let fallback = Hash384([0xff; 48]);
+
+    // Fresh pool has LoadOutcome::Fresh
+    assert!(matches!(
+        P2PoolEngine::load_state_file(&state_path, m.chain_id, m.genesis_id, "pool-1").unwrap(),
+        LoadOutcome::Fresh
+    ));
+
+    let cfg = P2PoolConfig {
+        pplns_window_shares: 10,
+        min_payout_atomic: 1,
+        pool_id: "pool-1".into(),
+        ..P2PoolConfig::default()
+    };
+    let mut eng = P2PoolEngine::new(cfg.clone());
+    let h1 = synthetic_header(10, 1);
+    let h2 = synthetic_header(10, 2);
+    let eval = synthetic_eval(&h1);
+    assert!(matches!(
+        eng.admit_verified_share(&h1, owner_a, Target256::POW_LIMIT, Target256([0; 32]), Target256::POW_LIMIT, 1000, &eval),
+        Ok(ShareAdmitResult::Accepted { .. })
+    ));
+    assert!(matches!(
+        eng.admit_verified_share(&h2, owner_b, Target256::POW_LIMIT, Target256([0; 32]), Target256::POW_LIMIT, 1001, &synthetic_eval(&h2)),
+        Ok(ShareAdmitResult::Accepted { .. })
+    ));
+    let before_payouts = eng.compute_pplns_payouts(1_000_000_000, fallback);
+    assert_eq!(before_payouts.len(), 2);
+
+    // Persist and restore into fresh engine
+    let snap = eng.export_state(m.chain_id, m.genesis_id);
+    P2PoolEngine::write_state_atomic(&state_path, &snap).unwrap();
+
+    let restored_state = match P2PoolEngine::load_state_file(&state_path, m.chain_id, m.genesis_id, "pool-1").unwrap() {
+        LoadOutcome::Restored(s) => s,
+        LoadOutcome::Fresh => panic!("expected restored state"),
+    };
+    let mut eng2 = P2PoolEngine::new(cfg.clone());
+    eng2.restore_from_state(restored_state).unwrap();
+    let after_payouts = eng2.compute_pplns_payouts(1_000_000_000, fallback);
+    assert_eq!(before_payouts, after_payouts, "uninterrupted and restarted payouts must match exactly");
+    assert_eq!(eng2.stats().window_len, 2);
+
+    // Duplicate share MUST still be rejected after restart
+    assert!(eng2
+        .admit_verified_share(&h1, owner_a, Target256::POW_LIMIT, Target256([0; 32]), Target256::POW_LIMIT, 1002, &eval)
+        .is_err());
+
+    // Wrong chain_id / wrong pool_id / corrupt file MUST fail closed (never Fresh!)
+    assert!(P2PoolEngine::load_state_file(&state_path, Hash256([0x99; 32]), m.genesis_id, "pool-1").is_err());
+    assert!(P2PoolEngine::load_state_file(&state_path, m.chain_id, m.genesis_id, "other-pool").is_err());
+    std::fs::write(&state_path, b"corrupt-bytes").unwrap();
+    assert!(P2PoolEngine::load_state_file(&state_path, m.chain_id, m.genesis_id, "pool-1").is_err());
+}
+
+#[test]
+fn o17_min_payout_threshold_applies_to_template_and_preserves_carried_credit() {
+    let owner_big = Hash384([0x01; 48]);
+    let owner_small = Hash384([0x02; 48]);
+    let fallback = Hash384([0xff; 48]);
+    let coin = 100_000_000u64;
+    let total_reward = 1_000 * coin;
+
+    let cfg = P2PoolConfig {
+        pplns_window_shares: 20,
+        min_payout_atomic: 200 * coin, // 200 UPOW threshold
+        ..P2PoolConfig::default()
+    };
+    let mut eng = P2PoolEngine::new(cfg);
+    let eval = synthetic_eval(&synthetic_header(1, 1));
+    // 9 shares for owner_big, 1 share for owner_small -> raw split is 900 UPOW / 100 UPOW
+    for n in 1..=9 {
+        eng.admit_verified_share(&synthetic_header(1, n), owner_big, Target256::POW_LIMIT, Target256([0; 32]), Target256::POW_LIMIT, 100 + n, &eval).unwrap();
+    }
+    eng.admit_verified_share(&synthetic_header(1, 10), owner_small, Target256::POW_LIMIT, Target256([0; 32]), Target256::POW_LIMIT, 110, &eval).unwrap();
+
+    let (outputs, carried) = eng.compute_template_payouts(total_reward, fallback);
+    let tpl_pairs = eng.template_weight_pairs_for_reward(total_reward, fallback);
+    assert_eq!(outputs.len(), 1, "100 UPOW < 200 UPOW threshold must be deferred");
+    assert_eq!(outputs[0].owner, owner_big);
+    assert_eq!(outputs[0].amount, total_reward);
+    assert_eq!(tpl_pairs, vec![(owner_big, total_reward)], "template weight pairs must match compute_template_payouts");
+    let mut expected_carried = BTreeMap::new();
+    expected_carried.insert(owner_small, 100 * coin);
+    assert_eq!(carried, expected_carried, "small miner's credit must be preserved in carry-forward map");
+
+    // Threshold equality (100 UPOW == 100 UPOW) MUST pay both directly
+    let mut eng_eq = P2PoolEngine::new(P2PoolConfig {
+        min_payout_atomic: 100 * coin,
+        ..P2PoolConfig::default()
+    });
+    for n in 1..=9 {
+        eng_eq.admit_verified_share(&synthetic_header(1, n), owner_big, Target256::POW_LIMIT, Target256([0; 32]), Target256::POW_LIMIT, 100 + n, &eval).unwrap();
+    }
+    eng_eq.admit_verified_share(&synthetic_header(1, 10), owner_small, Target256::POW_LIMIT, Target256([0; 32]), Target256::POW_LIMIT, 110, &eval).unwrap();
+    let (out_eq, carried_eq) = eng_eq.compute_template_payouts(total_reward, fallback);
+    assert_eq!(out_eq.len(), 2);
+    assert!(carried_eq.is_empty());
+    assert_eq!(out_eq.iter().map(|o| o.amount).sum::<u64>(), total_reward);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn o18_o19_stratum_pq_loopback_and_graceful_shutdown() {
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use upow_net::{NodeIdentity, PeerAuthPolicy};
+    use upow_node::stratum::{run_stratum_miner_with_policy, start_stratum_server, StratumServerConfig};
+    use upow_node::{NodeConfig, RunningNode};
+    use upow_storage::StorageProfile;
+
+    let free = || -> SocketAddr {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+    };
+
+    let tmp_node = tempfile::tempdir().unwrap();
+    let tmp_pool = tempfile::tempdir().unwrap();
+    let owner = Hash384([0x44; 48]);
+
+    let node_cfg = NodeConfig::for_profile(tmp_node.path().to_path_buf(), free(), StorageProfile::LowMem1GiB);
+    let node = RunningNode::start(node_cfg).await.unwrap();
+
+    let id_path = tmp_pool.path().join("pool-identity-v2.json");
+    let state_path = tmp_pool.path().join("p2pool-state-v1.json");
+    let mut scfg = StratumServerConfig::pilot_default(free(), owner);
+    scfg.identity_path = Some(id_path.clone());
+    scfg.state_path = Some(state_path.clone());
+    let server = start_stratum_server(node.handle.clone(), scfg).await.unwrap();
+    assert!(server.is_ready());
+    let s_addr = server.local_addr();
+    let pinned_id = NodeIdentity::load_from_file(&id_path).unwrap().peer_id();
+
+    // Connect miner with pinned pool PeerId over PQ TLS 1.3 + mutual ML-DSA-87.
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let mut policy = PeerAuthPolicy::default();
+    policy.expected_peer_id = Some(pinned_id);
+    let miner_task = tokio::spawn(async move {
+        run_stratum_miner_with_policy(
+            s_addr,
+            owner,
+            "test-worker".into(),
+            1,
+            20,
+            stop_c,
+            policy,
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(server.active_workers(), 1);
+
+    // Wrong peer pin must be rejected.
+    let stop_bad = Arc::new(AtomicBool::new(false));
+    let mut bad_policy = PeerAuthPolicy::default();
+    bad_policy.expected_peer_id = Some(upow_net::PeerId([0x99; 32]));
+    let bad_res = run_stratum_miner_with_policy(
+        s_addr,
+        owner,
+        "bad-pin".into(),
+        1,
+        10,
+        stop_bad,
+        bad_policy,
+    )
+    .await;
+    assert!(bad_res.is_err(), "wrong pool peer pin must fail PQ TLS handshake");
+
+    // O19: graceful shutdown drains connected worker cleanly under bounded deadline.
+    stop.store(true, Ordering::SeqCst);
+    server.shutdown().await;
+    let stats = tokio::time::timeout(Duration::from_secs(5), miner_task)
+        .await
+        .expect("miner task exited on shutdown")
+        .expect("join ok")
+        .expect("miner ok");
+    assert!(stats.jobs_received >= 1, "expected at least 1 NewJob over PQ TLS Stratum");
+
+    // PQ02: pool identity persists identically across restart.
+    let pinned_after = NodeIdentity::load_from_file(&id_path).unwrap().peer_id();
+    assert_eq!(pinned_id, pinned_after);
+
+    node.handle.shutdown().await;
+}

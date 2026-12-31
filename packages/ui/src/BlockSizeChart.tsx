@@ -231,7 +231,7 @@ export function BlockSizeChart({
                       style={{
                         display: "block",
                         width: "100%",
-                        height: `${pct}%`,
+                        height: "100%",
                         borderRadius: "4px 4px 0 0",
                         background: missing
                           ? "var(--line)"
@@ -239,7 +239,9 @@ export function BlockSizeChart({
                             ? "var(--accent-strong)"
                             : "var(--accent)",
                         opacity: missing ? 0.4 : isSelected ? 1 : 0.72,
-                        transition: "height 160ms ease, opacity 120ms ease",
+                        transform: `scaleY(${pct / 100})`,
+                        transformOrigin: "bottom center",
+                        transition: "transform 160ms ease, opacity 120ms ease",
                       }}
                     />
                   </button>

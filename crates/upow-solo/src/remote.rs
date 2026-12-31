@@ -24,6 +24,31 @@ struct HttpReply {
     body: String,
 }
 
+fn build_curl_args(base: &str, path: &str, body: &str) -> Vec<String> {
+    vec![
+        "-q".into(),
+        "--globoff".into(),
+        "--proto".into(),
+        "=https".into(),
+        // Minimum TLS 1.2; curl negotiates TLS 1.3 automatically when supported (PQ04).
+        "--tlsv1.2".into(),
+        "--silent".into(),
+        "--include".into(),
+        "--max-time".into(),
+        "15".into(),
+        "--max-filesize".into(),
+        "131072".into(),
+        "--header".into(),
+        "@-".into(),
+        "--header".into(),
+        "Content-Type: application/json".into(),
+        "--data-raw".into(),
+        body.to_string(),
+        "--url".into(),
+        format!("{base}/api/work/{path}"),
+    ]
+}
+
 fn post(base: &str, path: &str, token: &str, body: Value) -> Result<HttpReply, String> {
     #[cfg(windows)]
     let binary =
@@ -31,27 +56,10 @@ fn post(base: &str, path: &str, token: &str, body: Value) -> Result<HttpReply, S
             .join("System32/curl.exe");
     #[cfg(not(windows))]
     let binary = std::path::PathBuf::from("/usr/bin/curl");
+    let body_str = body.to_string();
+    let args = build_curl_args(base, path, &body_str);
     let mut child = Command::new(binary)
-        .args([
-            "-q",
-            "--globoff",
-            "--proto",
-            "=https",
-            "--silent",
-            "--include",
-            "--max-time",
-            "15",
-            "--max-filesize",
-            "131072",
-            "--header",
-            "@-",
-            "--header",
-            "Content-Type: application/json",
-            "--data-raw",
-            &body.to_string(),
-            "--url",
-            &format!("{base}/api/work/{path}"),
-        ])
+        .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -464,5 +472,13 @@ mod tests {
         for v in [0u64, (1u64 << 53) - 1, 1u64 << 53, (1u64 << 63) - 1, 1u64 << 63, u64::MAX] {
             assert_eq!(parse_lossless_u64(&json!(v.to_string()), "n").unwrap(), v);
         }
+    }
+
+    #[test]
+    fn curl_args_enforce_https_and_tls12_minimum() {
+        let args = build_curl_args("https://testnet.example.org", "lease", "{}");
+        assert!(args.windows(2).any(|w| w == ["--proto", "=https"]));
+        assert!(args.iter().any(|a| a == "--tlsv1.2"));
+        assert!(!args.iter().any(|a| a == "--insecure" || a == "-k" || a == "--tlsv1.0" || a == "--tlsv1.1"));
     }
 }

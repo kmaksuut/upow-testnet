@@ -6,15 +6,21 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
-upow-crypto = { version = "1.0.4", path = "../upow-crypto" }
+upow-primitives = { version = "1.0.8", path = "../upow-primitives" }
+upow-crypto = { version = "1.0.8", path = "../upow-crypto" }
 tokio.workspace = true
-snow.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+aws-lc-rs.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 hex.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-upow-consensus = { version = "1.0.4", path = "../upow-consensus" }
-upow-storage = { version = "1.0.4", path = "../upow-storage" }
+upow-consensus = { version = "1.0.8", path = "../upow-consensus" }
+upow-storage = { version = "1.0.8", path = "../upow-storage" }
+snow.workspace = true
 tempfile.workspace = true

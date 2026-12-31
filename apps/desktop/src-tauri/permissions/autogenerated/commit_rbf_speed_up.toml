@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-commit-rbf-speed-up"
+description = "Enables the commit_rbf_speed_up command without any pre-configured scope."
+commands.allow = ["commit_rbf_speed_up"]
+
+[[permission]]
+identifier = "deny-commit-rbf-speed-up"
+description = "Denies the commit_rbf_speed_up command without any pre-configured scope."
+commands.deny = ["commit_rbf_speed_up"]

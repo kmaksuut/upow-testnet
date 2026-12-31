@@ -25,6 +25,7 @@ import secrets
 import socket
 import ssl
 import struct
+import subprocess
 import threading
 import time
 import urllib.error
@@ -32,8 +33,31 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-GATEWAY_VERSION = "1.0.7"
-BUILD_GIT_REV = os.environ.get("UPOW_BUILD_GIT_SHA", "staging")
+GATEWAY_VERSION = "1.0.8"
+
+
+def _resolve_git_revision() -> str:
+    env_rev = os.environ.get("UPOW_BUILD_GIT_SHA", "").strip()
+    if env_rev and env_rev.lower() != "staging":
+        return env_rev
+    try:
+        repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=repo_dir,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        rev = out.decode("utf-8", errors="ignore").strip()
+        if rev:
+            return rev
+    except Exception:
+        pass
+    return "Unknown"
+
+
+BUILD_GIT_REV = _resolve_git_revision()
+STATUS_SCHEMA_V2 = "upow-status-v2"
 HEALTH_SCHEMA_V1 = "upow-health-v1"
 EXPECTED_NETWORK = "UPOW-TESTNET-2"
 EXPECTED_CHAIN_ID = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf"
@@ -415,6 +439,7 @@ def compute_is_stale(status: dict, now_unix: int | None = None) -> tuple[bool, s
 class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128
 
     def __init__(self, server_address, handler_class, max_concurrent=MAX_CONCURRENT_REQUESTS):
         self._sem = threading.BoundedSemaphore(max_concurrent)
@@ -671,7 +696,7 @@ def make_handler(
                     self._send_json(503, {"error": "node_unavailable", "fetched_at_utc": now_utc})
                 return
 
-            if path in ("/api/status", "/api/pilot-status"):
+            if path in ("/api/v1/gateway-status", "/api/pilot-status", "/api/status"):
                 if not self._authorized_read():
                     self._send_json(401, {"error": "unauthorized_read"})
                     return
@@ -680,6 +705,8 @@ def make_handler(
                     health = compute_health(st)
                     is_stale, stale_reason = bool(health["stale"]), str(health["stale_reason"])
                     resp = {
+                        "schema_version": STATUS_SCHEMA_V2,
+                        "observation_scope": "single_node_gateway",
                         "version": GATEWAY_VERSION,
                         "git_revision": BUILD_GIT_REV,
                         "source_node_id": node_id,
@@ -711,11 +738,17 @@ def make_handler(
                     }
                     if path == "/api/pilot-status":
                         resp["deprecated_alias"] = True
-                        resp["canonical_path"] = "/api/status"
+                        resp["canonical_path"] = "/api/v1/gateway-status"
+                    elif path == "/api/status":
+                        resp["deprecated_alias"] = True
+                        resp["canonical_path"] = "/api/v1/gateway-status"
                     self._send_json(200, resp)
                 except Exception:
                     self._send_json(503, {
+                        "schema_version": STATUS_SCHEMA_V2,
+                        "observation_scope": "single_node_gateway",
                         "version": GATEWAY_VERSION,
+                        "git_revision": BUILD_GIT_REV,
                         "source_node_id": node_id,
                         "source_role": role,
                         "fetched_at_utc": now_utc,
@@ -1147,6 +1180,36 @@ def make_handler(
                 self._send_json(413, {"error": "invalid_body_size"})
                 return
             raw = self.rfile.read(length)
+            # LIVE02 / K02: Gate submit-signed strictly on live tx_ready && !stale.
+            try:
+                _, st = self._fetch_node("/v1/status")
+                health = compute_health(st)
+            except Exception:
+                self._send_json(
+                    503,
+                    {
+                        "error": "node_unavailable",
+                        "tx_ready": False,
+                        "stale": True,
+                        "stale_reason": "node_unavailable",
+                        "recovery_hint": "Retry after node connectivity recovers.",
+                    },
+                    extra_headers={"Retry-After": "5"},
+                )
+                return
+            if not health["tx_ready"] or health["stale"]:
+                self._send_json(
+                    503,
+                    {
+                        "error": "node_not_tx_ready",
+                        "tx_ready": bool(health["tx_ready"]),
+                        "stale": bool(health["stale"]),
+                        "stale_reason": str(health["stale_reason"]),
+                        "recovery_hint": str(health["recovery_hint"]),
+                    },
+                    extra_headers={"Retry-After": "5"},
+                )
+                return
             req = urllib.request.Request(
                 f"{node_api_url}/v1/tx/submit",
                 data=raw,
@@ -1170,6 +1233,27 @@ def make_handler(
                 self._send_json(503, {"error": "node_unavailable"})
 
     return GatewayHandler
+
+
+def build_tls_server_context(cert_path: str | None = None, key_path: str | None = None) -> ssl.SSLContext:
+    """Create hardened TLS server context preferring TLS 1.3 with TLS 1.2 minimum (PQ04)."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if hasattr(ssl.TLSVersion, "TLSv1_3"):
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.options |= getattr(ssl, "OP_NO_COMPRESSION", 0)
+    ctx.options |= getattr(ssl, "OP_CIPHER_SERVER_PREFERENCE", 0)
+    try:
+        ctx.set_ciphers(
+            "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+            "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:"
+            "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256"
+        )
+    except ssl.SSLError:
+        pass
+    if cert_path and key_path:
+        ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+    return ctx
 
 
 def main():
@@ -1231,9 +1315,7 @@ def main():
     )
     scheme = "http"
     if args.tls_cert and args.tls_key:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        ctx.load_cert_chain(certfile=args.tls_cert, keyfile=args.tls_key)
+        ctx = build_tls_server_context(args.tls_cert, args.tls_key)
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
         scheme = "https"
     print(f"PILOT_GATEWAY_READY v{GATEWAY_VERSION} {scheme}://{host}:{port_s} node_id={args.node_id} role={args.role} read_auth={bool(read_tok)} public_edge={args.public_edge}")

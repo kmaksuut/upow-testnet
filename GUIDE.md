@@ -2,9 +2,9 @@
 
 ## 1. Network Identity (`UPOW-TESTNET-2`)
 
-- **Network**: `UPOW-TESTNET-2` (Testnet only; no real-money value; Mainnet is not launched)
+- **Network**: `UPOW-TESTNET-2` (Testnet only; no real-money value; **Mainnet is NO-GO / not launched**)
 - **Downloads**: [U-PoW `v1.0.4` · historical testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.4) (always use an explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` are incompatible with `UPOW-TESTNET-2`)
-- **Branch Version**: `1.0.5` (wire protocol version remains `1`; P2P magic `UPT2`; consensus compatible with `1.0.2`–`1.0.4`)
+- **Branch Version**: `1.0.8` (consensus wire protocol version remains `1`; P2P magic `UPT2`; outer transport upgraded to PQ TLS 1.3 `SecP384r1MLKEM1024` + mutual `ML-DSA-87`; consensus compatible with `1.0.2`–`1.0.7`)
 - **AI & Agent Discovery**: `/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/agent-card.json`, `/.well-known/ai-plugin.json`, `/sitemap.xml`, `/robots.txt`, and `Accept: text/markdown` on core routes.
 - **Chain ID**: `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf`
 - **Genesis ID**: `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6`
@@ -50,9 +50,9 @@ Only user-authorized foreground CPU mining is supported. Never enable automatic 
 
 ## 4. Public vs Loopback Endpoints
 
-- **Standalone CLI v2 wallet commands** (`1.0.3`): `upow-cli wallet prepare-multi-send --wallet-file wallet.json --api http://127.0.0.1:14202 --recipient ut21...:1.5 --out-plan plan.json`, `upow-cli wallet prepare-burn --wallet-file wallet.json --api http://127.0.0.1:14202 --amount 0.5 --out-plan burn.json`, and `upow-cli wallet simulate --wallet-file wallet.json --api http://127.0.0.1:14202 --plan plan.json`.
-- **Monochrome whitepaper & reports**: `docs/whitepaper/upow-whitepaper-1.0.3.pdf` (rebuilt via `python docs/whitepaper/build_whitepaper.py`), `LIVE-HEALTH.md`, `DEFENSIVE-CHECKS.md`, and `RELEASE-READINESS.md`.
-- **Public gateway routes** (served by `scripts/upow-gateway.py` with `scripts/pilot-gateway.py` compatibility wrapper behind TLS reverse proxy): `GET /api/status` (canonical; `/api/pilot-status` preserved as compatibility alias), `GET /api/network/hashrate`, `GET /api/wallet/{owner}/summary`, `GET /api/wallet/{owner}/utxos`, `GET /api/tx/{txid}`, `POST /api/tx/submit-signed`, `POST /api/work/lease`, `POST /api/work/submit`.
+- **Standalone CLI v2 wallet & PQ release commands** (`1.0.8`): `upow-cli wallet prepare-multi-send`, `wallet prepare-burn`, `wallet simulate [--offline]`, `wallet submit [--gateway]`, `wallet fee-tiers`, `node identity show|rotate`, and `release verify-manifest|sign-manifest`.
+- **Monochrome whitepaper & reports**: `docs/whitepaper/upow-whitepaper-1.0.8.pdf` (rebuilt via `python docs/whitepaper/build_whitepaper.py`), `docs/MAINNET-READINESS-RECORD.md`, `docs/PQ04-HTTPS-TLS-INVENTORY.md`, and `docs/PQ06-TRANSACTION-SIGNATURE-BOUNDARY.md`.
+- **Public gateway routes** (served by `scripts/upow-gateway.py` behind TLS reverse proxy): `GET /api/v1/gateway-status` (with `/api/pilot-status` alias; Explorer serves `GET /api/status` with a distinct schema), `GET /api/network/hashrate`, `GET /api/wallet/{owner}/summary`, `GET /api/wallet/{owner}/utxos`, `GET /api/tx/{txid}`, `POST /api/tx/submit-signed` (gated on live `tx_ready && !stale`, returns `503` + `Retry-After: 5` when unready), `POST /api/work/lease`, `POST /api/work/submit`.
 - **Browser work routes** (Explorer same-origin only, no wildcard CORS): `POST /api/browser-work/lease`, `POST /api/browser-work/submit`, `GET /api/browser-work/status`.
 - **Loopback node API** (`127.0.0.1:14202` only — never expose directly to the internet): `/v1/status`, `/v1/network/hashrate`, `/v1/blocks/recent`, `/v1/owners/{owner}/utxos`, `/v1/owners/{owner}/activity`, `/v1/tx/{txid}/status`, `/v1/tx/submit`.
 
@@ -66,7 +66,7 @@ upow-cli repair-headers --data-dir /path/to/upow-testnet-2/chain
 
 ## 6. Windows Runtime Repair (`VCRUNTIME140.dll`)
 
-- Standalone `upow-cli-1.0.3-windows-x64.exe` and `upow-solo-1.0.3-windows-x64.exe` are statically linked (`+crt-static`) and have **zero `VCRUNTIME140.dll` imports**.
+- Standalone `upow-cli` and `upow-solo` Windows x64 binaries are statically linked (`+crt-static`) and have **zero `VCRUNTIME140.dll` imports**.
 - If Windows still reports a missing runtime for a GUI component, install the official Microsoft Visual C++ v14 x64 Redistributable from:
   `https://aka.ms/vc14/vc_redist.x64.exe`
 - Never download loose DLLs from third-party websites or copy files into `System32`.

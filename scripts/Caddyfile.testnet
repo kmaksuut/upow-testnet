@@ -1,9 +1,24 @@
-# U-PoW 1.0.2 Caddy configuration for UPOW-TESTNET-2.
+# U-PoW 1.0.7 Caddy configuration for UPOW-TESTNET-2.
 # Serves /, /explorer, /guide, /mine/ (with COOP/COEP + application/wasm), and same-origin
 # /api/browser-work/* without wildcard CORS or mandatory basic auth.
+#
+# Route parity (O07):
+#   /api/status            -> Explorer (127.0.0.1:48800)
+#   /api/v1/gateway-status -> Gateway  (127.0.0.1:48808)
+#   /api/pilot-status      -> Gateway  (127.0.0.1:48808, deprecated alias)
+#
+# TLS posture (PQ04):
+#   TLS 1.3 preferred, TLS 1.2 minimum, modern ECDHE/AEAD ciphers.
+#   Verify hybrid PQ key exchange (X25519MLKEM768) support on the target Caddy/Go build.
 
 {$UPOW_HOST} {
+    tls {
+        protocols tls1.2 tls1.3
+    }
+
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
     header X-Content-Type-Options nosniff
+    header X-Frame-Options DENY
     header Referrer-Policy no-referrer
     request_body {
         max_size 512KB
@@ -23,7 +38,12 @@
         reverse_proxy 127.0.0.1:48800
     }
 
-    @gateway path /api/wallet/* /api/tx/* /api/work/* /api/status /api/pilot-status /api/network/hashrate
+    # Explorer canonical status schema (O07)
+    handle /api/status {
+        reverse_proxy 127.0.0.1:48800
+    }
+
+    @gateway path /api/wallet/* /api/tx/* /api/work/* /api/v1/gateway-status /api/pilot-status /api/network/hashrate
     handle @gateway {
         reverse_proxy 127.0.0.1:48808 {
             header_up -Tailscale-User-Login

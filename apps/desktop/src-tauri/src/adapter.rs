@@ -226,9 +226,13 @@ type number_usize = usize;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignedSubmitResultDto {
-    pub status: String, // "mempool_accepted" | "ambiguous_timeout" | "rejected"
+    pub status: String, // "mempool_accepted" | "rate_limited" | "ambiguous_timeout" | "rejected"
     pub txid: Option<String>,
     pub witness_id: Option<String>,
+    #[serde(default)]
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub retry_after_secs: Option<u64>,
     pub message: String,
 }
 
@@ -316,7 +320,7 @@ pub async fn add_peer(cfg: &ConnectionConfig, peer: &str) -> Result<(), String> 
     }
 }
 
-pub async fn http_loopback_raw(
+pub async fn http_loopback_raw_with_headers(
     addr: SocketAddr,
     method: &str,
     path: &str,
@@ -324,7 +328,7 @@ pub async fn http_loopback_raw(
     content_type: Option<&str>,
     body: &[u8],
     timeout: Duration,
-) -> Result<(u16, String), String> {
+) -> Result<(u16, Option<String>, String), String> {
     if !addr.ip().is_loopback() {
         return Err("non-loopback address rejected".into());
     }
@@ -355,8 +359,12 @@ pub async fn http_loopback_raw(
     .map_err(|e| format!("disconnected: {e}"))
     .and_then(|resp| {
         let text = String::from_utf8_lossy(&resp).to_string();
-        let code: u16 = text
-            .lines()
+        let (head, body_s) = match text.split_once("\r\n\r\n") {
+            Some((h, b)) => (h, b.to_string()),
+            None => (text.as_str(), String::new()),
+        };
+        let mut lines = head.lines();
+        let code: u16 = lines
             .next()
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|c| c.parse().ok())
@@ -364,12 +372,31 @@ pub async fn http_loopback_raw(
         if (300..400).contains(&code) {
             return Err("redirect_rejected".into());
         }
-        let body_s = text
-            .split_once("\r\n\r\n")
-            .map(|(_, b)| b.to_string())
-            .unwrap_or_default();
-        Ok((code, body_s))
+        let mut retry_after = None;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("retry-after") {
+                    retry_after = Some(v.trim().to_string());
+                }
+            }
+        }
+        Ok((code, retry_after, body_s))
     })
+}
+
+pub async fn http_loopback_raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    content_type: Option<&str>,
+    body: &[u8],
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let (code, _ra, body_s) =
+        http_loopback_raw_with_headers(addr, method, path, bearer, content_type, body, timeout)
+            .await?;
+    Ok((code, body_s))
 }
 
 fn format_http_error(code: u16, body: &str) -> String {
@@ -618,9 +645,11 @@ pub struct BlockDetailTxItemDto {
     pub is_coinbase: bool,
     pub fee_atomic: String,
     pub burn_atomic: String,
-    pub input_count: usize,
+    pub input_count: Option<usize>,
     pub output_count: usize,
     pub total_output_atomic: String,
+    #[serde(default)]
+    pub transferred_atomic: Option<String>,
     pub sender_addresses: Vec<String>,
     pub recipient_addresses: Vec<String>,
     #[serde(default)]
@@ -638,8 +667,8 @@ pub struct BlockDetailDto {
     pub target_hex: String,
     pub work_hex: String,
     pub tx_count: usize,
-    pub total_fees_atomic: String,
-    pub total_burn_atomic: String,
+    pub total_fees_atomic: Option<String>,
+    pub total_burn_atomic: Option<String>,
     pub transactions: Vec<BlockDetailTxItemDto>,
 }
 
@@ -774,19 +803,35 @@ pub async fn fetch_chain_block_detail(
                         .unwrap_or_default();
                     let recipient_addresses: Vec<String> = outputs.iter().map(|o| o.address.clone()).collect();
                     let out_count = tx["outputs"].as_array().map(|a| a.len()).unwrap_or(0);
-                    let in_count = sender_addresses.len();
+                    let is_coinbase =
+                        tx["kind"].as_str() == Some("coinbase") || tx["kind"].as_str() == Some("reward");
+                    // CLIENT01: never fabricate input_count from unique sender_owners_hex.len().
+                    let in_count: Option<usize> = tx["input_count"]
+                        .as_u64()
+                        .map(|n| n as usize)
+                        .or_else(|| tx["inputs"].as_array().map(|a| a.len()))
+                        .or_else(|| is_coinbase.then_some(0));
+                    let sum_outputs: u128 = outputs
+                        .iter()
+                        .fold(0u128, |acc, o| acc.saturating_add(o.amount_atomic.parse::<u128>().unwrap_or(0)));
+                    let transferred_atomic = tx["transferred_atomic"].as_str().map(str::to_string);
                     let fee_s = tx["fee_atomic"].as_str().unwrap_or("0").to_string();
                     let burn_s = tx["burn_atomic"].as_str().unwrap_or("0").to_string();
                     page_fees = page_fees.saturating_add(fee_s.parse::<u128>().unwrap_or(0));
                     page_burn = page_burn.saturating_add(burn_s.parse::<u128>().unwrap_or(0));
                     BlockDetailTxItemDto {
                         txid: tx["txid"].as_str().unwrap_or("").into(),
-                        is_coinbase: tx["kind"].as_str() == Some("coinbase") || tx["kind"].as_str() == Some("reward"),
+                        is_coinbase,
                         fee_atomic: fee_s,
                         burn_atomic: burn_s,
                         input_count: in_count,
                         output_count: out_count,
-                        total_output_atomic: tx["transferred_atomic"].as_str().unwrap_or("0").into(),
+                        total_output_atomic: if outputs.is_empty() {
+                            transferred_atomic.clone().unwrap_or_else(|| "0".into())
+                        } else {
+                            sum_outputs.to_string()
+                        },
+                        transferred_atomic,
                         sender_addresses,
                         recipient_addresses,
                         outputs,
@@ -795,15 +840,15 @@ pub async fn fetch_chain_block_detail(
                 .collect()
         })
         .unwrap_or_default();
-    // Always prefer authoritative full-block totals from the node; never report a partial page as a full block!
-    let total_fees_atomic = v["total_fees_atomic"]
+    // CLIENT01: never return literal "unavailable" string; return Option<String> so formatAtomic is never fed non-digits.
+    let total_fees_atomic: Option<String> = v["total_fees_atomic"]
         .as_str()
         .map(str::to_string)
-        .unwrap_or_else(|| if v["next_offset"].is_null() { page_fees.to_string() } else { "unavailable".into() });
-    let total_burn_atomic = v["total_burned_atomic"]
+        .or_else(|| v["next_offset"].is_null().then(|| page_fees.to_string()));
+    let total_burn_atomic: Option<String> = v["total_burned_atomic"]
         .as_str()
         .map(str::to_string)
-        .unwrap_or_else(|| if v["next_offset"].is_null() { page_burn.to_string() } else { "unavailable".into() });
+        .or_else(|| v["next_offset"].is_null().then(|| page_burn.to_string()));
     Ok(BlockDetailDto {
         height: v["height"].as_u64().unwrap_or(0),
         block_id: v["block_id"].as_str().unwrap_or("").into(),
@@ -1135,11 +1180,17 @@ pub struct FeeTierEstimateDto {
     pub note: String,
 }
 
+/// O02: exact framed-size quoting helper using `framed_v1_tx_len` & `effective_min_fee`.
+pub fn quote_exact_tx_bytes(num_inputs: usize, num_outputs: usize, has_change: bool) -> usize {
+    upow_wallet::framed_v1_tx_len(num_inputs.max(1), num_outputs + usize::from(has_change))
+}
+
 pub async fn fetch_mempool_fee_tiers(
     api_addr: SocketAddr,
     framed_bytes: usize,
 ) -> FeeTierEstimateDto {
-    let clamped = framed_bytes.clamp(128, upow_primitives::MAX_TX_FRAME_BYTES);
+    let min_possible = upow_wallet::framed_v1_tx_len(1, 1);
+    let clamped = framed_bytes.max(min_possible).min(upow_primitives::MAX_TX_FRAME_BYTES);
     if let Ok((200, body)) = http_loopback_get(
         api_addr,
         &format!("/v1/mempool/fee-tiers?bytes={clamped}"),
@@ -1382,7 +1433,7 @@ pub async fn submit_verified_tx_bytes(
     tid: String,
     wid: String,
 ) -> Result<SignedSubmitResultDto, String> {
-    match http_loopback_raw(
+    match http_loopback_raw_with_headers(
         cfg.api_addr,
         "POST",
         "/v1/tx/submit",
@@ -1393,24 +1444,103 @@ pub async fn submit_verified_tx_bytes(
     )
     .await
     {
-        Ok((200, _)) => Ok(SignedSubmitResultDto {
-            status: "mempool_accepted".into(),
-            txid: Some(tid),
-            witness_id: Some(wid),
-            message: "Accepted by mempool (awaiting block confirmation)".into(),
-        }),
-        Ok((code, body)) => Ok(SignedSubmitResultDto {
-            status: "rejected".into(),
-            txid: Some(tid),
-            witness_id: Some(wid),
-            message: format_http_error(code, &body),
-        }),
-        Err(e) if e.contains("timeout") => Ok(SignedSubmitResultDto {
-            status: "ambiguous_timeout".into(),
-            txid: Some(tid),
-            witness_id: Some(wid),
-            message: "Submission timed out. Status unknown. No automatic retry.".into(),
-        }),
+        Ok((code, retry_after, body)) => {
+            if code == 0 {
+                return Ok(SignedSubmitResultDto {
+                    status: "ambiguous_timeout".into(),
+                    txid: Some(tid),
+                    witness_id: Some(wid),
+                    http_status: None,
+                    retry_after_secs: None,
+                    message: "Empty or malformed HTTP status from node; outcome pending reconciliation.".into(),
+                });
+            }
+            let outcome = upow_wallet::receipt::classify_submit_response(
+                code,
+                retry_after.as_deref(),
+                &body,
+                &tid,
+                &wid,
+                false,
+            );
+            Ok(match outcome {
+                upow_wallet::receipt::SubmitOutcome::Accepted(r) => SignedSubmitResultDto {
+                    status: "mempool_accepted".into(),
+                    txid: Some(r.txid),
+                    witness_id: Some(r.witness_id),
+                    http_status: Some(code),
+                    retry_after_secs: None,
+                    message: format!(
+                        "Accepted by mempool (verified receipt: {} B, fee {} uni, tip #{})",
+                        r.raw_bytes, r.fee, r.tip_height
+                    ),
+                },
+                upow_wallet::receipt::SubmitOutcome::AlreadyKnown {
+                    txid,
+                    witness_id,
+                    message,
+                } => SignedSubmitResultDto {
+                    status: "mempool_accepted".into(),
+                    txid: Some(txid),
+                    witness_id: Some(witness_id),
+                    http_status: Some(code),
+                    retry_after_secs: None,
+                    message: format!("Already known by mempool: {message}"),
+                },
+                upow_wallet::receipt::SubmitOutcome::RateLimited {
+                    retry_after_secs,
+                    message,
+                } => SignedSubmitResultDto {
+                    status: "rate_limited".into(),
+                    txid: Some(tid),
+                    witness_id: Some(wid),
+                    http_status: Some(429),
+                    retry_after_secs,
+                    message: format!(
+                        "Rate limited (HTTP 429). Reservation preserved; do not auto-retry. {message}"
+                    ),
+                },
+                upow_wallet::receipt::SubmitOutcome::Uncertain {
+                    reason,
+                    txid,
+                    witness_id,
+                    http_status,
+                } => SignedSubmitResultDto {
+                    status: "ambiguous_timeout".into(),
+                    txid: Some(txid),
+                    witness_id: Some(witness_id),
+                    http_status,
+                    retry_after_secs: None,
+                    message: format!(
+                        "Submission outcome uncertain (reservation preserved, no auto-retry): {reason}"
+                    ),
+                },
+                upow_wallet::receipt::SubmitOutcome::ExplicitRejected {
+                    http_status,
+                    code: err_code,
+                    message,
+                } => SignedSubmitResultDto {
+                    status: "rejected".into(),
+                    txid: Some(tid),
+                    witness_id: Some(wid),
+                    http_status: Some(http_status),
+                    retry_after_secs: None,
+                    message: format!("Rejected (HTTP {http_status} {err_code}): {message}"),
+                },
+            })
+        }
+        Err(e) if e.contains("timeout") || e.contains("disconnected") => {
+            Ok(SignedSubmitResultDto {
+                status: "ambiguous_timeout".into(),
+                txid: Some(tid),
+                witness_id: Some(wid),
+                http_status: None,
+                retry_after_secs: None,
+                message: format!(
+                    "Submission transport uncertain ({e}). Reservation preserved; no automatic retry."
+                ),
+            })
+        }
         Err(e) => Err(e),
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "upow-web-wallet"
-version = "1.0.5"
+version = "1.0.8"
 edition = "2021"
 publish = false
 
@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 upow-primitives = { path = "../../crates/upow-primitives", features = ["public-testnet"] }
 upow-wallet = { path = "../../crates/upow-wallet" }
+upow-crypto = { path = "../../crates/upow-crypto", default-features = false }
 getrandom = { version = "0.2", features = ["custom"] }
 zeroize = "1"
 [profile.release]

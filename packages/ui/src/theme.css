@@ -134,7 +134,7 @@ h1, h2, h3, h4 {
   font-weight: 600;
   cursor: pointer;
   text-decoration: none;
-  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+  transition: transform 120ms ease, opacity 140ms ease;
 }
 .upow-btn:hover:not(:disabled) {
   background: var(--surface-3);
@@ -277,6 +277,12 @@ h1, h2, h3, h4 {
   width: 100%;
   max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.upow-table-wrap:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 .upow-table {
   width: 100%;
@@ -347,7 +353,7 @@ h1, h2, h3, h4 {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  transition: color 140ms ease, border-color 140ms ease;
+  transition: opacity 140ms ease, transform 120ms ease;
 }
 .upow-tab:hover { color: var(--ink); }
 .upow-tab[aria-selected="true"] {
@@ -501,4 +507,22 @@ h1, h2, h3, h4 {
   border: none;
   border-top: 1px solid var(--line-subtle);
   margin: 24px 0;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  .upow-card,
+  .upow-metric-tile {
+    background: #ffffff !important;
+    color: #111111 !important;
+    border-color: #d0d0d0 !important;
+    box-shadow: none !important;
+  }
+  .upow-toast-host,
+  .upow-btn {
+    display: none !important;
+  }
 }

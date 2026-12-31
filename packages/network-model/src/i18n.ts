@@ -35,10 +35,10 @@ export const MESSAGES: Record<string, string> = {
   networkRate: "Estimated Network Hashrate",
   timeBetweenBlocks: "Time Between Blocks",
   relativeDifficulty: "Relative Difficulty",
-  halving: "Halving",
-  halvingSchedule: "Halving Schedule",
+  halving: "Reward Schedule",
+  halvingSchedule: "Reward Schedule",
   halvingExplanation:
-    "Block rewards decrease in steps. The first change is from 1,000 to 700 UPOW, a 30% reduction.",
+    "Issuance and reward reductions follow the smooth-6y-annual step schedule: block rewards begin at 1,000 UPOW and step down every 262,980 blocks (first reduction to 700 UPOW, −30%) to a permanent 100 UPOW reward at block 1,577,881.",
   nextRewardChange: "Next Reward Change",
   blocksLeft: "Blocks Left",
   estimatedDaysLeft: "Estimated Days Left",

@@ -14,9 +14,14 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Generates and seals per-account random wallet passphrases using the hardware-backed
- * AndroidKeyStore (AES-256-GCM) with K13 staged commits (`pending_<uuid>` -> `account_<id>`).
- * Never falls back to plaintext storage, checks every `.commit()` boolean, and removes the
- * fragile `+-3s` timestamp matching heuristic.
+ * AndroidKeyStore (AES-256-GCM) with K07/K13 staged commits linked by `op_id`
+ * (`pending_<opId>` -> `account_<id>`).
+ *
+ * Guarantees:
+ * - Never falls back to plaintext storage.
+ * - Never unconditionally deletes `pending_*` seals on startup; preserves seals whose
+ *   `op_id` is still referenced by Rust `accounts.json` (or when the registry failed to load).
+ * - Checks every `.commit()` boolean explicitly.
  */
 object WalletKeyProtector {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -26,16 +31,56 @@ object WalletKeyProtector {
     private const val PENDING_PREFIX = "pending_"
     private const val ACCOUNT_PREFIX = "account_"
 
-    fun createPendingTag(): String = PENDING_PREFIX + UUID.randomUUID().toString()
+    fun createPendingOpId(): String = UUID.randomUUID().toString()
+
+    fun pendingTagFor(opId: String): String = PENDING_PREFIX + opId.trim()
+
+    fun createPendingTag(): String = pendingTagFor(createPendingOpId())
 
     /**
-     * Atomically promotes a staged `pending_<uuid>` seal to `account_<accountId>` once Rust
-     * has durably committed the wallet file and `accounts.json`.
+     * Pure K07 reconciliation policy: returns only orphaned `pending_*` keys that are NOT
+     * referenced by any `pending_op_id` in Rust's `accounts.json`. If the registry failed to
+     * load, returns an empty set so no staged key seal is ever lost.
+     */
+    fun selectOrphanedPendingKeys(
+        allKeys: Set<String>,
+        referencedOpIds: Set<String>,
+        registryLoadedOk: Boolean,
+    ): Set<String> {
+        if (!registryLoadedOk) return emptySet()
+        val refClean = referencedOpIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        return allKeys
+            .filter { it.startsWith(PENDING_PREFIX) }
+            .filterNot { key ->
+                val opId = key.removePrefix(PENDING_PREFIX)
+                opId in refClean
+            }
+            .toSet()
+    }
+
+    /**
+     * Decrypts a staged `pending_<opId>` seal for K07 reopen verification prior to finalization.
+     */
+    fun openPending(context: Context, opId: String): String? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val sealed = prefs.getString(pendingTagFor(opId), null) ?: return null
+        return unsealPacked(sealed)
+    }
+
+    fun hasPending(context: Context, opId: String): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.contains(pendingTagFor(opId))
+    }
+
+    /**
+     * Atomically promotes a staged `pending_<opId>` seal to `account_<accountId>` once Rust
+     * has durably committed the wallet file and reopen verification has succeeded.
      */
     fun bindAccount(context: Context, temporaryTag: String, accountId: String) {
+        require(accountId.isNotBlank()) { "Account ID cannot be blank." }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val sealed = prefs.getString(temporaryTag, null)
-            ?: throw IllegalStateException("Staged wallet key seal missing for commit.")
+            ?: throw IllegalStateException("Staged wallet key seal missing for commit ($temporaryTag).")
         val ok = prefs.edit()
             .putString(ACCOUNT_PREFIX + accountId, sealed)
             .remove(temporaryTag)
@@ -46,7 +91,8 @@ object WalletKeyProtector {
     }
 
     /**
-     * Discards a staged `pending_<uuid>` seal when account creation or import fails before commit.
+     * Discards a staged `pending_<opId>` seal only when account creation or import is confirmed
+     * to have failed before committing in Rust.
      */
     fun discardPending(context: Context, temporaryTag: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -54,23 +100,34 @@ object WalletKeyProtector {
     }
 
     /**
-     * Startup crash reconciliation: cleans orphaned `pending_*` seals whose account creation
-     * aborted before committing. Never touches committed `account_*` entries.
+     * K07-safe startup crash reconciliation: removes ONLY `pending_*` seals whose `op_id`
+     * is absent from a successfully loaded Rust `accounts.json`. Never touches referenced
+     * pending seals or committed `account_*` entries.
      */
-    fun reconcileOrphanedPending(context: Context) {
+    fun reconcileOrphanedPending(
+        context: Context,
+        referencedOpIds: Set<String>,
+        registryLoadedOk: Boolean,
+    ): Int {
+        if (!registryLoadedOk) return 0
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val orphans = prefs.all.keys.filter { it.startsWith(PENDING_PREFIX) }
-        if (orphans.isEmpty()) return
+        val orphans = selectOrphanedPendingKeys(prefs.all.keys, referencedOpIds, registryLoadedOk = true)
+        if (orphans.isEmpty()) return 0
         val editor = prefs.edit()
         for (k in orphans) {
             editor.remove(k)
         }
         editor.commit()
+        return orphans.size
     }
 
     fun openAccount(context: Context, accountId: String, @Suppress("UNUSED_PARAMETER") createdAt: Long = 0L): String? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val sealed = prefs.getString(ACCOUNT_PREFIX + accountId, null) ?: return null
+        return unsealPacked(sealed)
+    }
+
+    private fun unsealPacked(sealed: String): String {
         val packed = Base64.decode(sealed, Base64.NO_WRAP)
         val ivLength = packed.first().toInt() and 255
         require(ivLength == 12 && packed.size >= ivLength + 17)

@@ -1,14 +1,15 @@
-# U-PoW (`UPOW-TESTNET-2`) · Staging Remediation (`1.0.5`)
+# U-PoW (`UPOW-TESTNET-2`) · Pre-Release (`1.0.8`)
 
-**U-PoW** is an experimental, CPU-oriented Proof-of-Work blockchain using **Argon2d** (`128 MiB` scratchpad per worker) and **ML-DSA-44** (NIST FIPS 204 post-quantum signatures).
+**U-PoW** is an experimental, CPU-oriented Proof-of-Work blockchain using **Argon2d** (`128 MiB` scratchpad per worker), **ML-DSA-44** (NIST FIPS 204) consensus/wallet authorization, and post-quantum outer transport (`TLS 1.3` + `SecP384r1MLKEM1024` + mutual `ML-DSA-87` RPK).
 
-> **Testnet only — Mainnet is not launched.** Testnet tokens have no monetary value. The latest published historical prerelease tag is [`v1.0.4`](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.4) (do not use `/releases/latest`; `1.0.0` and `1.0.1` are incompatible with `UPOW-TESTNET-2`). This `1.0.5` branch is 100% consensus-compatible with `1.0.2`–`1.0.4` — **no chain reset is required**.
+> **Testnet only — Mainnet is NO-GO / not launched.** Testnet tokens have no monetary value. No mainnet profile is active. This `1.0.8` pre-release remains 100% consensus-compatible with `UPOW-TESTNET-2` (`1.0.2`–`1.0.7`) — **no chain reset is required** (outer PQ TLS 1.3 transport requires coordinated node/miner restart).
 
 ## Authoritative `UPOW-TESTNET-2` Identity
 
 | Parameter | Value |
 | --- | --- |
-| Release version | `1.0.5` (consensus-compatible remediation branch over `v1.0.4`; no chain reset) |
+| Release version | `1.0.8` (consensus-compatible remediation pre-release; no chain reset) |
+| Mainnet status | **NO-GO** (see [`docs/MAINNET-READINESS-RECORD.md`](docs/MAINNET-READINESS-RECORD.md)) |
 | Network name | `UPOW-TESTNET-2` |
 | Chain ID (SHA3-256) | `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf` |
 | Genesis ID | `286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6` |
@@ -29,7 +30,14 @@ upow-solo --payout-address ut21... --cpu-duty 25
 
 `upow-cli miner remote` supports the same `--gateway` / `UPOW_GATEWAY` default. No login, payment, or work token is required on public solo gateways.
 
-## Key Changes in 1.0.5 (Staging)
+## Key Changes in 1.0.8 (Pre-Release)
+
+- **Post-quantum outer transport & governance (`PQ01`–`PQ06`)**: P2P and Stratum v2 upgraded to **TLS 1.3 + `SecP384r1MLKEM1024` + `TLS13_AES_256_GCM_SHA384` + mutual RFC 7250 `ML-DSA-87` RPK** (no early data, no resumption, ALPN bound to `(version, service, chain_id, genesis_id)`), persisted `peer-identity-v2.json` preserving legacy Noise files intact, and detached `ML-DSA-87` release manifest signing/verification alongside internal `SFX V4` (Ed25519 + ML-DSA-65). Transaction/consensus `ML-DSA-44` cryptography is unchanged (`docs/PQ06-TRANSACTION-SIGNATURE-BOUNDARY.md`).
+- **Wallet, CLI & client safety (`K01`–`K04`, `K07`, `O01`–`O02`, `O05`–`O06`, `O14`–`O16`)**: opaque draft handles + decimal-string DTOs, iterative framed-size fee quoting, strict 1-to-1 live input revalidation, net-vs-gross self-send balance accounting, strict `AdmitReceipt` verification (`429` rate-limited, `504`/empty/mismatched `200` uncertain), corrupt-preserving `TxJournal`, atomic RBF preview/commit, Android `SpendReadinessGate` & `op_id` recovery protection, and separated privacy mask vs session lock.
+- **P2Pool, Stratum, Mempool & Backup (`K08`, `O03`–`O04`, `O17`–`O20`)**: durable atomic `p2pool-state-v1.json` persisted before `ShareAck`, unified threshold-aware template payouts (`DustPayoutPolicy::HoldAndCarryForward`), immutable per-job targets & graceful `JoinSet` shutdown, `UPOWMP02` mempool snapshot with explicit monotonic `Instant` expiry, block-cap-aware `estimate_fee_tiers_with_payouts`, and staged `backup.complete.json` backup publication.
+- **Explorer, Monitoring & Release Hygiene (`WEB01`–`WEB10`, `LIVE01`–`LIVE02`, `O07`–`O13`)**: route-lazy SPA (`/` <= 100 KiB gzip target), nested `/explorer/*` routes, honest status schemas (`/api/status` vs `/api/v1/gateway-status`), tightened CSP, reproducible Gradle 8.11.1 wrapper + `directTestnet`/`playStore` flavors, deterministic `miner.wasm` & `keys.wasm`, and offline release workflow hardening.
+
+## Key Changes in 1.0.5 (Historical)
 
 - **Health & P2P liveness (`upow-health-v1`)**: matched Ping/Pong challenges, `GetHeaders` `req_id` tracking, chain-evidence timestamps updated only after validated block ingestion, stale/future timestamp rejection in `scripts/upow-gateway.py` (with `scripts/pilot-gateway.py` compatibility wrapper), health-aware GET routing in `scripts/gateway_router.py`, and Android stale-snapshot read-only balance caching.
 - **Mining payout proofs & failover**: strict independent coinbase/Merkle/subsidy/100%-owner verification in `upow-miner`, `upow-solo`, `apps/android`, and `apps/web-miner/worker.js` (WASM `verify_job_payout`, fail-closed, no `legacy_trusted` fallback), lossless string nonces, provider cooldown/circuit-breaker ranking, and 2/3-node loopback failover tests.
@@ -72,7 +80,7 @@ upow-solo --payout-address ut21... --cpu-duty 25
 | `packages/` | Shared TypeScript UI (`ui/`) and network model (`network-model/`) |
 | `scripts/` | Canonical gateway (`upow-gateway.py`), `pilot-gateway.py` compat wrapper, `gateway_router.py`, economics/regression suites |
 | `formal/UPOW/` | Authoritative Lean 4 consensus and ledger models (zero `sorry`/`admit`/`axiom`) |
-| `docs/` | Operator topology (`TOPOLOGY-AND-OPERATOR.md`), `economics-spec.json`, whitepaper |
+| `docs/` | Operator topology (`TOPOLOGY-AND-OPERATOR.md`), `economics-spec.json`, `MAINNET-READINESS-RECORD.md`, `PQ04-HTTPS-TLS-INVENTORY.md`, `PQ06-TRANSACTION-SIGNATURE-BOUNDARY.md`, `WEB06-LEGACY-INVENTORY.md`, `LIVE01-OPERATIONAL-TIMELINE.md`, whitepaper `1.0.7` |
 
 ## Formal Proofs Disclosure
 

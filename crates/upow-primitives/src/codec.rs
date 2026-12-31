@@ -1695,6 +1695,33 @@ pub fn decode_tx_evidence(tx: &Transaction) -> DecodedTxEvidence {
 }
 
 #[cfg(test)]
+mod pq06_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn pq06_rejects_unknown_version_and_owner_scheme_65535() {
+        // Little-endian 65535 (0xFF, 0xFF) as TxBody version MUST fail with UnsupportedVersion(65535).
+        let mut bad_ver = vec![0xFFu8, 0xFFu8, TX_KIND_NORMAL];
+        bad_ver.extend_from_slice(&[0u8; 32]);
+        assert!(matches!(
+            TxBody::decode(&bad_ver),
+            Err(CodecError::UnsupportedVersion(65535))
+        ));
+
+        // Little-endian 65535 (0xFF, 0xFF) as ExtendedAuthGroup scheme MUST fail with InvalidOwnerScheme(65535).
+        let mut r = ByteReader::new(&[0xFFu8, 0xFFu8]);
+        assert!(matches!(
+            ExtendedAuthGroup::decode(&mut r),
+            Err(CodecError::InvalidOwnerScheme(65535))
+        ));
+
+        // Fixed ML-DSA-44 key/signature width invariants must remain intact.
+        assert_eq!(MLDSA44_PUBLIC_KEY_LEN, 1312);
+        assert_eq!(MLDSA44_SIGNATURE_LEN, 2420);
+    }
+}
+
+#[cfg(test)]
 mod evidence_tests {
     use super::*;
 

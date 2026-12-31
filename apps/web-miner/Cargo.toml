@@ -1,6 +1,6 @@
 [package]
 name = "upow-web-miner"
-version = "1.0.5"
+version = "1.0.8"
 edition = "2021"
 publish = false
 
@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-upow-crypto = { path = "../../crates/upow-crypto" }
+upow-crypto = { path = "../../crates/upow-crypto", default-features = false }
 upow-pow = { path = "../../crates/upow-pow" }
 upow-primitives = { features = ["public-testnet"], path = "../../crates/upow-primitives" }
 

@@ -8,17 +8,18 @@ import java.io.FileOutputStream
 import java.math.BigInteger
 
 /**
- * K14 durable transaction journal scoped by `(chain_id, account_id, outpoint)`.
+ * K03/K14 durable transaction journal scoped by `(chain_id, account_id, outpoint)`.
  *
  * Guarantees:
  * - Atomically reserves outgoing inputs BEFORE a second transfer plan can select them.
  * - Persists journal via temp file + `fd.sync()` + atomic rename.
- * - Distinguishes `queued`, `submitted`, `pending`, `confirmed`, `replaced`, `dropped`, `unknown`.
- * - NEVER marks HTTP 404 alone as a reorg; preserves uncertainty until confirmed or explicitly dropped.
- * - Isolates entries cleanly across accounts and network resets (`chain_id`).
+ * - Distinguishes `queued`, `submitted`, `pending`, `rate_limited`, `confirmed`, `replaced`, `dropped`, `unknown`.
+ * - NEVER silently wipes a corrupt journal file to `[]`; preserves it intact and surfaces an error.
+ * - Retains ALL unresolved / input-locking entries past the 500 resolved-entry cap.
  */
 object TxJournalStore {
     private const val FILE_NAME = "tx_journal.json"
+    const val MAX_RESOLVED_ENTRIES = 500
     private val lock = Any()
 
     data class JournalEntry(
@@ -30,15 +31,16 @@ object TxJournalStore {
         val feeAtomic: BigInteger,
         val burnAtomic: BigInteger,
         val reservedOutpoints: List<String>,
-        val status: String, // queued | submitted | pending | confirmed | replaced | dropped | unknown
+        val status: String, // queued | submitted | pending | rate_limited | confirmed | replaced | dropped | unknown
         val createdAtUnix: Long,
         val updatedAtUnix: Long,
         val confirmations: Long,
         val blockHeight: Long?,
         val note: String,
+        val retryAfterSecs: Long? = null,
     ) {
         fun isInputLocking(): Boolean =
-            status in setOf("queued", "submitted", "pending", "unknown")
+            status in setOf("queued", "submitted", "pending", "rate_limited", "unknown")
 
         fun toJson(): JSONObject = JSONObject().apply {
             put("chain_id", chainId)
@@ -55,6 +57,7 @@ object TxJournalStore {
             put("confirmations", confirmations)
             if (blockHeight != null) put("block_height", blockHeight)
             put("note", note)
+            if (retryAfterSecs != null) put("retry_after_secs", retryAfterSecs)
         }
 
         companion object {
@@ -79,34 +82,68 @@ object TxJournalStore {
                     createdAtUnix = o.optLong("created_at_unix", 0L),
                     updatedAtUnix = o.optLong("updated_at_unix", 0L),
                     confirmations = o.optLong("confirmations", 0L),
-                    blockHeight = if (o.has("block_height")) o.optLong("block_height") else null,
+                    blockHeight = if (o.has("block_height") && !o.isNull("block_height")) o.optLong("block_height") else null,
                     note = o.optString("note", ""),
+                    retryAfterSecs = if (o.has("retry_after_secs") && !o.isNull("retry_after_secs")) o.optLong("retry_after_secs") else null,
                 )
             }
         }
     }
 
+    /**
+     * Strictly parses journal JSON. Fails on corrupt/truncated input instead of silently returning `[]`.
+     */
+    fun parseStrictJournalJson(raw: String): Result<MutableList<JournalEntry>> = runCatching {
+        val arr = JSONArray(raw)
+        val out = mutableListOf<JournalEntry>()
+        for (i in 0 until arr.length()) {
+            out.add(JournalEntry.fromJson(arr.getJSONObject(i)))
+        }
+        out
+    }
+
+    /**
+     * K03 retention policy: retains ALL active/input-locking entries unconditionally and caps
+     * ONLY resolved entries (`confirmed`, `replaced`, `dropped`) to the most recent `maxResolved`.
+     */
+    fun pruneRetainingAllActive(
+        entries: List<JournalEntry>,
+        maxResolved: Int = MAX_RESOLVED_ENTRIES,
+    ): List<JournalEntry> {
+        val active = entries.filter { it.isInputLocking() }
+        val resolved = entries
+            .filterNot { it.isInputLocking() }
+            .sortedBy { it.updatedAtUnix }
+            .takeLast(maxResolved.coerceAtLeast(0))
+        return (active + resolved).sortedBy { it.updatedAtUnix }
+    }
+
+    fun parseRetryAfterSecs(headerValue: String?): Long? {
+        val trimmed = headerValue?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val n = trimmed.toLongOrNull() ?: return null
+        return n.takeIf { it >= 0L }
+    }
+
     private fun journalFile(context: Context): File =
         File(context.filesDir, FILE_NAME)
 
-    private fun loadAllLocked(context: Context): MutableList<JournalEntry> {
+    private fun loadAllStrictLocked(context: Context): MutableList<JournalEntry> {
         val f = journalFile(context)
         if (!f.isFile) return mutableListOf()
-        return try {
-            val arr = JSONArray(f.readText(Charsets.UTF_8))
-            val out = mutableListOf<JournalEntry>()
-            for (i in 0 until arr.length()) {
-                out.add(JournalEntry.fromJson(arr.getJSONObject(i)))
-            }
-            out
-        } catch (_: Throwable) {
-            mutableListOf()
+        val raw = f.readText(Charsets.UTF_8)
+        return parseStrictJournalJson(raw).getOrElse { err ->
+            throw IllegalStateException(
+                "Transaction journal is corrupt and has been preserved untouched (${f.name}): ${err.message}",
+                err,
+            )
         }
     }
 
     private fun saveAllLocked(context: Context, entries: List<JournalEntry>) {
+        val retained = pruneRetainingAllActive(entries, MAX_RESOLVED_ENTRIES)
         val arr = JSONArray()
-        for (e in entries.takeLast(500)) {
+        for (e in retained) {
             arr.put(e.toJson())
         }
         val finalFile = journalFile(context)
@@ -122,17 +159,32 @@ object TxJournalStore {
         }
     }
 
+    fun loadHealthError(context: Context): String? = synchronized(lock) {
+        val f = journalFile(context)
+        if (!f.isFile) return null
+        return parseStrictJournalJson(f.readText(Charsets.UTF_8)).exceptionOrNull()?.message
+    }
+
     fun listForAccount(context: Context, chainId: String, accountId: String): List<JournalEntry> =
         synchronized(lock) {
-            loadAllLocked(context)
-                .filter { it.chainId.equals(chainId, ignoreCase = true) && it.accountId == accountId }
+            val all = runCatching { loadAllStrictLocked(context) }.getOrNull() ?: return emptyList()
+            all.filter { it.chainId.equals(chainId, ignoreCase = true) && it.accountId == accountId }
                 .sortedByDescending { it.updatedAtUnix }
+        }
+
+    fun listForAccountStrict(context: Context, chainId: String, accountId: String): Result<List<JournalEntry>> =
+        synchronized(lock) {
+            runCatching {
+                loadAllStrictLocked(context)
+                    .filter { it.chainId.equals(chainId, ignoreCase = true) && it.accountId == accountId }
+                    .sortedByDescending { it.updatedAtUnix }
+            }
         }
 
     fun reservedOutpointsJson(context: Context, chainId: String, accountId: String): String =
         synchronized(lock) {
             val ops = JSONArray()
-            loadAllLocked(context)
+            loadAllStrictLocked(context)
                 .filter {
                     it.chainId.equals(chainId, ignoreCase = true) &&
                         it.accountId == accountId &&
@@ -146,7 +198,7 @@ object TxJournalStore {
 
     fun lockedOutpointsSet(context: Context, chainId: String, accountId: String): Set<String> =
         synchronized(lock) {
-            loadAllLocked(context)
+            loadAllStrictLocked(context)
                 .filter {
                     it.chainId.equals(chainId, ignoreCase = true) &&
                         it.accountId == accountId &&
@@ -158,18 +210,19 @@ object TxJournalStore {
 
     fun pendingOutgoingTotal(context: Context, chainId: String, accountId: String): BigInteger =
         synchronized(lock) {
-            loadAllLocked(context)
-                .filter {
-                    it.chainId.equals(chainId, ignoreCase = true) &&
-                        it.accountId == accountId &&
-                        it.isInputLocking()
-                }
+            val all = runCatching { loadAllStrictLocked(context) }.getOrNull() ?: return BigInteger.ZERO
+            all.filter {
+                it.chainId.equals(chainId, ignoreCase = true) &&
+                    it.accountId == accountId &&
+                    it.isInputLocking()
+            }
                 .fold(BigInteger.ZERO) { acc, e -> acc.add(e.amountAtomic).add(e.feeAtomic).add(e.burnAtomic) }
         }
 
     fun record(context: Context, entry: JournalEntry) {
         synchronized(lock) {
-            val all = loadAllLocked(context)
+            // Fails loudly on corrupt file so the existing file is NEVER overwritten with [].
+            val all = loadAllStrictLocked(context)
             val idx = all.indexOfFirst {
                 it.chainId.equals(entry.chainId, ignoreCase = true) &&
                     it.accountId == entry.accountId &&
@@ -193,9 +246,11 @@ object TxJournalStore {
         confirmations: Long = 0L,
         blockHeight: Long? = null,
         note: String = "",
+        retryAfterSecs: Long? = null,
     ) {
         synchronized(lock) {
-            val all = loadAllLocked(context)
+            // Fails loudly on corrupt file so the existing file is NEVER overwritten with [].
+            val all = loadAllStrictLocked(context)
             val idx = all.indexOfFirst {
                 it.chainId.equals(chainId, ignoreCase = true) &&
                     it.accountId == accountId &&
@@ -209,6 +264,7 @@ object TxJournalStore {
                     blockHeight = blockHeight ?: old.blockHeight,
                     updatedAtUnix = System.currentTimeMillis() / 1000L,
                     note = note.ifEmpty { old.note },
+                    retryAfterSecs = retryAfterSecs,
                 )
                 saveAllLocked(context, all)
             }

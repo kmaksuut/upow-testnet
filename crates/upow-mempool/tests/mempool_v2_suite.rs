@@ -628,3 +628,82 @@ fn fee_tiers_scale_cleanly_under_congestion_without_outlier_skew() {
     // Single 500_000 outlier must NOT dominate the 25th-percentile priority estimate!
     assert!(est.priority_uni < 50_000, "outlier skewed priority tier: {}", est.priority_uni);
 }
+
+#[test]
+fn o03_mempool_72h_ttl_persists_across_restart_and_cascades_descendants() {
+    let mut view = TestView::new(10);
+    let alice = kp(1);
+    let bob = kp(2);
+    let (op, rec) = view.seed(0xE1, alice.owner(), 50_000_000, 5);
+    let cfg = MempoolConfig::desktop(); // 72h = 259,200s
+    let mut mp_live = Mempool::new(cfg.clone(), view.tip().block_id, view.tip().height);
+
+    let t0 = Instant::now();
+    let t0_ms: u64 = 1_800_000_000_000;
+    let parent_tx = build_signed_tx(
+        view.manifest().chain_id,
+        vec![(op, &alice, &rec)],
+        vec![
+            TxOutput { amount: 1_000_000, owner: bob.owner() },
+            TxOutput { amount: 48_999_000, owner: alice.owner() },
+        ],
+        1_000,
+        0,
+    );
+    let parent_tid = txid_of(&parent_tx);
+    mp_live
+        .admit_raw_tx(&view, &parent_tx.encode_framed().unwrap(), None, t0)
+        .unwrap();
+    let child_op = OutPoint { txid: parent_tid, output_index: 1 };
+    let child_rec = UtxoRecord {
+        amount: 48_999_000,
+        owner: alice.owner(),
+        created_height: 11,
+        is_coinbase: false,
+    };
+    let child_tx = build_signed_tx(
+        view.manifest().chain_id,
+        vec![(child_op, &alice, &child_rec)],
+        vec![TxOutput { amount: 48_998_000, owner: bob.owner() }],
+        1_000,
+        0,
+    );
+    mp_live
+        .admit_raw_tx(&view, &child_tx.encode_framed().unwrap(), None, t0)
+        .unwrap();
+
+    // Save at t = 259,199s (1s left before 72h expiry).
+    let snap_path = std::env::temp_dir().join(format!("upow-o03-mempool-{}.bin", std::process::id()));
+    let _ = std::fs::remove_file(&snap_path);
+    let t_save = t0 + std::time::Duration::from_secs(259_199);
+    let t_save_ms = t0_ms + 259_199_000;
+    assert_eq!(mp_live.save_snapshot_at(&snap_path, t_save, t_save_ms).unwrap(), 2);
+
+    // Reload at t = 259,199s into a brand-new pool instance.
+    let mut mp_restarted = Mempool::new(cfg.clone(), view.tip().block_id, view.tip().height);
+    let (adm, rej) = mp_restarted.load_and_revalidate_at(&snap_path, &view, t_save, t_save_ms);
+    assert_eq!((adm, rej), (2, 0));
+
+    // At t = 259,200s BOTH uninterrupted and restarted pools MUST expire parent + child!
+    let t_exp = t0 + std::time::Duration::from_secs(259_200);
+    assert_eq!(mp_live.evict_expired(t_exp), 2);
+    assert_eq!(mp_restarted.evict_expired(t_exp), 2);
+    assert_eq!(mp_live.len(), 0);
+    assert_eq!(mp_restarted.len(), 0);
+
+    // Reload after >72h shutdown MUST immediately reject expired entries.
+    let mut mp_late = Mempool::new(cfg, view.tip().block_id, view.tip().height);
+    let (adm2, rej2) = mp_late.load_and_revalidate_at(&snap_path, &view, t_exp, t0_ms + 260_000_000);
+    assert_eq!((adm2, rej2), (0, 2));
+    let _ = std::fs::remove_file(&snap_path);
+}
+
+#[test]
+fn o04_fee_tiers_match_non_promissory_wording_and_multi_payout_caps() {
+    let view = TestView::new(10);
+    let mp = Mempool::new(MempoolConfig::desktop(), view.tip().block_id, view.tip().height);
+    let est = mp.estimate_fee_tiers_with_payouts(4_129, 4);
+    assert_eq!(est.min_consensus_uni, 2);
+    assert_eq!(est.economy_uni, 2);
+    assert!(!est.note.to_lowercase().contains("enters the very next block"));
+}

@@ -22,8 +22,6 @@ android {
         require(gateway.matches(Regex("[a-z0-9.-]+")))
         val gatewaysCsv = providers.gradleProperty("gatewayHosts").orElse(gateway).get()
         require(gatewaysCsv.matches(Regex("[a-z0-9.,:-]+")))
-        buildConfigField("boolean", "MINING_ENABLED", "true")
-        buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"direct-testnet\"")
         buildConfigField("String", "GATEWAY_HOST", "\"" + gateway + "\"")
         buildConfigField("String", "GATEWAY_HOSTS", "\"" + gatewaysCsv + "\"")
         buildConfigField("String", "NETWORK_NAME", "\"UPOW-TESTNET-2\"")
@@ -31,11 +29,28 @@ android {
         applicationId = "local.upow.testnet1"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10008
-        versionName = "1.0.7"
+        versionCode = 10009
+        versionName = "1.0.8"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("directTestnet") {
+            dimension = "distribution"
+            buildConfigField("boolean", "MINING_ENABLED", "true")
+            buildConfigField("boolean", "ALLOW_SELF_UPDATE", "true")
+            buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"direct-testnet\"")
+        }
+        create("playStore") {
+            dimension = "distribution"
+            applicationIdSuffix = ".play"
+            buildConfigField("boolean", "MINING_ENABLED", "false")
+            buildConfigField("boolean", "ALLOW_SELF_UPDATE", "false")
+            buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"play-store\"")
         }
     }
 
@@ -57,6 +72,12 @@ android {
         getByName("main") {
             jniLibs.srcDirs("src/main/jniLibs")
             if (pilotProfile.isPresent) assets.srcDir(pilotAssets)
+        }
+        getByName("directTestnet") {
+            manifest.srcFile("src/directTestnet/AndroidManifest.xml")
+        }
+        getByName("playStore") {
+            manifest.srcFile("src/playStore/AndroidManifest.xml")
         }
     }
     testOptions {

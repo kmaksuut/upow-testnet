@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic monochrome academic PDF generator for U-PoW Whitepaper v1.0.7.
+"""Deterministic monochrome academic PDF generator for U-PoW Whitepaper v1.0.8.
 
 Uses ReportLab with pure black ink (#000000) on white paper (#FFFFFF),
 Times-Roman serif typography, numbered sections, vector black-line diagrams,
@@ -29,7 +29,7 @@ from reportlab.platypus import (
 from reportlab.graphics.shapes import Drawing, Line, Polygon, Rect, String
 
 
-OUT_PDF = Path(__file__).resolve().parent / "upow-whitepaper-1.0.7.pdf"
+OUT_PDF = Path(__file__).resolve().parent / "upow-whitepaper-1.0.8.pdf"
 BLACK = colors.black
 WHITE = colors.white
 
@@ -42,7 +42,7 @@ def _footer(c: canvas.Canvas, doc: SimpleDocTemplate) -> None:
     c.line(22 * mm, 16 * mm, w - 22 * mm, 16 * mm)
     c.setFont("Times-Roman", 8.5)
     c.setFillColor(BLACK)
-    c.drawString(22 * mm, 11.5 * mm, "U-PoW Technical Specification — Edition 1.0.7 (UPOW-TESTNET-2)")
+    c.drawString(22 * mm, 11.5 * mm, "U-PoW Technical Specification — Edition 1.0.8 (UPOW-TESTNET-2)")
     c.drawRightString(w - 22 * mm, 11.5 * mm, f"Page {doc.page}")
     c.restoreState()
 
@@ -150,9 +150,9 @@ def build() -> Path:
         rightMargin=22 * mm,
         topMargin=22 * mm,
         bottomMargin=22 * mm,
-        title="U-PoW Technical Specification — Edition 1.0.7",
+        title="U-PoW Technical Specification — Edition 1.0.8",
         author="U-PoW Protocol Maintainers",
-        subject="UPOW-TESTNET-2 Architecture, DAA-03-6H, smooth-6y-annual, Edition 1.0.7",
+        subject="UPOW-TESTNET-2 Architecture, DAA-03-6H, smooth-6y-annual, Edition 1.0.8",
     )
 
     s_title = ParagraphStyle("title", fontName="Times-Bold", fontSize=18, leading=22, alignment=TA_CENTER, textColor=BLACK, spaceAfter=6)
@@ -171,8 +171,8 @@ def build() -> Path:
     story = []
 
     story.append(Paragraph("U-PoW: A Post-Quantum Memory-Hard<br/>Proof-of-Work Ledger", s_title))
-    story.append(Paragraph("Technical Specification and Testnet Architecture — Edition 1.0.7 (UPOW-TESTNET-2)", s_sub))
-    story.append(Paragraph("U-PoW Protocol Maintainers · December 29, 2026 · Public Testnet Pre-Release Draft", s_meta))
+    story.append(Paragraph("Technical Specification and Testnet Architecture — Edition 1.0.8 (UPOW-TESTNET-2)", s_sub))
+    story.append(Paragraph("U-PoW Protocol Maintainers · December 31, 2026 · Public Testnet Remediation Candidate", s_meta))
     story.append(HRFlowable(width="100%", thickness=0.9, color=BLACK, spaceAfter=10))
 
     story.append(Paragraph("Abstract", s_abs_h))
@@ -320,14 +320,14 @@ def build() -> Path:
     ))
 
     # Section 7
-    story.append(Paragraph("7. Gateway Concurrency, Browser Worker, and Telemetry Parity", s_h1))
+    story.append(Paragraph("7. Outer PQ Transport, Gateway Concurrency, and Telemetry Parity", s_h1))
     story.append(Paragraph(
-        "Automated concurrency testing exposed a real time-of-check-to-time-of-use (TOCTOU) race in pilot-gateway.py "
-        "that permitted 21 concurrent mining leases against a configured limit of 20. Edition 1.0.7 reserves placeholder "
-        "lease slots atomically under state_lock before issuing node IPC requests. Additionally, gateway_router.py now "
-        "preserves Retry-After headers across throttled responses, and apps/explorer/server.py remedies live defect N1 "
-        "(where version 1.0.2 emitted work_per_second: null alongside a numeric estimated_hps) while decoding 16-byte "
-        "big-endian u128 supply counters.",
+        "Outer P2P and Stratum v2 connections now use TLS 1.3 with hybrid SecP384r1MLKEM1024 key exchange, "
+        "TLS13_AES_256_GCM_SHA384, and mutual RFC 7250 ML-DSA-87 raw public keys (no early data, no session resumption, "
+        "ALPN bound to version, service, chain_id, and genesis_id). Consensus and wallet signatures remain ML-DSA-44. "
+        "upow-gateway.py reserves placeholder lease slots atomically under state_lock with request_queue_size = 128, "
+        "gates POST /api/tx/submit-signed on live tx_ready and !stale (HTTP 503 + Retry-After: 5), and separates "
+        "gateway /api/v1/gateway-status from Explorer /api/status (schema upow-status-v2).",
         s_body,
     ))
     story.append(Paragraph(
@@ -340,24 +340,24 @@ def build() -> Path:
     # Section 8
     story.append(Paragraph("8. Known Limitations and Mainnet Readiness Boundary", s_h1))
     story.append(Paragraph(
-        "Edition 1.0.7 is strictly a testnet pre-release candidate. Principal open gaps include: (a) offline Lean 4 "
-        "proof compilation awaiting cached .olean dependencies; (b) single-archive public telemetry source (node-1) "
-        "creating observability concentration risk; (c) unsigned Windows executables and Android test APKs; "
-        "(d) pending physical ARM64 handset and clean Windows 11 VM validation; and (e) experimental status of "
-        "RevocableDelay and payment-channel abstractions. Detailed grading appears in LIVE-HEALTH.md, "
-        "DEFENSIVE-CHECKS.md, and RELEASE-READINESS.md.",
+        "Edition 1.0.7 is strictly a testnet remediation candidate (Mainnet verdict: <b>No-go</b>). Principal open gaps include: "
+        "(a) offline Lean 4 proof compilation awaiting pinned v4.32.0 mathlib artifacts; (b) live multi-operator archive "
+        "redundancy and root-cause closure for the Dec 31, 2026 block gap (LIVE01); (c) production EV/Authenticode Windows "
+        "signing, Play Store release keys, and external publisher key custody; (d) physical ARM64 handset, clean Windows 11 VM, "
+        "and VPS proxy TLS/edge verification; and (e) independent external cryptography and consensus security audit. "
+        "See docs/MAINNET-READINESS-RECORD.md and docs/REMEDIATION-1.0.7-EVIDENCE-REPORT.md.",
         s_body,
     ))
 
     # Section 9 & References
     story.append(Paragraph("9. Reproducible Build and References", s_h1))
     story.append(Paragraph("python docs/whitepaper/build_whitepaper.py", s_eq))
-    story.append(Paragraph("Output: docs/whitepaper/upow-whitepaper-1.0.7.pdf (A4, pure black-on-white, selectable text).", s_body))
+    story.append(Paragraph("Output: docs/whitepaper/upow-whitepaper-1.0.8.pdf (A4, pure black-on-white, selectable text).", s_body))
     story.append(Paragraph("[1] NIST FIPS 204, <i>Module-Lattice-Based Digital Signature Standard (ML-DSA)</i>, August 2024.", s_ref))
     story.append(Paragraph("[2] NIST FIPS 202, <i>SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions</i>, August 2015.", s_ref))
     story.append(Paragraph("[3] A. Biryukov, D. Dinu, and D. Khovratovich, <i>Argon2: New Generation of Memory-Hard Functions for Password Hashing and Other Applications</i>, IEEE EuroS&amp;P, 2016.", s_ref))
     story.append(Paragraph("[4] P. Wuille, <i>Bech32m Format for v1+ Witness Addresses</i> (BIP 350), December 2020.", s_ref))
-    story.append(Paragraph("[5] U-PoW Core Repository (UPOW-TESTNET-2), branch release/1.0.7, base commit eb7d394066fcbb32cb01f45d706f3a4ac7d5c17d.", s_ref))
+    story.append(Paragraph("[5] U-PoW Core Repository (UPOW-TESTNET-2), baseline commit ba78fe3f62bebe7f01018b5cc5f2c2392437eb76 (v1.0.7).", s_ref))
 
     story.append(Paragraph("Appendix A. Change History", s_h1))
     story.append(
@@ -365,8 +365,9 @@ def build() -> Path:
             [
                 ["Edition", "Date", "Summary"],
                 ["1.0.0 / 1.0.1", "2026-12", "Initial UPOW-TESTNET-1 pilot (retired)."],
-                ["1.0.2", "2026-12-29", "Launched UPOW-TESTNET-2 (UPT2, ut21..., DAA-03-6H, smooth-6y-annual); bootstrap peer fix eb7d3940."],
-                ["1.0.7", "2026-12-29", "Pre-release hardening: wallet planner v2, MultiSend, address-free Burn, TxJournal, TOCTOU lease fix, N1 telemetry fix, React 19 UI packages, monochrome whitepaper PDF."],
+                ["1.0.2", "2026-12-29", "Launched UPOW-TESTNET-2 (UPT2, ut21..., DAA-03-6H, smooth-6y-annual)."],
+                ["1.0.5 / 1.0.6", "2026-12-30", "Wallet planner v2, MultiSend, Burn, TxJournal, Mempool v2 (25-depth, RBF), Win32 Job Object exit cleanup."],
+                ["1.0.7", "2026-12-31", "Mempool v2.5 (CPFP, 72h TTL, dynamic fee tiers), PQ TLS 1.3 outer transport (ML-KEM-1024 + ML-DSA-87), detached ML-DSA-87 manifests, K01-K08/O01-O20/WEB01-WEB10 remediation."],
             ],
             [72, 70, 324],
         )

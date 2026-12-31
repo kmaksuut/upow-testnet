@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-rbf-speed-up"
+description = "Enables the preview_rbf_speed_up command without any pre-configured scope."
+commands.allow = ["preview_rbf_speed_up"]
+
+[[permission]]
+identifier = "deny-preview-rbf-speed-up"
+description = "Denies the preview_rbf_speed_up command without any pre-configured scope."
+commands.deny = ["preview_rbf_speed_up"]

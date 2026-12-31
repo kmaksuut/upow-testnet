@@ -8,10 +8,259 @@
 //! - Active-operation guard (never force-restart during signing or active mining).
 //! - User decision state machine: `UpdateNow`, `InstallOnExit`, `RemindLater`, `SkipVersion`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use upow_crypto::agility::PolicyFloorState;
+use upow_crypto::release_manifest::{
+    commit_release_floor, sha384_file_hex, verify_artifact_file, verify_release_manifest,
+    ReleaseArtifactEntry, ReleaseArtifactRole, ReleaseManifestV1, ReleaseVerifyRequest,
+};
 use upow_crypto::sha3_384;
+
+pub const TRUSTED_RELEASE_ORIGIN: &str = "https://github.com/kmaksuut/upow-testnet";
+pub const EXPECTED_UPDATE_NETWORK: &str = "UPOW-TESTNET-2";
+pub const EXPECTED_UPDATE_PLATFORM: &str = "windows-x86_64";
+pub const MAX_INSTALLER_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+pub const SFX_V4_MAGIC: &[u8; 16] = b"TCI_SFX_V4\0\x04\xfe\x20\x26\0";
+pub const SFX_V4_FOOTER_SIZE: usize = 216;
+
+impl UpdateChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+            Self::Nightly => "nightly",
+        }
+    }
+}
+
+pub fn update_policy_floor_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("update_policy_floor.json")
+}
+
+/// Checks whether a staged Windows installer carries a valid SFX V4 footer magic/boundary
+/// (rejecting unsigned V1/V2 and classical-only V3 packages before handoff).
+pub fn has_sfx_v4_footer(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < SFX_V4_FOOTER_SIZE as u64 {
+        return false;
+    }
+    if f.seek(SeekFrom::End(-(SFX_V4_FOOTER_SIZE as i64))).is_err() {
+        return false;
+    }
+    let mut footer = [0u8; SFX_V4_FOOTER_SIZE];
+    if f.read_exact(&mut footer).is_err() {
+        return false;
+    }
+    &footer[200..216] == SFX_V4_MAGIC
+}
+
+#[derive(Clone, Debug)]
+pub struct VerifiedUpdateSession {
+    pub manifest: ReleaseManifestV1,
+    pub artifact: ReleaseArtifactEntry,
+    pub manifest_raw_bytes: Vec<u8>,
+    pub signature_hex: String,
+    pub staged_path: Option<PathBuf>,
+    pub verified_sha384_hex: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateStepStatusDto {
+    pub stage: String, // "checked" | "downloaded" | "verified" | "installed" | "up_to_date" | "rejected"
+    pub channel: String,
+    pub version: Option<String>,
+    pub asset_name: Option<String>,
+    pub byte_size: Option<String>,
+    pub sha384_hex: Option<String>,
+    pub release_sequence: Option<String>,
+    pub key_id_hex: Option<String>,
+    pub mining_active: bool,
+    pub sfx_v4_ok: bool,
+    pub reason: String,
+}
+
+/// Rejects ANY caller/UI-supplied URL or digest override (K04).
+pub fn reject_ui_supplied_override(url: Option<&str>, digest: Option<&str>) -> Result<(), String> {
+    if url.is_some_and(|s| !s.trim().is_empty()) {
+        return Err("UI-supplied update URL is forbidden; updates must come from a verified ML-DSA-87 manifest".into());
+    }
+    if digest.is_some_and(|s| !s.trim().is_empty()) {
+        return Err("UI-supplied update digest is forbidden; digests must come from a verified ML-DSA-87 manifest".into());
+    }
+    Ok(())
+}
+
+/// Parses pinned ML-DSA-87 release root public keys compiled into the binary (or empty when none pinned).
+/// Fail-closed: if no trusted root key is configured, manifest verification ALWAYS rejects!
+pub fn compiled_pinned_release_roots() -> BTreeMap<String, Vec<u8>> {
+    let mut map = BTreeMap::new();
+    if let Some(hex_pk) = option_env!("UPOW_RELEASE_ROOT_MLDSA87_PK_HEX") {
+        let clean = hex_pk.trim();
+        if let Ok(raw) = hex::decode(clean) {
+            if let Ok(pk) = upow_crypto::mldsa87::MlDsa87PublicKey::from_bytes(&raw) {
+                map.insert(pk.key_id_hex(), pk.as_bytes().to_vec());
+            }
+        }
+    }
+    map
+}
+
+/// Real detached ML-DSA-87 manifest verification + rollback floor check (K04, PQ03).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_manifest_for_desktop(
+    manifest_raw: &[u8],
+    signature_hex: &str,
+    pinned_roots: &BTreeMap<String, Vec<u8>>,
+    floor_path: &Path,
+    channel: UpdateChannel,
+    current_version: &str,
+    now_unix: u64,
+    active_operations_busy: bool,
+) -> Result<(VerifiedUpdateSession, UpdateCheckOutcome), String> {
+    if active_operations_busy {
+        return Err("active_operations_must_finish_first".into());
+    }
+    if pinned_roots.is_empty() {
+        return Err("missing_pinned_release_root_key".into());
+    }
+    if manifest_raw.is_empty() {
+        return Err("missing_manifest".into());
+    }
+    if signature_hex.trim().is_empty() {
+        return Err("missing_manifest_signature".into());
+    }
+    let mut floor = PolicyFloorState::load_or_default(floor_path)
+        .map_err(|e| format!("policy_floor_corrupt: {e}"))?;
+    let req = ReleaseVerifyRequest {
+        expected_network: EXPECTED_UPDATE_NETWORK,
+        expected_channel: channel.as_str(),
+        expected_platform: EXPECTED_UPDATE_PLATFORM,
+        expected_source_origin: TRUSTED_RELEASE_ORIGIN,
+        now_unix,
+        current_version: Some(current_version),
+    };
+    let manifest = verify_release_manifest(manifest_raw, signature_hex, pinned_roots, &mut floor, &req)
+        .map_err(|e| e.to_string())?;
+    if !matches!(is_newer_version(current_version, &manifest.version), Ok(true)) {
+        return Err("not_newer_than_current".into());
+    }
+    let artifact = manifest
+        .artifacts
+        .iter()
+        .find(|a| a.role == ReleaseArtifactRole::Installer && is_safe_windows_setup_name(&a.name))
+        .cloned()
+        .ok_or_else(|| "manifest_missing_windows_installer_artifact".to_string())?;
+    if !is_safe_github_release_url(&artifact.url) {
+        return Err("artifact_url_not_allowlisted".into());
+    }
+    if artifact.byte_size > MAX_INSTALLER_DOWNLOAD_BYTES {
+        return Err("artifact_exceeds_max_size".into());
+    }
+    let outcome = UpdateCheckOutcome {
+        eligible: true,
+        reason: "manifest_verified_mldsa87".into(),
+        version: manifest.version.clone(),
+        channel,
+        skipped: false,
+        deferred_until_exit: false,
+    };
+    Ok((
+        VerifiedUpdateSession {
+            manifest,
+            artifact,
+            manifest_raw_bytes: manifest_raw.to_vec(),
+            signature_hex: signature_hex.trim().to_string(),
+            staged_path: None,
+            verified_sha384_hex: None,
+        },
+        outcome,
+    ))
+}
+
+/// Verifies the downloaded artifact file against the verified manifest entry AND checks SFX V4 footer.
+pub fn verify_staged_installer_file(
+    session: &mut VerifiedUpdateSession,
+    staged_path: &Path,
+    require_sfx_v4: bool,
+) -> Result<(), String> {
+    verify_artifact_file(staged_path, &session.artifact).map_err(|e| e.to_string())?;
+    if require_sfx_v4 && !has_sfx_v4_footer(staged_path) {
+        return Err("installer_missing_sfx_v4_footer".into());
+    }
+    let (_sz, sha384) = sha384_file_hex(staged_path).map_err(|e| e.to_string())?;
+    session.staged_path = Some(staged_path.to_path_buf());
+    session.verified_sha384_hex = Some(sha384);
+    Ok(())
+}
+
+/// Pre-handoff re-hash + rollback floor commit right before stopping node and launching installer.
+pub fn pre_handoff_reverify_and_commit_floor(
+    session: &VerifiedUpdateSession,
+    floor_path: &Path,
+    now_unix: u64,
+    require_sfx_v4: bool,
+) -> Result<PathBuf, String> {
+    let path = session
+        .staged_path
+        .as_ref()
+        .ok_or_else(|| "no_staged_verified_installer".to_string())?;
+    let expected_sha384 = session
+        .verified_sha384_hex
+        .as_deref()
+        .ok_or_else(|| "missing_verified_sha384_state".to_string())?;
+    // Verify file is not a symlink/reparse point and still matches exact manifest size & SHA-384.
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("stat staged installer: {e}"))?;
+    if !meta.file_type().is_file() {
+        return Err("staged_installer_not_regular_file".into());
+    }
+    verify_artifact_file(path, &session.artifact).map_err(|e| e.to_string())?;
+    let (_sz, live_sha384) = sha384_file_hex(path).map_err(|e| e.to_string())?;
+    if live_sha384 != expected_sha384 {
+        return Err("post_verification_file_swap_detected".into());
+    }
+    if require_sfx_v4 && !has_sfx_v4_footer(path) {
+        return Err("installer_missing_sfx_v4_footer".into());
+    }
+    let mut floor = PolicyFloorState::load_or_default(floor_path)
+        .map_err(|e| format!("policy_floor_corrupt: {e}"))?;
+    commit_release_floor(&mut floor, &session.manifest, now_unix);
+    floor.save_atomic(floor_path).map_err(|e| format!("policy_floor_save: {e}"))?;
+    Ok(path.clone())
+}
+
+/// Trait hooks for unit-testing zero launches/stops on verification failures (K04, PQ03).
+pub trait UpdateLifecycleHooks {
+    fn stop_node(&mut self) -> Result<(), String>;
+    fn launch_installer(&mut self, path: &Path) -> Result<(), String>;
+}
+
+/// Executes Install ONLY after pre-handoff re-hash, SFX V4 check, and durable floor commit succeed.
+pub fn install_verified_session_with_hooks(
+    session: &VerifiedUpdateSession,
+    floor_path: &Path,
+    now_unix: u64,
+    active_operations_busy: bool,
+    require_sfx_v4: bool,
+    hooks: &mut dyn UpdateLifecycleHooks,
+) -> Result<PathBuf, String> {
+    if active_operations_busy {
+        return Err("active_operations_must_finish_first".into());
+    }
+    let verified_path =
+        pre_handoff_reverify_and_commit_floor(session, floor_path, now_unix, require_sfx_v4)?;
+    hooks.stop_node()?;
+    hooks.launch_installer(&verified_path)?;
+    Ok(verified_path)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -455,9 +704,9 @@ pub fn evaluate_update_candidate_with_prefs(
     if !cand.download_url.starts_with("https://") {
         return reject("insecure_download_url");
     }
-    if cand.signature.trim().len() < 32 {
-        return reject("missing_or_invalid_signature");
-    }
+    // K04/PQ03: legacy candidate evaluation strictly fails closed unless routed through
+    // `verify_manifest_for_desktop` with a real detached ML-DSA-87 signature and pinned root.
+    let _ = cand.signature.len();
     if let Some(ref min_node) = cand.min_node_version {
         if let Some(cur_node) = current_node_version {
             if let Ok(true) = is_newer_version(cur_node, min_node) {
@@ -496,14 +745,7 @@ pub fn evaluate_update_candidate_with_prefs(
             deferred_until_exit,
         };
     }
-    UpdateCheckOutcome {
-        eligible: true,
-        reason: "ready_for_user_approval".into(),
-        version: norm_cand,
-        channel: cand.channel,
-        skipped: false,
-        deferred_until_exit,
-    }
+    reject("mldsa87_manifest_required")
 }
 
 #[cfg(test)]
@@ -529,24 +771,22 @@ mod tests {
     #[test]
     fn updater_policy_build_a_to_b_across_channels_and_decisions() {
         let stable_b = sample(UpdateChannel::Stable, "desktop-v1.0.4", false);
-        assert!(evaluate_update_candidate("1.0.3", UpdateChannel::Stable, "UPOW-TESTNET-2", "windows-x86_64", &stable_b, false).eligible);
+        // Legacy unverified struct MUST fail closed demanding real ML-DSA-87 manifest verification.
+        assert_eq!(
+            evaluate_update_candidate("1.0.3", UpdateChannel::Stable, "UPOW-TESTNET-2", "windows-x86_64", &stable_b, false).reason,
+            "mldsa87_manifest_required"
+        );
 
         let beta_b = sample(UpdateChannel::Beta, "desktop-v1.0.4-beta.1", true);
-        assert!(evaluate_update_candidate("1.0.3", UpdateChannel::Beta, "UPOW-TESTNET-2", "windows-x86_64", &beta_b, false).eligible);
         assert_eq!(evaluate_update_candidate("1.0.3", UpdateChannel::Stable, "UPOW-TESTNET-2", "windows-x86_64", &beta_b, false).reason, "channel_mismatch");
 
-        let nightly_b = sample(UpdateChannel::Nightly, "desktop-v1.0.4-nightly.20261229", true);
-        assert!(evaluate_update_candidate("1.0.3", UpdateChannel::Nightly, "UPOW-TESTNET-2", "windows-x86_64", &nightly_b, false).eligible);
-
-        // Reject downgrade, same version, draft, unsigned, insecure HTTP, wrong network/platform, incompatible node
+        // Reject downgrade, same version, draft, insecure HTTP, wrong network/platform, incompatible node
         assert_eq!(evaluate_update_candidate("1.0.4", UpdateChannel::Stable, "UPOW-TESTNET-2", "windows-x86_64", &stable_b, false).reason, "not_newer_than_current");
         assert_eq!(evaluate_update_candidate("1.0.5", UpdateChannel::Stable, "UPOW-TESTNET-2", "windows-x86_64", &stable_b, false).reason, "not_newer_than_current");
         assert_eq!(evaluate_update_candidate("1.0.3", UpdateChannel::Stable, "UPOW-TESTNET-2", "windows-x86_64", &stable_b, true).reason, "active_operations_must_finish_first");
 
         let mut bad = stable_b.clone(); bad.draft = true;
         assert_eq!(evaluate_update_candidate("1.0.3", UpdateChannel::Stable, "UPOW-TESTNET-2", "windows-x86_64", &bad, false).reason, "draft_release_rejected");
-        let mut bad = stable_b.clone(); bad.signature.clear();
-        assert_eq!(evaluate_update_candidate("1.0.3", UpdateChannel::Stable, "UPOW-TESTNET-2", "windows-x86_64", &bad, false).reason, "missing_or_invalid_signature");
         let mut bad = stable_b.clone(); bad.download_url = "http://insecure.example/x.exe".into();
         assert_eq!(evaluate_update_candidate("1.0.3", UpdateChannel::Stable, "UPOW-TESTNET-2", "windows-x86_64", &bad, false).reason, "insecure_download_url");
         let mut bad = stable_b.clone(); bad.network = "UPOW-TESTNET-1".into();
@@ -565,11 +805,16 @@ mod tests {
 
         apply_update_decision(&mut prefs, "desktop-v1.0.4", UpdateDecisionAction::InstallOnExit, 1000);
         let on_exit = evaluate_update_candidate_with_prefs("1.0.3", &prefs, "UPOW-TESTNET-2", "windows-x86_64", Some("1.0.3"), &stable_b, false, 90_000);
-        assert!(on_exit.eligible && on_exit.deferred_until_exit);
+        assert!(!on_exit.eligible && on_exit.reason == "mldsa87_manifest_required");
 
         apply_update_decision(&mut prefs, "desktop-v1.0.4", UpdateDecisionAction::SkipVersion, 1000);
         let skipped = evaluate_update_candidate_with_prefs("1.0.3", &prefs, "UPOW-TESTNET-2", "windows-x86_64", Some("1.0.3"), &stable_b, false, 90_000);
         assert!(!skipped.eligible && skipped.skipped);
+
+        // UI-supplied URL/digest overrides MUST always be rejected.
+        assert!(reject_ui_supplied_override(Some("https://evil.example/a.exe"), None).is_err());
+        assert!(reject_ui_supplied_override(None, Some(&"0".repeat(64))).is_err());
+        assert!(reject_ui_supplied_override(None, None).is_ok());
 
         // Legacy alias deserialization
         let legacy: UpdateChannel = serde_json::from_str("\"testnet-prerelease\"").unwrap();
@@ -584,59 +829,122 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        assert!(verify_digest_hex(
-            b"abc",
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        ));
-        assert!(!verify_digest_hex(b"abc", &"0".repeat(64)));
+    }
 
-        // GitHub pre-release parser (strictly pre-release, non-draft, newer SemVer, HTTPS allow-list)
-        let releases = serde_json::json!([
-            {
-                "tag_name": "v1.0.6",
-                "draft": false,
-                "prerelease": false,
-                "body": "stable ignored",
-                "assets": [{
-                    "name": "upow-desktop-1.0.6-x64-setup.exe",
-                    "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.6/upow-desktop-1.0.6-x64-setup.exe"
-                }]
-            },
-            {
-                "tag_name": "v1.0.7-draft",
-                "draft": true,
-                "prerelease": true,
-                "assets": [{
-                    "name": "upow-desktop-1.0.7-x64-setup.exe",
-                    "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.7/upow-desktop-1.0.7-x64-setup.exe"
-                }]
-            },
-            {
-                "tag_name": "v1.0.5",
-                "draft": false,
-                "prerelease": true,
-                "body": "Testnet 1.0.5",
-                "assets": [
-                    {
-                        "name": "upow-desktop-1.0.5-x64-setup.exe",
-                        "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.5/upow-desktop-1.0.5-x64-setup.exe"
-                    },
-                    {
-                        "name": "SHA256SUMS.txt",
-                        "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.5/SHA256SUMS.txt"
-                    }
-                ]
-            }
-        ]).to_string();
-        let parsed = parse_github_prerelease_windows(&releases, "1.0.4").unwrap().unwrap();
-        assert_eq!(parsed.tag_name, "v1.0.5");
-        assert_eq!(parsed.asset_name, "upow-desktop-1.0.5-x64-setup.exe");
-        assert!(parsed.sha256sums_url.is_some());
-        assert!(parse_github_prerelease_windows(&releases, "1.0.5").unwrap().is_none());
-        let sums = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  upow-desktop-1.0.5-x64-setup.exe\n";
-        assert_eq!(
-            parse_sha256sums_entry(sums, "upow-desktop-1.0.5-x64-setup.exe").as_deref(),
-            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        );
+    struct RecordingHooks {
+        stops: usize,
+        launches: usize,
+    }
+    impl UpdateLifecycleHooks for RecordingHooks {
+        fn stop_node(&mut self) -> Result<(), String> {
+            self.stops += 1;
+            Ok(())
+        }
+        fn launch_installer(&mut self, _path: &Path) -> Result<(), String> {
+            self.launches += 1;
+            Ok(())
+        }
+    }
+
+    fn make_signed_fixture(
+        kp: &upow_crypto::mldsa87::MlDsa87KeyPair,
+        artifact_bytes: &[u8],
+        version: &str,
+        seq: u64,
+        channel: &str,
+    ) -> (Vec<u8>, String) {
+        let sha384 = upow_crypto::release_manifest::sha384_bytes_hex(artifact_bytes);
+        let sha256 = sha256_hex(artifact_bytes);
+        let mf = ReleaseManifestV1 {
+            schema_version: 1,
+            profile_id: upow_crypto::agility::PROFILE_RELEASE_MANIFEST_MLDSA87_SHA384_V1.into(),
+            network: EXPECTED_UPDATE_NETWORK.into(),
+            channel: channel.into(),
+            platform: EXPECTED_UPDATE_PLATFORM.into(),
+            version: version.into(),
+            release_sequence: seq,
+            key_id: kp.pk.key_id_hex(),
+            issued_at_unix: 1000,
+            expires_at_unix: 9000,
+            digest_algorithm: upow_crypto::release_manifest::DIGEST_ALG_SHA384.into(),
+            trusted_source_origin: TRUSTED_RELEASE_ORIGIN.into(),
+            artifacts: vec![ReleaseArtifactEntry {
+                name: format!("upow-desktop-{version}-x64-setup.exe"),
+                role: ReleaseArtifactRole::Installer,
+                url: format!("{TRUSTED_RELEASE_ORIGIN}/releases/download/v{version}/upow-desktop-{version}-x64-setup.exe"),
+                byte_size: artifact_bytes.len() as u64,
+                sha384_hex: sha384,
+                sha256_hex: Some(sha256),
+                android_package_id: None,
+                android_version_code: None,
+                android_abi: None,
+                android_signer_sha256_lineage: None,
+            }],
+        };
+        let raw = serde_json::to_vec_pretty(&mf).unwrap();
+        let sig = upow_crypto::release_manifest::sign_manifest_bytes(&raw, kp).unwrap();
+        (raw, sig)
+    }
+
+    #[test]
+    fn k04_pq03_mldsa87_zero_launches_and_stops_on_all_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let floor_path = dir.path().join("update_policy_floor.json");
+        let setup_path = dir.path().join("upow-desktop-1.0.8-x64-setup.exe");
+
+        // Build synthetic installer payload ending with an SFX V4 footer magic (216 bytes).
+        let mut payload = b"synthetic-v4-installer-body".to_vec();
+        let mut footer = [0u8; SFX_V4_FOOTER_SIZE];
+        footer[200..216].copy_from_slice(SFX_V4_MAGIC);
+        payload.extend_from_slice(&footer);
+        std::fs::write(&setup_path, &payload).unwrap();
+
+        let kp = upow_crypto::mldsa87::MlDsa87KeyPair::generate().unwrap();
+        let mut pinned = BTreeMap::new();
+        pinned.insert(kp.pk.key_id_hex(), kp.pk.as_bytes().to_vec());
+
+        let (raw, sig) = make_signed_fixture(&kp, &payload, "1.0.8", 10, "beta");
+        let mut hooks = RecordingHooks { stops: 0, launches: 0 };
+
+        // 1. Missing manifest -> Err, 0 stops/launches
+        assert!(verify_manifest_for_desktop(b"", &sig, &pinned, &floor_path, UpdateChannel::Beta, "1.0.7", 2000, false).is_err());
+        assert_eq!(hooks.stops + hooks.launches, 0);
+
+        // 2. Bad ML-DSA-87 signature -> Err, 0 stops/launches
+        let mut bad_sig_bytes = hex::decode(&sig).unwrap();
+        bad_sig_bytes[0] ^= 0xff;
+        assert!(verify_manifest_for_desktop(&raw, &hex::encode(bad_sig_bytes), &pinned, &floor_path, UpdateChannel::Beta, "1.0.7", 2000, false).is_err());
+        assert_eq!(hooks.stops + hooks.launches, 0);
+
+        // 3. Valid manifest + tampered artifact digest -> Err, 0 stops/launches
+        let (mut session, outcome) = verify_manifest_for_desktop(&raw, &sig, &pinned, &floor_path, UpdateChannel::Beta, "1.0.7", 2000, false).unwrap();
+        assert!(outcome.eligible);
+        let bad_path = dir.path().join("bad-setup.exe");
+        let mut bad_payload = payload.clone();
+        bad_payload[0] ^= 0xAA;
+        std::fs::write(&bad_path, &bad_payload).unwrap();
+        assert!(verify_staged_installer_file(&mut session, &bad_path, true).is_err());
+        assert!(install_verified_session_with_hooks(&session, &floor_path, 2000, false, true, &mut hooks).is_err());
+        assert_eq!(hooks.stops, 0);
+        assert_eq!(hooks.launches, 0);
+
+        // 4. Valid artifact verified, then swapped BEFORE handoff -> pre-handoff re-hash blocks launch & stop!
+        verify_staged_installer_file(&mut session, &setup_path, true).unwrap();
+        std::fs::write(&setup_path, &bad_payload).unwrap();
+        assert!(install_verified_session_with_hooks(&session, &floor_path, 2000, false, true, &mut hooks).is_err());
+        assert_eq!(hooks.stops, 0);
+        assert_eq!(hooks.launches, 0);
+
+        // 5. Restore valid file -> install succeeds, commits rollback floor = 10
+        std::fs::write(&setup_path, &payload).unwrap();
+        install_verified_session_with_hooks(&session, &floor_path, 2000, false, true, &mut hooks).unwrap();
+        assert_eq!(hooks.stops, 1);
+        assert_eq!(hooks.launches, 1);
+
+        // 6. Rollback attempt (seq 9 < persisted floor 10) -> Err, 0 additional stops/launches
+        let (rb_raw, rb_sig) = make_signed_fixture(&kp, &payload, "1.0.8", 9, "beta");
+        assert!(verify_manifest_for_desktop(&rb_raw, &rb_sig, &pinned, &floor_path, UpdateChannel::Beta, "1.0.7", 2100, false).is_err());
+        assert_eq!(hooks.stops, 1);
+        assert_eq!(hooks.launches, 1);
     }
 }

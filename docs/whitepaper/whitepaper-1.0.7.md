@@ -23,6 +23,8 @@ U-PoW targets four engineering properties for an auditable, self-contained Layer
 3. **Predictable monetary issuance and perpetual security budget.** Zero premine, smooth annual step reductions across six years, and an uncapped 100 UPOW tail subsidy beginning at height 1,577,881.
 4. **Honest client ergonomics and operational observability.** Unified wallet planning, explicit local simulation prior to signing, address-free protocol burns, durable idempotent transaction journaling, and canonical network metrics separating rolling observed work-per-second from target spacing.
 
+5. **Post-quantum outer transport & release governance (`PQ01`–`PQ06`).** Outer P2P and Stratum v2 transport uses TLS 1.3 with hybrid key exchange (`SecP384r1MLKEM1024`), `TLS13_AES_256_GCM_SHA384`, and mutual RFC 7250 `ML-DSA-87` raw public keys (no early data, no session resumption, ALPN bound to `(version, service, chain_id, genesis_id)`). Release manifests require detached `ML-DSA-87` signatures alongside internal `SFX V4` (Ed25519 + ML-DSA-65). Consensus and wallet transaction signatures remain FIPS 204 `ML-DSA-44` (`docs/PQ06-TRANSACTION-SIGNATURE-BOUNDARY.md`).
+
 ---
 
 ## 2. Consensus Identity and Wire Framing
@@ -119,10 +121,10 @@ Edition 1.0.7 centralizes transaction construction inside `upow-wallet` (`crates
 
 ## 7. Remote Mining Gateway, Web Worker, and Explorer Telemetry
 
-Public browser and mobile mining routes through `pilot-gateway.py` behind `gateway_router.py`. Edition 1.0.7 remedies two observed defects:
+Public browser and mobile mining routes through `upow-gateway.py` behind `gateway_router.py`. Edition 1.0.7 hardens concurrency, readiness gating, and telemetry parity:
 
-1. **TOCTOU lease-slot race.** Concurrent `/work` requests previously allowed 21 leases against a cap of 20. Edition 1.0.7 atomically reserves a placeholder slot under `state_lock` prior to IPC acquisition and releases it on failure.
-2. **Telemetry parity (`N1`).** The live `1.0.2` dashboard emitted `work_per_second: null` alongside `estimated_hps: 94.44`. Edition 1.0.7 normalizes canonical `work_per_second`, propagates `Retry-After` headers across `gateway_router.py`, preserves 128-bit supply counters (`total_minted_u128`, `total_burned_u128`), and uses authoritative full-block accounting on every block detail view.
+1. **TOCTOU lease-slot race & listener backlog (`O11`).** Concurrent `/work` requests previously allowed 21 leases against a configured cap of 20 and dropped bursts on Windows under default `request_queue_size = 5`. Edition 1.0.7 atomically reserves placeholder slots under `state_lock` prior to IPC acquisition and sets `request_queue_size = 128`.
+2. **Telemetry parity & distinct status schemas (`N1`, `O07`).** Edition 1.0.7 normalizes canonical `work_per_second`, propagates `Retry-After` headers across `gateway_router.py`, serves distinct gateway status on `/api/v1/gateway-status` (with `/api/pilot-status` alias) separate from Explorer `/api/status`, gates `POST /api/tx/submit-signed` on live `tx_ready && !stale` (`503` + `Retry-After: 5`), preserves 128-bit supply counters, and uses authoritative full-block accounting on every block detail view.
 
 The browser Web Miner worker (`apps/web-miner/worker.js`) executes Rust-compiled `miner.wasm` and `keys.wasm` using lossless `BigInt` nonces, `Retry-After` backoff (`1, 2, 4, 8, 16, 30 s` + jitter), tip-change `409` cancellation, generation-gated `freeze`/`stop` teardown, and zero automatic re-POST on uncertain submission states.
 
@@ -158,7 +160,7 @@ Output: `docs/whitepaper/upow-whitepaper-1.0.7.pdf` (A4, pure monochrome black i
 2. NIST FIPS 202, *SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions*, August 2015.
 3. Biryukov, A., Dinu, D., & Khovratovich, D., *Argon2: New Generation of Memory-Hard Functions for Password Hashing and Other Applications*, EuroS&P 2016.
 4. Wuille, P., *Bech32m Format for v1+ Witness Addresses* (BIP 350), December 2020.
-5. U-PoW Core Repository (`UPOW-TESTNET-2`), branch `release/1.0.5`, commit base `eb7d394066fcbb32cb01f45d706f3a4ac7d5c17d`.
+5. U-PoW Core Repository (`UPOW-TESTNET-2`), baseline commit `ba78fe3f62bebe7f01018b5cc5f2c2392437eb76` (`v1.0.7`).
 
 ---
 
@@ -173,12 +175,12 @@ Output: `docs/whitepaper/upow-whitepaper-1.0.7.pdf` (A4, pure monochrome black i
 
 | `1.0.6` | 2026-12-30 | Mempool v2 (25-depth unconfirmed chaining, Strict Fee-Bump RBF, topological template packing, mempool-aware UTXO API), responsive Desktop Wallet/Settings/Policies/Miner/Explorer redesign, Win32 Job Object `upow-cli` exit cleanup, Tauri ACL updater fix + test guard, Android redirect-hardened updater, portable zip packaging. |
 
-| `1.0.7` | 2026-12-31 | Mempool v2.5 (CPFP ancestor-package mining, 72h TTL, quantile dynamic fee tiers, `/v1/mempool/fee-tiers`), Desktop live Fee Priority selector and one-click `Speed Up +25%` Strict Fee-Bump RBF, CLI `wallet fee-tiers`. |
+| `1.0.7` | 2026-12-31 | Mempool v2.5 (CPFP, 72h TTL, dynamic fee tiers), PQ outer transport (`TLS 1.3` + `SecP384r1MLKEM1024` + mutual `ML-DSA-87`), detached `ML-DSA-87` release manifests, wallet/client safety (`K01`–`K08`, `O01`–`O20`), Explorer route-split & status schema separation (`WEB01`–`WEB10`, `LIVE01`–`LIVE02`). |
 
 ## Appendix B. Version 1.0.7 Release Notes
 
-Edition 1.0.7 upgrades the network to Mempool v2.5 (CPFP ancestor-package scoring in mining templates, 72-hour production TTL, outlier-resistant quantile dynamic fee tiers via `GET /v1/mempool/fee-tiers`, and CLI `wallet fee-tiers`) and adds Desktop Wallet live Fee Priority pills plus one-click `Speed Up +25%` Strict Fee-Bump RBF replacement. Edition 1.0.6 notes follow:
+Edition 1.0.7 upgrades the network's outer P2P and Stratum v2 transport to PQ TLS 1.3 (`SecP384r1MLKEM1024` + mutual `ML-DSA-87` RPK), introduces detached `ML-DSA-87` release manifest verification, hardens wallet/CLI/Desktop/Android safety invariants (`K01`–`K08`, `O01`–`O20`), updates P2Pool to durable atomic `p2pool-state-v1.json` persistence, and separates Explorer `/api/status` from gateway `/api/v1/gateway-status`. Consensus rules, `DAA-03-6H`, `smooth-6y-annual` reward schedule, and `ML-DSA-44` transaction authorization remain 100% unchanged for `UPOW-TESTNET-2`. **Mainnet verdict remains NO-GO.**
 
-Edition 1.0.6 introduces Mempool v2 (25-depth unconfirmed chaining, Strict Fee-Bump Only RBF with +20% minimum fee bump, topological block template packing, and `include_mempool=true` owner UTXO queries), a full-width responsive Desktop redesign (MetaMask-style Wallet with account switcher, unified Send/Multi-Send, Etherscan-style Explorer, click-only decrypted TitleBar, Overview Network Status with Archive DB size), reliable Win32 Job Object child termination on exit, the Tauri ACL fix enabling pre-release auto-updates, Android HTTPS redirect hardening, and Windows portable zip packaging. Edition 1.0.5 notes follow:
-
-Edition 1.0.5 introduces the unified dark-only English-only Web and Desktop interfaces, plain-English Halving terminology, interactive Mining Calculator, interactive Block Size and Halving Schedule charts, 3-tab snapshot-pinned Address Rankings, Desktop draggable Wallet Tabs with isolated SQLite balance history, the `DESK-12` DPAPI auto-unlock fix, independent `desktop-v*` channel update policy, 100/100 Lighthouse web optimization, full AI/Agentic discovery (`/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/agent-card.json`, `Accept: text/markdown`, WebMCP), and Android `48dp` / rotation improvements. Consensus invariants for `UPOW-TESTNET-2` remain 100% unchanged (zero chain reset).
+Historical notes from 1.0.5–1.0.6:
+- **1.0.6**: Mempool v2 (25-depth chaining, Strict Fee-Bump RBF, topological packing), Win32 Job Object exit cleanup, Tauri ACL fix, portable zip packaging.
+- **1.0.5**: Dark-only English-only Web/Desktop UI, interactive Mining Calculator & charts, DPAPI auto-unlock fix, AI/Agentic discovery endpoints, Android `48dp` / rotation improvements. (Note: user-facing terminology updated in 1.0.7 from "Halving" to accurate "Reward Schedule" / "annual reward reductions" for `smooth-6y-annual`.)

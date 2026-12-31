@@ -5,13 +5,22 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["pq-governance"]
+pq-governance = ["dep:sha2", "dep:serde", "dep:serde_json", "dep:hex", "fips204/ml-dsa-87"]
+
 [dependencies]
-upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
+upow-primitives = { version = "1.0.8", path = "../upow-primitives" }
 sha3.workspace = true
+sha2 = { workspace = true, optional = true }
 fips204.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
 zeroize.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 fips204 = { workspace = true, features = ["acvp-internal"] }
 hex.workspace = true
+tempfile.workspace = true

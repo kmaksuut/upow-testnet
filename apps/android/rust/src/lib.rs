@@ -24,7 +24,7 @@ use upow_consensus::ChainManifest;
 use upow_ipc::generate_ipc_token;
 use upow_wallet::{AddressNetwork, WalletKeystore};
 
-pub const APP_VERSION: &str = "1.0.5";
+pub const APP_VERSION: &str = "1.0.8";
 const DEFAULT_PROFILE_NAME: &str = "UPOW-TESTNET-2";
 
 static WALLET_PROCESS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -212,6 +212,8 @@ pub struct AndroidWalletAccountMeta {
     pub owner_hex: String,
     pub keystore_file: String,
     pub created_at_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_op_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -299,6 +301,15 @@ pub fn create_wallet_account(
     label: &str,
     passphrase: &str,
 ) -> Result<String, String> {
+    create_wallet_account_with_op(wallets_dir, label, passphrase, "")
+}
+
+pub fn create_wallet_account_with_op(
+    wallets_dir: &str,
+    label: &str,
+    passphrase: &str,
+    op_id: &str,
+) -> Result<String, String> {
     let dir_str = wallets_dir.trim();
     if dir_str.is_empty() {
         return Err("wallet directory cannot be empty".into());
@@ -306,9 +317,27 @@ pub fn create_wallet_account(
     if passphrase.len() < 8 {
         return Err("password must contain at least 8 characters".into());
     }
+    let clean_op_id = op_id.trim();
     let dir = PathBuf::from(dir_str);
     let _guard = WalletDirGuard::acquire(&dir)?;
     let mut reg = load_wallet_registry(&dir)?;
+    if !clean_op_id.is_empty() {
+        if let Some(existing) = reg
+            .accounts
+            .iter()
+            .find(|a| a.pending_op_id.as_deref() == Some(clean_op_id))
+            .cloned()
+        {
+            return Ok(serde_json::json!({
+                "ok": true,
+                "already_existed": true,
+                "created": existing,
+                "active_account_id": reg.active_account_id,
+                "accounts": reg.accounts,
+            })
+            .to_string());
+        }
+    }
     let trimmed_label = label.trim();
     let clean_label = if trimmed_label.is_empty() {
         format!("Account {}", reg.accounts.len() + 1)
@@ -344,6 +373,11 @@ pub fn create_wallet_account(
         owner_hex: ks.owner.to_hex(),
         keystore_file: ks_name,
         created_at_unix: unix_now_secs(),
+        pending_op_id: if clean_op_id.is_empty() {
+            None
+        } else {
+            Some(clean_op_id.to_string())
+        },
     };
     reg.accounts.push(meta.clone());
     reg.active_account_id = id;
@@ -431,6 +465,24 @@ pub fn import_wallet_recovery(
     label: &str,
     local_seal_passphrase: &str,
 ) -> Result<String, String> {
+    import_wallet_recovery_with_op(
+        wallets_dir,
+        code_or_json,
+        recovery_passphrase,
+        label,
+        local_seal_passphrase,
+        "",
+    )
+}
+
+pub fn import_wallet_recovery_with_op(
+    wallets_dir: &str,
+    code_or_json: &str,
+    recovery_passphrase: &str,
+    label: &str,
+    local_seal_passphrase: &str,
+    op_id: &str,
+) -> Result<String, String> {
     let dir_str = wallets_dir.trim();
     if dir_str.is_empty() {
         return Err("wallet directory cannot be empty".into());
@@ -438,6 +490,7 @@ pub fn import_wallet_recovery(
     if local_seal_passphrase.len() < 8 {
         return Err("local password requires at least 8 characters".into());
     }
+    let clean_op_id = op_id.trim();
     let ks = WalletKeystore::from_recovery_code(code_or_json, recovery_passphrase.as_bytes())
         .map_err(|e| format!("recovery verification failed: {e}"))?;
     if ks.network != AddressNetwork::active() {
@@ -450,6 +503,23 @@ pub fn import_wallet_recovery(
     let dir = PathBuf::from(dir_str);
     let _guard = WalletDirGuard::acquire(&dir)?;
     let mut reg = load_wallet_registry(&dir)?;
+    if !clean_op_id.is_empty() {
+        if let Some(existing) = reg
+            .accounts
+            .iter()
+            .find(|a| a.pending_op_id.as_deref() == Some(clean_op_id))
+            .cloned()
+        {
+            return Ok(serde_json::json!({
+                "ok": true,
+                "already_existed": true,
+                "created": existing,
+                "active_account_id": reg.active_account_id,
+                "accounts": reg.accounts,
+            })
+            .to_string());
+        }
+    }
     if reg
         .accounts
         .iter()
@@ -487,6 +557,11 @@ pub fn import_wallet_recovery(
         owner_hex: ks.owner.to_hex(),
         keystore_file: ks_name,
         created_at_unix: unix_now_secs(),
+        pending_op_id: if clean_op_id.is_empty() {
+            None
+        } else {
+            Some(clean_op_id.to_string())
+        },
     };
     reg.accounts.push(meta.clone());
     reg.active_account_id = id;
@@ -504,6 +579,88 @@ pub fn import_wallet_recovery(
     .to_string())
 }
 
+/// K07: Re-opens an encrypted keystore file and verifies owner/address match before finalization.
+pub fn verify_wallet_reopen(
+    wallets_dir: &str,
+    account_id: &str,
+    passphrase: &str,
+) -> Result<String, String> {
+    let dir_str = wallets_dir.trim();
+    if dir_str.is_empty() {
+        return Err("wallet directory cannot be empty".into());
+    }
+    let dir = PathBuf::from(dir_str);
+    let reg = load_wallet_registry(&dir)?;
+    let acct = reg
+        .accounts
+        .iter()
+        .find(|a| a.id == account_id.trim())
+        .ok_or_else(|| "selected account not found".to_string())?;
+    let name = Path::new(&acct.keystore_file);
+    if name.file_name() != Some(name.as_os_str()) {
+        return Err("invalid wallet filename".into());
+    }
+    let ks = WalletKeystore::load_encrypted(&dir.join(name), passphrase.as_bytes())
+        .map_err(|e| format!("wallet reopen verification failed: {e}"))?;
+    if ks.owner.to_hex() != acct.owner_hex || ks.address != acct.address {
+        return Err("wallet reopen mismatch: key does not match account metadata".into());
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "account_id": acct.id,
+        "address": ks.address,
+        "owner_hex": ks.owner.to_hex(),
+        "pending_op_id": acct.pending_op_id,
+    })
+    .to_string())
+}
+
+/// K07: Clears `pending_op_id` atomically after reopen verification and AndroidKeyStore binding succeed.
+pub fn finalize_wallet_account(
+    wallets_dir: &str,
+    account_id: &str,
+    op_id: &str,
+) -> Result<String, String> {
+    let dir_str = wallets_dir.trim();
+    if dir_str.is_empty() {
+        return Err("wallet directory cannot be empty".into());
+    }
+    let clean_op = op_id.trim();
+    let dir = PathBuf::from(dir_str);
+    let _guard = WalletDirGuard::acquire(&dir)?;
+    let mut reg = load_wallet_registry(&dir)?;
+    let acct = reg
+        .accounts
+        .iter_mut()
+        .find(|a| a.id == account_id.trim())
+        .ok_or_else(|| "selected account not found".to_string())?;
+    if let Some(ref existing_op) = acct.pending_op_id {
+        if !clean_op.is_empty() && existing_op != clean_op {
+            return Err(format!(
+                "pending_op_id mismatch: account expects '{existing_op}', got '{clean_op}'"
+            ));
+        }
+        acct.pending_op_id = None;
+        let updated = acct.clone();
+        save_wallet_registry_atomic(&dir, &reg)?;
+        return Ok(serde_json::json!({
+            "ok": true,
+            "finalized": updated,
+            "active_account_id": reg.active_account_id,
+            "accounts": reg.accounts,
+        })
+        .to_string());
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "already_finalized": true,
+        "finalized": acct.clone(),
+        "active_account_id": reg.active_account_id,
+        "accounts": reg.accounts,
+    })
+    .to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,7 +671,45 @@ mod tests {
         assert_eq!(v["ok"], true);
         assert_eq!(v["network"], "UPOW-TESTNET-2");
         assert_eq!(v["hrp"], "ut2");
-        assert_eq!(v["version"], "1.0.5");
+        assert_eq!(v["version"], "1.0.8");
+    }
+
+    #[test]
+    fn k07_pending_op_id_reopen_and_finalize() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_str().unwrap();
+        let created: serde_json::Value = serde_json::from_str(
+            &create_wallet_account_with_op(dir, "Staged", "password1234", "op-abc-123").unwrap(),
+        )
+        .unwrap();
+        let id = created["created"]["id"].as_str().unwrap();
+        assert_eq!(created["created"]["pending_op_id"], "op-abc-123");
+
+        // Idempotent retry with same op_id returns existing account
+        let retry: serde_json::Value = serde_json::from_str(
+            &create_wallet_account_with_op(dir, "Staged", "password1234", "op-abc-123").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(retry["already_existed"], true);
+        assert_eq!(retry["created"]["id"], id);
+
+        // Wrong passphrase fails reopen verification
+        assert!(verify_wallet_reopen(dir, id, "wrongpass99").is_err());
+
+        // Correct passphrase verifies reopen
+        let reop: serde_json::Value =
+            serde_json::from_str(&verify_wallet_reopen(dir, id, "password1234").unwrap()).unwrap();
+        assert_eq!(reop["ok"], true);
+        assert_eq!(reop["pending_op_id"], "op-abc-123");
+
+        // Mismatched op_id rejected on finalize
+        assert!(finalize_wallet_account(dir, id, "op-wrong").is_err());
+
+        // Matching op_id clears pending_op_id atomically
+        let fin: serde_json::Value =
+            serde_json::from_str(&finalize_wallet_account(dir, id, "op-abc-123").unwrap()).unwrap();
+        assert_eq!(fin["ok"], true);
+        assert!(fin["finalized"]["pending_op_id"].is_null());
     }
 
     #[test]

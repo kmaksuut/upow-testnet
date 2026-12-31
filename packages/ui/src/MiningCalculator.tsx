@@ -221,11 +221,11 @@ export function MiningCalculator({
             ))}
           </div>
           <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 10 }}>
-            Based on 120s target block time, exact halving schedule, and estimated network power. Actual rewards vary with luck and difficulty changes. Testnet units have no monetary value.
+            Based on 120s target block time, exact smooth-6y-annual reward schedule, and estimated network power. Actual rewards vary with luck and difficulty changes. Testnet units have no monetary value.
             {(projection.horizons.day1.crossesHalving ||
               projection.horizons.day7.crossesHalving ||
               projection.horizons.day30.crossesHalving) &&
-              " * Window crosses a halving reward change; rewards are split precisely at the boundary height."}
+              " * Window crosses a scheduled reward reduction; rewards are split precisely at the boundary height."}
           </div>
         </>
       )}

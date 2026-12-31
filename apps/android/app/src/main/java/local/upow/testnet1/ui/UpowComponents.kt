@@ -30,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -194,6 +196,8 @@ fun KeyValueRow(
     value: String,
     monospace: Boolean = false,
     valueColor: Color = UpowColors.Text,
+    maxValueLines: Int = 2,
+    valueContentDescription: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -213,9 +217,17 @@ fun KeyValueRow(
             style = (if (monospace) MonoStyle else MaterialTheme.typography.bodySmall.merge(TabularStyle))
                 .copy(fontWeight = FontWeight.Medium),
             color = valueColor,
-            maxLines = 2,
+            maxLines = maxValueLines,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.58f),
+            modifier = Modifier
+                .weight(0.58f)
+                .then(
+                    if (valueContentDescription != null) {
+                        Modifier.semantics { contentDescription = valueContentDescription }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
     }
 }
@@ -270,7 +282,7 @@ fun MetricBox(
                 text = value,
                 style = MaterialTheme.typography.titleMedium.merge(TabularStyle),
                 color = valueColor,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

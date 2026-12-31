@@ -387,3 +387,150 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeValidateAddre
     });
     rust_to_jstring(env, &out)
 }
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeCreateWalletAccountWithOp(
+    env: JniEnvPtr,
+    _cls: JObject,
+    wallets_dir: JString,
+    label: JString,
+    passphrase: JString,
+    op_id: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, wallets_dir);
+    let lbl = jstring_to_rust(env, label);
+    let pass = jstring_to_rust(env, passphrase);
+    let op = jstring_to_rust(env, op_id);
+    let out = run_jni_safe(|| {
+        crate::create_wallet_account_with_op(&dir, &lbl, &pass, &op)
+            .unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeImportWalletRecoveryWithOp(
+    env: JniEnvPtr,
+    _cls: JObject,
+    dir: JString,
+    code: JString,
+    rec_pass: JString,
+    label: JString,
+    local_pass: JString,
+    op_id: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, dir);
+    let code = jstring_to_rust(env, code);
+    let rp = jstring_to_rust(env, rec_pass);
+    let lbl = jstring_to_rust(env, label);
+    let lp = jstring_to_rust(env, local_pass);
+    let op = jstring_to_rust(env, op_id);
+    let out = run_jni_safe(|| {
+        crate::import_wallet_recovery_with_op(&dir, &code, &rp, &lbl, &lp, &op)
+            .unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeVerifyWalletReopen(
+    env: JniEnvPtr,
+    _cls: JObject,
+    wallets_dir: JString,
+    account_id: JString,
+    passphrase: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, wallets_dir);
+    let aid = jstring_to_rust(env, account_id);
+    let pass = jstring_to_rust(env, passphrase);
+    let out = run_jni_safe(|| {
+        crate::verify_wallet_reopen(&dir, &aid, &pass).unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeFinalizeWalletAccount(
+    env: JniEnvPtr,
+    _cls: JObject,
+    wallets_dir: JString,
+    account_id: JString,
+    op_id: JString,
+) -> JString {
+    let dir = jstring_to_rust(env, wallets_dir);
+    let aid = jstring_to_rust(env, account_id);
+    let op = jstring_to_rust(env, op_id);
+    let out = run_jni_safe(|| {
+        crate::finalize_wallet_account(&dir, &aid, &op).unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeClassifySubmitReceipt(
+    env: JniEnvPtr,
+    _cls: JObject,
+    http_status: JInt,
+    retry_after: JString,
+    body: JString,
+    expected_txid: JString,
+    expected_witness_id: JString,
+    is_gateway_wrapper: JInt,
+) -> JString {
+    let ra = jstring_to_rust(env, retry_after);
+    let b = jstring_to_rust(env, body);
+    let tid = jstring_to_rust(env, expected_txid);
+    let wid = jstring_to_rust(env, expected_witness_id);
+    let status = u16::try_from(http_status.clamp(0, 999)).unwrap_or(0);
+    let gw = is_gateway_wrapper != 0;
+    let out = run_jni_safe(|| {
+        crate::wallet_chain::classify_submit_receipt_json(status, &ra, &b, &tid, &wid, gw)
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeVerifyReleaseManifest(
+    env: JniEnvPtr,
+    _cls: JObject,
+    manifest_raw: JString,
+    signature_hex: JString,
+    pinned_roots_json: JString,
+    policy_floor_json: JString,
+    expected_network: JString,
+    expected_channel: JString,
+    expected_platform: JString,
+    expected_source_origin: JString,
+    now_unix: JLong,
+    current_version: JString,
+) -> JString {
+    let raw = jstring_to_rust(env, manifest_raw);
+    let sig = jstring_to_rust(env, signature_hex);
+    let roots = jstring_to_rust(env, pinned_roots_json);
+    let floor = jstring_to_rust(env, policy_floor_json);
+    let net = jstring_to_rust(env, expected_network);
+    let ch = jstring_to_rust(env, expected_channel);
+    let plat = jstring_to_rust(env, expected_platform);
+    let origin = jstring_to_rust(env, expected_source_origin);
+    let cur = jstring_to_rust(env, current_version);
+    let now = now_unix.max(0) as u64;
+    let out = run_jni_safe(|| {
+        crate::wallet_chain::verify_release_manifest_json(
+            &raw, &sig, &roots, &floor, &net, &ch, &plat, &origin, now, &cur,
+        )
+        .unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}

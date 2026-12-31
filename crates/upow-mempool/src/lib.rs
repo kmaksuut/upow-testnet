@@ -159,7 +159,11 @@ struct MempoolEntry {
     output_count: usize,
     auth_group_count: usize,
     tracked_bytes: usize,
+    #[allow(dead_code)]
     admitted_at: Instant,
+    /// Explicit monotonic expiry deadline (O03) — avoids `Instant::sub` underflow when restoring
+    /// remaining TTL on systems whose uptime is shorter than 72 hours.
+    expires_at: Instant,
     admitted_unix_ms: u64,
     admitted_tip: Hash384,
     admitted_height: u64,
@@ -442,7 +446,7 @@ impl Mempool {
         let expired: Vec<Hash384> = self
             .entries
             .iter()
-            .filter(|(_, e)| now.saturating_duration_since(e.admitted_at) >= self.cfg.ttl)
+            .filter(|(_, e)| now >= e.expires_at)
             .map(|(k, _)| *k)
             .collect();
         let tip_h = self.last_tip_height;
@@ -959,6 +963,7 @@ impl Mempool {
             auth_group_count,
             tracked_bytes: tracked,
             admitted_at: now,
+            expires_at: now + self.cfg.ttl,
             admitted_unix_ms,
             admitted_tip: view.tip().block_id,
             admitted_height: view.tip().height,
@@ -1189,67 +1194,154 @@ impl Mempool {
         requeued_ids
     }
 
-    /// Atomically persists bounded raw mempool transactions to disk for restart recovery (O03).
+    /// Atomically persists bounded raw mempool transactions WITH admission age & remaining TTL (O03).
+    /// Format `UPOWMP02`: `[magic(8)][saved_unix_ms: u64 LE][count: u32 LE]` followed by
+    /// `[admitted_unix_ms: u64 LE][remaining_ttl_ms: u64 LE][len: u32 LE][framed_tx]`.
     pub fn save_snapshot(&self, path: &std::path::Path) -> std::io::Result<usize> {
+        let now_unix_ms = unix_now_ms();
+        self.save_snapshot_at(path, Instant::now(), now_unix_ms)
+    }
+
+    pub fn save_snapshot_at(
+        &self,
+        path: &std::path::Path,
+        now: Instant,
+        now_unix_ms: u64,
+    ) -> std::io::Result<usize> {
         use std::io::Write;
-        const MAGIC: &[u8; 8] = b"UPOWMP01";
+        const MAGIC: &[u8; 8] = b"UPOWMP02";
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| std::path::Path::new("."));
         std::fs::create_dir_all(parent)?;
-        let mut buf: Vec<u8> = Vec::with_capacity(12 + self.tracked_bytes.min(8 * 1024 * 1024));
+        let mut buf: Vec<u8> = Vec::with_capacity(20 + self.tracked_bytes.min(8 * 1024 * 1024));
         buf.extend_from_slice(MAGIC);
+        buf.extend_from_slice(&now_unix_ms.to_le_bytes());
         let mut count: u32 = 0;
         buf.extend_from_slice(&0u32.to_le_bytes());
         for tid in self.topological_order_ids() {
             let Some(entry) = self.entries.get(&tid) else {
                 continue;
             };
+            let rem_ms = entry
+                .expires_at
+                .saturating_duration_since(now)
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            if rem_ms == 0 {
+                continue;
+            }
             let raw = match entry.tx.encode_framed() {
                 Ok(r) => r,
                 Err(_) => continue,
             };
-            if buf.len().saturating_add(4 + raw.len()) > self.cfg.max_bytes {
+            if buf.len().saturating_add(20 + raw.len()) > self.cfg.max_bytes {
                 break;
             }
             let len = match u32::try_from(raw.len()) {
                 Ok(l) => l,
                 Err(_) => continue,
             };
+            buf.extend_from_slice(&entry.admitted_unix_ms.to_le_bytes());
+            buf.extend_from_slice(&rem_ms.to_le_bytes());
             buf.extend_from_slice(&len.to_le_bytes());
             buf.extend_from_slice(&raw);
             count += 1;
         }
-        buf[8..12].copy_from_slice(&count.to_le_bytes());
+        buf[16..20].copy_from_slice(&count.to_le_bytes());
         let tmp_path = path.with_extension("bin.tmp");
         {
             let mut f = std::fs::File::create(&tmp_path)?;
             f.write_all(&buf)?;
             f.sync_all()?;
         }
-        let _ = std::fs::rename(&tmp_path, path)?;
+        std::fs::rename(&tmp_path, path)?;
         Ok(count as usize)
     }
 
-    /// Reloads a bounded mempool snapshot and revalidates every transaction against `view` (O03).
+    /// Reloads a bounded mempool snapshot (`UPOWMP02` or legacy `UPOWMP01`), preserving exact
+    /// remaining TTL across restarts and revalidating every transaction against `view` (O03).
     pub fn load_and_revalidate(
         &mut self,
         path: &std::path::Path,
         view: &dyn ChainReadView,
         now: Instant,
     ) -> (usize, usize) {
-        const MAGIC: &[u8; 8] = b"UPOWMP01";
+        let now_unix_ms = unix_now_ms();
+        self.load_and_revalidate_at(path, view, now, now_unix_ms)
+    }
+
+    pub fn load_and_revalidate_at(
+        &mut self,
+        path: &std::path::Path,
+        view: &dyn ChainReadView,
+        now: Instant,
+        now_unix_ms: u64,
+    ) -> (usize, usize) {
+        const MAGIC_V2: &[u8; 8] = b"UPOWMP02";
+        const MAGIC_V1: &[u8; 8] = b"UPOWMP01";
         let Ok(bytes) = std::fs::read(path) else {
             return (0, 0);
         };
-        if bytes.len() < 12 || &bytes[..8] != MAGIC || bytes.len() > self.cfg.max_bytes + 12 {
+        if bytes.len() < 12 || bytes.len() > self.cfg.max_bytes + 20 {
+            return (0, 0);
+        }
+        let max_ttl_ms = self.cfg.ttl.as_millis().min(u128::from(u64::MAX)) as u64;
+        let mut admitted = 0usize;
+        let mut rejected = 0usize;
+
+        if &bytes[..8] == MAGIC_V2 {
+            if bytes.len() < 20 {
+                return (0, 0);
+            }
+            let saved_unix_ms = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+            let count = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+            // Clamp backward clock jumps safely (saturating_sub -> 0 elapsed, capped at max_ttl_ms).
+            let elapsed_ms = now_unix_ms.saturating_sub(saved_unix_ms);
+            let mut pos = 20usize;
+            for _ in 0..count.min(self.cfg.max_tx_count) {
+                if pos + 20 > bytes.len() {
+                    break;
+                }
+                let orig_admitted_ms = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                let saved_rem_ms = u64::from_le_bytes(bytes[pos + 8..pos + 16].try_into().unwrap());
+                let len = u32::from_le_bytes(bytes[pos + 16..pos + 20].try_into().unwrap()) as usize;
+                pos += 20;
+                if pos.saturating_add(len) > bytes.len() {
+                    break;
+                }
+                // Future-dated admission timestamps are clamped to `now_unix_ms`.
+                let clamped_admitted = orig_admitted_ms.min(now_unix_ms);
+                let remaining_ms = saved_rem_ms.min(max_ttl_ms).saturating_sub(elapsed_ms);
+                if remaining_ms == 0 {
+                    rejected += 1;
+                    pos += len;
+                    continue;
+                }
+                match self.admit_raw_tx(view, &bytes[pos..pos + len], None, now) {
+                    Ok(receipt) => {
+                        if let Ok(tid) = Hash384::from_hex(&receipt.txid) {
+                            if let Some(entry) = self.entries.get_mut(&tid) {
+                                entry.admitted_unix_ms = clamped_admitted;
+                                entry.expires_at = now + Duration::from_millis(remaining_ms);
+                            }
+                        }
+                        admitted += 1;
+                    }
+                    Err(_) => rejected += 1,
+                }
+                pos += len;
+            }
+            return (admitted, rejected);
+        }
+
+        // Legacy UPOWMP01 fallback: no persisted age; revalidate with bounded policy TTL.
+        if &bytes[..8] != MAGIC_V1 {
             return (0, 0);
         }
         let count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
         let mut pos = 12usize;
-        let mut admitted = 0usize;
-        let mut rejected = 0usize;
         for _ in 0..count.min(self.cfg.max_tx_count) {
             if pos + 4 > bytes.len() {
                 break;
@@ -1517,16 +1609,32 @@ impl Mempool {
 
     /// Computes transparent, outlier-resistant quantile fee tiers scaled to `framed_bytes`.
     /// When the mempool fits cleanly in a single block (< 50% occupancy), returns the consensus minimum
-    /// so users never overpay on quiet networks. Under congestion, uses the next-block cutoff and 25th
-    /// percentile rank quantiles (immune to single-tx outlier fees).
+    /// Aligned with CPFP ancestor-package block selection honoring ALL five block resource caps:
+    /// bytes, normal tx count, inputs, outputs, and authorization groups (O04).
+    /// Estimates never promise next-block inclusion.
     pub fn estimate_fee_tiers(&self, framed_bytes: usize) -> FeeTierEstimate {
+        self.estimate_fee_tiers_with_payouts(framed_bytes, 1)
+    }
+
+    pub fn estimate_fee_tiers_with_payouts(
+        &self,
+        framed_bytes: usize,
+        payout_count: usize,
+    ) -> FeeTierEstimate {
         let min_f = upow_primitives::minimum_fee(framed_bytes);
         let occ_cnt = (self.entries.len().saturating_mul(100)) / self.cfg.max_tx_count.max(1);
         let occ_bytes = (self.tracked_bytes.saturating_mul(100)) / self.cfg.max_bytes.max(1);
         let occ = occ_cnt.max(occ_bytes).min(100) as u8;
-        let total_raw: usize = self.entries.values().map(|e| e.raw_bytes.len()).sum();
-        let overflows_block = self.entries.len() > MAX_NORMAL_TX_PER_BLOCK
-            || exact_block_base_bytes(1).saturating_add(total_raw) > MAX_BLOCK_BYTES;
+
+        let base_bytes = exact_block_base_bytes(payout_count.max(1));
+        let (selected, cap_report, _total_fees) =
+            self.select_topological_entries(base_bytes, payout_count.max(1));
+        let overflows_block = selected.len() < self.entries.len()
+            || cap_report.skipped_tx_count > 0
+            || cap_report.skipped_bytes > 0
+            || cap_report.skipped_inputs > 0
+            || cap_report.skipped_outputs > 0
+            || cap_report.skipped_auth_groups > 0;
 
         if !overflows_block && occ < 50 {
             return FeeTierEstimate {
@@ -1536,7 +1644,7 @@ impl Mempool {
                 normal_uni: min_f,
                 priority_uni: min_f,
                 occupancy_pct: occ,
-                note: "Uncongested mempool — consensus minimum fee enters the very next block.".into(),
+                note: "Quiet mempool estimate only; inclusion depends on miner selection and future arrivals.".into(),
             };
         }
 
@@ -1548,36 +1656,30 @@ impl Mempool {
             (1u64, 1u64)
         };
 
-        let mut ranked: Vec<&MempoolEntry> = self.entries.values().collect();
-        ranked.sort_by(|a, b| {
-            if a.txid == b.txid {
-                std::cmp::Ordering::Equal
-            } else if a.outranks(b) {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Greater
-            }
+        // Compute effective fee-per-byte rates across selected CPFP packages honoring all 5 caps.
+        let mut rates: Vec<(u64, u64)> = selected
+            .iter()
+            .filter_map(|tx| {
+                let raw = tx.encode_framed().ok()?;
+                let tid = upow_crypto::tx_id(&tx.body.encode().ok()?);
+                let entry = self.entries.get(&tid)?;
+                Some((entry.fee, raw.len().max(1) as u64))
+            })
+            .collect();
+        // Sort ascending by fee/byte rate so index 0 is the inclusion cutoff and 75% is top quartile.
+        rates.sort_by(|a, b| {
+            (u128::from(a.0) * u128::from(b.1)).cmp(&(u128::from(b.0) * u128::from(a.1)))
         });
 
-        let mut used = exact_block_base_bytes(1);
-        let mut prefix_len = 0usize;
-        for e in &ranked {
-            if prefix_len >= MAX_NORMAL_TX_PER_BLOCK
-                || used.saturating_add(e.raw_bytes.len()) > MAX_BLOCK_BYTES
-            {
-                break;
-            }
-            used = used.saturating_add(e.raw_bytes.len());
-            prefix_len += 1;
-        }
-        let scale_uni = |e: &MempoolEntry| -> u64 {
-            let num = u128::from(e.fee).saturating_mul(u128::from(framed_bytes.max(1) as u64));
-            let den = u128::from(e.raw_bytes.len().max(1) as u64);
+        let scale_rate = |(fee, bytes): (u64, u64)| -> u64 {
+            let num = u128::from(fee).saturating_mul(u128::from(framed_bytes.max(1) as u64));
+            let den = u128::from(bytes.max(1));
             num.div_ceil(den).min(u128::from(u64::MAX)) as u64
         };
-        let (cutoff_uni, top25_uni) = if prefix_len > 0 {
-            let cut = scale_uni(ranked[prefix_len - 1]);
-            let t25 = scale_uni(ranked[prefix_len / 4]);
+
+        let (cutoff_uni, top25_uni) = if !rates.is_empty() {
+            let cut = scale_rate(rates[0]);
+            let t25 = scale_rate(rates[(rates.len() * 3) / 4]);
             (cut, t25)
         } else {
             (min_f, min_f)
@@ -1598,7 +1700,7 @@ impl Mempool {
             normal_uni,
             priority_uni,
             occupancy_pct: occ,
-            note: "Quantile-based fee tiers derived from current mempool congestion (outlier-resistant).".into(),
+            note: "CPFP-aligned estimate honoring bytes/tx/input/output/auth caps; inclusion is not guaranteed.".into(),
         }
     }
 

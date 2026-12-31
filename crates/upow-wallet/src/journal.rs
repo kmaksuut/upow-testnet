@@ -25,6 +25,11 @@ pub enum JournalError {
     Io(#[from] std::io::Error),
     #[error("journal JSON error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("journal file is corrupt (preserved at {quarantine_path}): {message}")]
+    Corrupt {
+        quarantine_path: String,
+        message: String,
+    },
     #[error("duplicate approval key '{0}' is already in flight or recorded")]
     DuplicateApproval(String),
     #[error("journal entry not found")]
@@ -110,6 +115,16 @@ pub struct JournalEntry {
     pub block_height: Option<u64>,
     pub note: Option<String>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub witness_id_hex: Option<String>,
+    #[serde(default)]
+    pub replaces_txid: Option<String>,
+    #[serde(default)]
+    pub replaced_by_txid: Option<String>,
+    #[serde(default)]
+    pub last_http_status: Option<u16>,
+    #[serde(default)]
+    pub retry_after_unix: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -135,6 +150,82 @@ impl TxJournal {
         let raw = std::fs::read_to_string(path)?;
         let parsed: Self = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
         Ok(parsed)
+    }
+
+    /// Strict loader (K03): if `path` exists but fails to parse, copies the corrupt file to
+    /// `tx_journal.corrupt-<unix>.json` (preserving the original intact) and returns `Corrupt`.
+    pub fn load_strict(path: &Path, now_unix: u64) -> Result<Self, JournalError> {
+        if !path.is_file() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(path)?;
+        match serde_json::from_str::<Self>(raw.trim_start_matches('\u{feff}')) {
+            Ok(parsed) => Ok(parsed),
+            Err(e) => {
+                let parent = path.parent().unwrap_or_else(|| Path::new("."));
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("tx_journal");
+                let mut qpath = parent.join(format!("{stem}.corrupt-{now_unix}.json"));
+                let mut idx = 1u32;
+                while qpath.exists() {
+                    qpath = parent.join(format!("{stem}.corrupt-{now_unix}-{idx}.json"));
+                    idx += 1;
+                }
+                let _ = std::fs::copy(path, &qpath);
+                Err(JournalError::Corrupt {
+                    quarantine_path: qpath.display().to_string(),
+                    message: e.to_string(),
+                })
+            }
+        }
+    }
+
+    /// Caps ONLY terminal resolved entries (`!holds_reservation()`); ALL active/uncertain
+    /// reservation-holding entries are retained regardless of `max_resolved` (K03).
+    pub fn prune_resolved_keeping_active(&mut self, max_resolved: usize) {
+        let mut resolved_kept = 0usize;
+        self.entries.retain(|e| {
+            if e.state.holds_reservation() {
+                return true;
+            }
+            if resolved_kept < max_resolved {
+                resolved_kept += 1;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Atomically links a replacement RBF entry (`new_entry.replaces_txid = old_txid`) and marks
+    /// the original entry with `replaced_by_txid` WITHOUT releasing the reservation until the
+    /// replacement is accepted/confirmed or reconciled (K03, O01).
+    pub fn record_rbf_replacement(
+        &mut self,
+        original_approval_key: &str,
+        mut replacement: JournalEntry,
+        now_unix: u64,
+    ) -> Result<(), JournalError> {
+        if self.find_by_approval(&replacement.approval_key).is_some() {
+            return Err(JournalError::DuplicateApproval(replacement.approval_key));
+        }
+        let orig_idx = self
+            .entries
+            .iter()
+            .position(|e| e.approval_key == original_approval_key)
+            .ok_or(JournalError::NotFound)?;
+        let orig_txid = self.entries[orig_idx].txid_hex.clone();
+        if replacement.replaces_txid.is_none() {
+            replacement.replaces_txid = orig_txid;
+        }
+        if let Some(ref rep_txid) = replacement.txid_hex {
+            self.entries[orig_idx].replaced_by_txid = Some(rep_txid.clone());
+        }
+        self.entries[orig_idx].updated_unix = now_unix;
+        self.entries.insert(0, replacement);
+        Ok(())
     }
 
     pub fn save_atomic(&self, path: &Path) -> Result<(), JournalError> {
@@ -332,6 +423,11 @@ mod tests {
             block_height: None,
             note: None,
             last_error: Some("timeout".into()),
+            witness_id_hex: None,
+            replaces_txid: None,
+            replaced_by_txid: None,
+            last_http_status: None,
+            retry_after_unix: None,
         };
         j.reserve(e1.clone()).unwrap();
         // Duplicate click rejected
@@ -361,6 +457,11 @@ mod tests {
             block_height: None,
             note: None,
             last_error: None,
+            witness_id_hex: None,
+            replaces_txid: None,
+            replaced_by_txid: None,
+            last_http_status: None,
+            retry_after_unix: None,
         };
         assert!(matches!(j.reserve(conflict), Err(JournalError::OutpointReserved(_))));
         // Cannot abandon uncertain broadcast by timeout
@@ -395,6 +496,11 @@ mod tests {
             block_height: None,
             note: None,
             last_error: None,
+            witness_id_hex: None,
+            replaces_txid: None,
+            replaced_by_txid: None,
+            last_http_status: None,
+            retry_after_unix: None,
         };
         j.reserve(e2).unwrap();
         assert_eq!(j.reserved_outpoints(cid, "acct-a").len(), 2);
@@ -415,5 +521,118 @@ mod tests {
         j.save_atomic(&p).unwrap();
         let loaded = TxJournal::load_or_empty(&p).unwrap();
         assert_eq!(loaded.entries.len(), 2);
+    }
+
+    #[test]
+    fn k03_strict_corrupt_quarantine_prune_and_rbf_link() {
+        let td = tempfile::tempdir().unwrap();
+        let p = td.path().join("tx_journal.json");
+        std::fs::write(&p, b"{corrupt json").unwrap();
+        match TxJournal::load_strict(&p, 1700000000) {
+            Err(JournalError::Corrupt { quarantine_path, .. }) => {
+                assert!(Path::new(&quarantine_path).is_file());
+                assert_eq!(std::fs::read(&quarantine_path).unwrap(), b"{corrupt json");
+                assert_eq!(std::fs::read(&p).unwrap(), b"{corrupt json");
+            }
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+
+        let cid = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf";
+        let mut j = TxJournal::default();
+        // Add 505 confirmed + 2 uncertain entries; pruning resolved cap=500 must keep BOTH uncertain.
+        for i in 0..505u64 {
+            j.entries.push(JournalEntry {
+                approval_key: format!("conf-{i}"),
+                chain_id_hex: cid.into(),
+                account_id: "acct".into(),
+                intent: "send".into(),
+                state: JournalTxState::Confirmed,
+                txid_hex: Some(format!("{i:096x}")),
+                reserved_inputs: Vec::new(),
+                change_outpoint: None,
+                recipient_summary: "ut21...".into(),
+                amount_atomic: "1".into(),
+                fee_atomic: "1".into(),
+                burn_atomic: "0".into(),
+                created_unix: i,
+                updated_unix: i,
+                block_id_hex: None,
+                block_height: Some(i),
+                note: None,
+                last_error: None,
+                witness_id_hex: None,
+                replaces_txid: None,
+                replaced_by_txid: None,
+                last_http_status: Some(200),
+                retry_after_unix: None,
+            });
+        }
+        for i in 0..2u64 {
+            j.entries.push(JournalEntry {
+                approval_key: format!("unc-{i}"),
+                chain_id_hex: cid.into(),
+                account_id: "acct".into(),
+                intent: "send".into(),
+                state: JournalTxState::UncertainBroadcast,
+                txid_hex: Some(format!("{:096x}", 1000 + i)),
+                reserved_inputs: Vec::new(),
+                change_outpoint: None,
+                recipient_summary: "ut21...".into(),
+                amount_atomic: "1".into(),
+                fee_atomic: "1".into(),
+                burn_atomic: "0".into(),
+                created_unix: 2000 + i,
+                updated_unix: 2000 + i,
+                block_id_hex: None,
+                block_height: None,
+                note: None,
+                last_error: Some("timeout".into()),
+                witness_id_hex: None,
+                replaces_txid: None,
+                replaced_by_txid: None,
+                last_http_status: Some(504),
+                retry_after_unix: None,
+            });
+        }
+        j.prune_resolved_keeping_active(500);
+        assert_eq!(j.entries.len(), 502);
+        assert!(j.find_by_approval("unc-0").is_some());
+        assert!(j.find_by_approval("unc-1").is_some());
+
+        // Atomic RBF link preserves original entry and sets replaces_txid / replaced_by_txid.
+        let rbf = JournalEntry {
+            approval_key: "unc-0-rbf".into(),
+            chain_id_hex: cid.into(),
+            account_id: "acct".into(),
+            intent: "send".into(),
+            state: JournalTxState::Signed,
+            txid_hex: Some(format!("{:096x}", 9999)),
+            reserved_inputs: Vec::new(),
+            change_outpoint: None,
+            recipient_summary: "ut21...".into(),
+            amount_atomic: "1".into(),
+            fee_atomic: "2".into(),
+            burn_atomic: "0".into(),
+            created_unix: 3000,
+            updated_unix: 3000,
+            block_id_hex: None,
+            block_height: None,
+            note: None,
+            last_error: None,
+            witness_id_hex: None,
+            replaces_txid: None,
+            replaced_by_txid: None,
+            last_http_status: None,
+            retry_after_unix: None,
+        };
+        j.record_rbf_replacement("unc-0", rbf, 3000).unwrap();
+        assert_eq!(
+            j.find_by_approval("unc-0-rbf").unwrap().replaces_txid.as_deref(),
+            Some(format!("{:096x}", 1000).as_str())
+        );
+        assert_eq!(
+            j.find_by_approval("unc-0").unwrap().replaced_by_txid.as_deref(),
+            Some(format!("{:096x}", 9999).as_str())
+        );
     }
 }

@@ -375,6 +375,295 @@ pub fn import_pilot_profile(
     Ok(cfg)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub exe_path: String,
+    /// Process creation timestamp in unix seconds (when available from OS).
+    pub created_unix: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StopOutcome {
+    NotRunning,
+    GracefulStopped,
+    ForcedStopped,
+    RefusedMismatch(String),
+}
+
+/// O12: abstraction over OS process inspection & stopping so PID ownership checks are unit-testable.
+pub trait ProcessOps: Send + Sync {
+    fn inspect_process(&self, pid: u32) -> Option<ProcessIdentity>;
+    fn request_graceful_stop(&self, pid: u32) -> Result<(), String>;
+    fn force_stop(&self, pid: u32) -> Result<(), String>;
+    fn wait_exit(&self, pid: u32, timeout: Duration) -> bool;
+}
+
+fn exe_names_match(actual_exe: &str, expected_exe: Option<&str>) -> bool {
+    let actual_norm = actual_exe.trim().replace('/', "\\").to_ascii_lowercase();
+    if let Some(exp) = expected_exe.map(str::trim).filter(|s| !s.is_empty()) {
+        let exp_norm = exp.replace('/', "\\").to_ascii_lowercase();
+        if actual_norm == exp_norm {
+            return true;
+        }
+        // Handle UNC/canonicalized prefix differences by requiring exact file name + parent when matched.
+        return false;
+    }
+    let file_name = actual_norm
+        .rsplit('\\')
+        .next()
+        .unwrap_or(actual_norm.as_str());
+    file_name == "upow-cli.exe" || file_name == "upow-cli"
+}
+
+/// Verifies PID + exe path + optional creation time BEFORE sending any stop signal (O12).
+pub fn stop_verified_process(
+    ops: &dyn ProcessOps,
+    expected_pid: u32,
+    expected_exe: Option<&str>,
+    expected_created_unix: Option<u64>,
+    grace_timeout: Duration,
+) -> StopOutcome {
+    if expected_pid == 0 {
+        return StopOutcome::NotRunning;
+    }
+    let Some(info) = ops.inspect_process(expected_pid) else {
+        return StopOutcome::NotRunning;
+    };
+    if info.pid != expected_pid {
+        return StopOutcome::RefusedMismatch(format!(
+            "pid mismatch: expected {expected_pid}, got {}",
+            info.pid
+        ));
+    }
+    if !exe_names_match(&info.exe_path, expected_exe) {
+        return StopOutcome::RefusedMismatch(format!(
+            "foreign executable for pid {expected_pid}: '{}' (expected {:?})",
+            info.exe_path, expected_exe
+        ));
+    }
+    if let (Some(exp_ts), Some(act_ts)) = (expected_created_unix, info.created_unix) {
+        if exp_ts.abs_diff(act_ts) > 2 {
+            return StopOutcome::RefusedMismatch(format!(
+                "reused pid {expected_pid}: creation time {act_ts} != expected {exp_ts}"
+            ));
+        }
+    }
+    if ops.request_graceful_stop(expected_pid).is_ok() && ops.wait_exit(expected_pid, grace_timeout) {
+        return StopOutcome::GracefulStopped;
+    }
+    // Re-verify identity right before force stop to prevent PID-reuse race!
+    let Some(info_after) = ops.inspect_process(expected_pid) else {
+        return StopOutcome::GracefulStopped;
+    };
+    if info_after.pid != expected_pid || !exe_names_match(&info_after.exe_path, expected_exe) {
+        return StopOutcome::RefusedMismatch(format!(
+            "pid {expected_pid} changed identity before force stop"
+        ));
+    }
+    if let (Some(exp_ts), Some(act_ts)) = (expected_created_unix, info_after.created_unix) {
+        if exp_ts.abs_diff(act_ts) > 2 {
+            return StopOutcome::RefusedMismatch(format!(
+                "pid {expected_pid} reused before force stop"
+            ));
+        }
+    }
+    let _ = ops.force_stop(expected_pid);
+    StopOutcome::ForcedStopped
+}
+
+#[cfg(windows)]
+mod win_proc_inspect {
+    use super::ProcessIdentity;
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+    type Bool = i32;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: Bool, dw_process_id: u32) -> Handle;
+        fn CloseHandle(h_object: Handle) -> Bool;
+        fn QueryFullProcessImageNameW(
+            h_process: Handle,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> Bool;
+        fn GetProcessTimes(
+            h_process: Handle,
+            lp_creation_time: *mut FileTime,
+            lp_exit_time: *mut FileTime,
+            lp_kernel_time: *mut FileTime,
+            lp_user_time: *mut FileTime,
+        ) -> Bool;
+    }
+
+    fn filetime_to_unix_secs(ft: &FileTime) -> Option<u64> {
+        let ticks = (u64::from(ft.high) << 32) | u64::from(ft.low);
+        // 100ns intervals from 1601-01-01 to 1970-01-01
+        const EPOCH_DIFF: u64 = 116_444_736_000_000_000;
+        ticks.checked_sub(EPOCH_DIFF).map(|v| v / 10_000_000)
+    }
+
+    pub fn inspect(pid: u32) -> Option<ProcessIdentity> {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let mut buf = vec![0u16; 1024];
+            let mut size = buf.len() as u32;
+            let got_name = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size) != 0;
+            let exe_path = if got_name {
+                String::from_utf16_lossy(&buf[..size as usize])
+            } else {
+                String::new()
+            };
+            let mut ct = FileTime::default();
+            let mut et = FileTime::default();
+            let mut kt = FileTime::default();
+            let mut ut = FileTime::default();
+            let got_times = GetProcessTimes(h, &mut ct, &mut et, &mut kt, &mut ut) != 0;
+            CloseHandle(h);
+            if !got_name || exe_path.is_empty() {
+                return None;
+            }
+            Some(ProcessIdentity {
+                pid,
+                exe_path,
+                created_unix: if got_times {
+                    filetime_to_unix_secs(&ct)
+                } else {
+                    None
+                },
+            })
+        }
+    }
+}
+
+pub struct OsProcessOps;
+
+impl ProcessOps for OsProcessOps {
+    fn inspect_process(&self, pid: u32) -> Option<ProcessIdentity> {
+        #[cfg(windows)]
+        {
+            win_proc_inspect::inspect(pid)
+        }
+        #[cfg(unix)]
+        {
+            let exe_path = std::fs::read_link(format!("/proc/{pid}/exe"))
+                .ok()?
+                .to_string_lossy()
+                .to_string();
+            let created_unix = std::fs::metadata(format!("/proc/{pid}"))
+                .ok()
+                .and_then(|m| m.created().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            Some(ProcessIdentity {
+                pid,
+                exe_path,
+                created_unix,
+            })
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    fn request_graceful_stop(&self, pid: u32) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("taskkill");
+            cmd.args(["/PID", &pid.to_string(), "/T"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_no_window(&mut cmd, 0);
+            let st = cmd.status().map_err(|e| e.to_string())?;
+            if st.success() {
+                Ok(())
+            } else {
+                Err(format!("taskkill exited with {st}"))
+            }
+        }
+        #[cfg(unix)]
+        {
+            let st = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if st.success() {
+                Ok(())
+            } else {
+                Err(format!("kill -TERM exited with {st}"))
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = pid;
+            Err("unsupported platform".into())
+        }
+    }
+
+    fn force_stop(&self, pid: u32) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("taskkill");
+            cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_no_window(&mut cmd, 0);
+            let st = cmd.status().map_err(|e| e.to_string())?;
+            if st.success() {
+                Ok(())
+            } else {
+                Err(format!("taskkill /F exited with {st}"))
+            }
+        }
+        #[cfg(unix)]
+        {
+            let st = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if st.success() {
+                Ok(())
+            } else {
+                Err(format!("kill -KILL exited with {st}"))
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = pid;
+            Err("unsupported platform".into())
+        }
+    }
+
+    fn wait_exit(&self, pid: u32, timeout: Duration) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if self.inspect_process(pid).is_none() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.inspect_process(pid).is_none()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ManagedRuntimeState {
     pub network_profile: String,
@@ -383,7 +672,15 @@ pub struct ManagedRuntimeState {
     pub api_addr: String,
     pub p2p_addr: String,
     pub node_pid: u32,
+    #[serde(default)]
+    pub node_exe_path: Option<String>,
+    #[serde(default)]
+    pub node_created_unix: Option<u64>,
     pub miner_pid: Option<u32>,
+    #[serde(default)]
+    pub miner_exe_path: Option<String>,
+    #[serde(default)]
+    pub miner_created_unix: Option<u64>,
     pub node_ipc_endpoint: String,
     pub miner_ctrl_endpoint: String,
     pub api_token_file: String,
@@ -668,7 +965,8 @@ fn apply_no_window(cmd: &mut Command, extra_flags: u32) {
     cmd.creation_flags(CREATE_NO_WINDOW | extra_flags);
 }
 
-/// Gracefully stops ONLY managed (desktop-spawned) processes; NEVER kills `attached_pilot`!
+/// Gracefully stops ONLY managed (desktop-spawned) verified processes; NEVER kills `attached_pilot`
+/// or foreign/reused PIDs (O12).
 pub fn stop_managed_node(data_dir: &Path) -> Result<String, String> {
     let cfg = load_or_create_profile(data_dir)?;
     if effective_app_mode(&cfg) == "attached_pilot" {
@@ -677,44 +975,31 @@ pub fn stop_managed_node(data_dir: &Path) -> Result<String, String> {
     let Some(rt) = load_runtime_state(data_dir) else {
         return Ok("no running managed node".into());
     };
-    #[cfg(windows)]
-    {
-        for pid in [rt.miner_pid, Some(rt.node_pid)].into_iter().flatten() {
-            if pid > 0 {
-                let mut cmd = Command::new("taskkill");
-                cmd.args(["/PID", &pid.to_string(), "/T"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                apply_no_window(&mut cmd, 0);
-                let _ = cmd.status();
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        for pid in [rt.miner_pid, Some(rt.node_pid)].into_iter().flatten() {
-            if pid > 0 {
-                let mut cmd = Command::new("taskkill");
-                cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                apply_no_window(&mut cmd, 0);
-                let _ = cmd.status();
-            }
-        }
+    let ops = OsProcessOps;
+    let mut notes = Vec::new();
+    if let Some(mpid) = rt.miner_pid {
+        let outcome = stop_verified_process(
+            &ops,
+            mpid,
+            rt.miner_exe_path.as_deref(),
+            rt.miner_created_unix,
+            Duration::from_millis(800),
+        );
+        notes.push(format!("miner:{outcome:?}"));
     }
-    #[cfg(unix)]
-    {
-        for pid in [rt.miner_pid, Some(rt.node_pid)].into_iter().flatten() {
-            if pid > 0 {
-                let _ = Command::new("kill")
-                    .args(["-TERM", &pid.to_string()])
-                    .status();
-            }
-        }
-    }
+    let node_outcome = stop_verified_process(
+        &ops,
+        rt.node_pid,
+        rt.node_exe_path.as_deref(),
+        rt.node_created_unix,
+        Duration::from_millis(1200),
+    );
+    notes.push(format!("node:{node_outcome:?}"));
     let _ = std::fs::remove_file(data_dir.join("runtime.json"));
-    Ok("managed node and miner stopped. Wallets and node-data/ preserved".into())
+    Ok(format!(
+        "managed node and miner stop completed ({}). Wallets and node-data/ preserved",
+        notes.join(", ")
+    ))
 }
 
 fn pick_api_addr() -> Result<SocketAddr, String> {
@@ -872,20 +1157,64 @@ pub fn shutdown_managed_on_exit(data_dir: &Path) {
     if cfg.as_ref().is_some_and(|c| effective_app_mode(c) == "attached_pilot") {
         return;
     }
-    let mut pids = tracked;
+    let ops = OsProcessOps;
+    let mut handled = Vec::new();
     if let Some(rt) = load_runtime_state(data_dir) {
         if let Some(mp) = rt.miner_pid {
-            pids.push(mp);
+            handled.push(mp);
+            let _ = stop_verified_process(
+                &ops,
+                mp,
+                rt.miner_exe_path.as_deref(),
+                rt.miner_created_unix,
+                Duration::from_millis(600),
+            );
         }
-        pids.push(rt.node_pid);
+        handled.push(rt.node_pid);
+        let _ = stop_verified_process(
+            &ops,
+            rt.node_pid,
+            rt.node_exe_path.as_deref(),
+            rt.node_created_unix,
+            Duration::from_millis(800),
+        );
         let _ = std::fs::remove_file(data_dir.join("runtime.json"));
     }
-    terminate_pids(&pids);
+    for pid in tracked {
+        if !handled.contains(&pid) {
+            let _ = stop_verified_process(&ops, pid, None, None, Duration::from_millis(400));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MockProcessOps {
+        info: Option<ProcessIdentity>,
+        graceful_calls: AtomicUsize,
+        force_calls: AtomicUsize,
+        exits_on_graceful: bool,
+    }
+
+    impl ProcessOps for MockProcessOps {
+        fn inspect_process(&self, pid: u32) -> Option<ProcessIdentity> {
+            self.info.clone().filter(|i| i.pid == pid)
+        }
+        fn request_graceful_stop(&self, _pid: u32) -> Result<(), String> {
+            self.graceful_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn force_stop(&self, _pid: u32) -> Result<(), String> {
+            self.force_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn wait_exit(&self, _pid: u32, _timeout: Duration) -> bool {
+            self.exits_on_graceful
+        }
+    }
 
     #[test]
     fn tracks_managed_pids_and_initializes_kill_on_close_job() {
@@ -898,6 +1227,97 @@ mod tests {
         {
             assert!(win_job::ensure_kill_on_close_job().is_some());
         }
+    }
+
+    #[test]
+    fn o12_process_ops_refuses_wrong_pid_reused_pid_and_foreign_exe() {
+        // 1. Foreign executable on expected PID -> MUST NOT kill
+        let foreign = MockProcessOps {
+            info: Some(ProcessIdentity {
+                pid: 1234,
+                exe_path: r"C:\Windows\System32\notepad.exe".into(),
+                created_unix: Some(1_700_000_000),
+            }),
+            graceful_calls: AtomicUsize::new(0),
+            force_calls: AtomicUsize::new(0),
+            exits_on_graceful: true,
+        };
+        let out = stop_verified_process(
+            &foreign,
+            1234,
+            Some(r"C:\Apps\UPoW\upow-cli.exe"),
+            Some(1_700_000_000),
+            Duration::from_millis(50),
+        );
+        assert!(matches!(out, StopOutcome::RefusedMismatch(_)));
+        assert_eq!(foreign.graceful_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(foreign.force_calls.load(Ordering::SeqCst), 0);
+
+        // 2. Reused PID (same exe path, different creation time) -> MUST NOT kill
+        let reused = MockProcessOps {
+            info: Some(ProcessIdentity {
+                pid: 2222,
+                exe_path: r"C:\Apps\UPoW\upow-cli.exe".into(),
+                created_unix: Some(1_700_000_500),
+            }),
+            graceful_calls: AtomicUsize::new(0),
+            force_calls: AtomicUsize::new(0),
+            exits_on_graceful: true,
+        };
+        let out = stop_verified_process(
+            &reused,
+            2222,
+            Some(r"C:\Apps\UPoW\upow-cli.exe"),
+            Some(1_700_000_000),
+            Duration::from_millis(50),
+        );
+        assert!(matches!(out, StopOutcome::RefusedMismatch(_)));
+        assert_eq!(reused.graceful_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(reused.force_calls.load(Ordering::SeqCst), 0);
+
+        // 3. Wrong PID (target not present) -> NotRunning, 0 kills
+        let wrong = MockProcessOps {
+            info: Some(ProcessIdentity {
+                pid: 9999,
+                exe_path: r"C:\Apps\UPoW\upow-cli.exe".into(),
+                created_unix: Some(1_700_000_000),
+            }),
+            graceful_calls: AtomicUsize::new(0),
+            force_calls: AtomicUsize::new(0),
+            exits_on_graceful: true,
+        };
+        let out = stop_verified_process(
+            &wrong,
+            1234,
+            Some(r"C:\Apps\UPoW\upow-cli.exe"),
+            Some(1_700_000_000),
+            Duration::from_millis(50),
+        );
+        assert_eq!(out, StopOutcome::NotRunning);
+        assert_eq!(wrong.graceful_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(wrong.force_calls.load(Ordering::SeqCst), 0);
+
+        // 4. Matching PID + exe + creation time -> graceful stop succeeds without force
+        let valid = MockProcessOps {
+            info: Some(ProcessIdentity {
+                pid: 3333,
+                exe_path: r"C:\Apps\UPoW\upow-cli.exe".into(),
+                created_unix: Some(1_700_000_001),
+            }),
+            graceful_calls: AtomicUsize::new(0),
+            force_calls: AtomicUsize::new(0),
+            exits_on_graceful: true,
+        };
+        let out = stop_verified_process(
+            &valid,
+            3333,
+            Some(r"C:\Apps\UPoW\upow-cli.exe"),
+            Some(1_700_000_000),
+            Duration::from_millis(50),
+        );
+        assert_eq!(out, StopOutcome::GracefulStopped);
+        assert_eq!(valid.graceful_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(valid.force_calls.load(Ordering::SeqCst), 0);
     }
 }
 
@@ -1235,6 +1655,9 @@ pub async fn bootstrap_local_stack(
         .await;
     }
 
+    let ops = OsProcessOps;
+    let node_meta = ops.inspect_process(node_pid);
+    let miner_meta = miner_pid.and_then(|p| ops.inspect_process(p));
     let rt = ManagedRuntimeState {
         network_profile: DEFAULT_PROFILE_NAME.into(),
         chain_id_hex: manifest.chain_id.to_hex(),
@@ -1242,7 +1665,11 @@ pub async fn bootstrap_local_stack(
         api_addr: api_addr.to_string(),
         p2p_addr: p2p_addr.to_string(),
         node_pid,
+        node_exe_path: node_meta.as_ref().map(|m| m.exe_path.clone()),
+        node_created_unix: node_meta.and_then(|m| m.created_unix),
         miner_pid,
+        miner_exe_path: miner_meta.as_ref().map(|m| m.exe_path.clone()),
+        miner_created_unix: miner_meta.and_then(|m| m.created_unix),
         node_ipc_endpoint: node_ipc_ep.clone(),
         miner_ctrl_endpoint: miner_ctrl_ep.clone(),
         api_token_file: api_tok_path.to_string_lossy().to_string(),

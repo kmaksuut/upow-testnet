@@ -29,12 +29,20 @@ import type {
   AccountSigningCapabilityDto,
   BalanceHistoryDto,
   ContactEntry,
+  DraftSummaryDto,
   FeeTierEstimateDto,
+  RbfPreviewDto,
   TrackedTransferItemDto,
   WalletAccount,
   WalletBalanceDto,
   WalletSubTab,
 } from "../lib/types";
+import {
+  RequestSeqGuard,
+  atomicDecimalToUpowInput,
+  canConfirmBurnDraft,
+  validateMultiSendRows,
+} from "../lib/walletDraftState";
 
 interface MaxTransferEstimateDto {
   max_amount_atomic: string | number;
@@ -46,17 +54,6 @@ interface MaxTransferEstimateDto {
   capped_by_tx_limit: boolean;
 }
 
-interface SimulationReportDto {
-  eligible: boolean;
-  inputs_count: number;
-  outputs_count: number;
-  estimated_frame_bytes: number;
-  min_fee_atomic: string | number;
-  fee_atomic: string | number;
-  warnings: string[];
-  blockers: string[];
-}
-
 export function WalletView({
   accounts,
   activeAcct,
@@ -64,6 +61,7 @@ export function WalletView({
   contacts,
   tipHeight,
   mempoolTxCount,
+  masked = false,
   onSelectAccount,
   onOpenCreateWallet,
   onRefreshWallet,
@@ -75,6 +73,7 @@ export function WalletView({
   contacts: ContactEntry[];
   tipHeight?: string;
   mempoolTxCount?: number;
+  masked?: boolean;
   onSelectAccount: (id: string) => void;
   onOpenCreateWallet: () => void;
   onRefreshWallet: () => void;
@@ -96,13 +95,13 @@ export function WalletView({
   const [sendAmount, setSendAmount] = useState("");
   const [sendPass, setSendPass] = useState("");
   const [multiRows, setMultiRows] = useState<Array<{ addr: string; amt: string }>>([{ addr: "", amt: "" }]);
+  const [multiRowError, setMultiRowError] = useState<string>("");
   const [burnAmount, setBurnAmount] = useState("");
   const [burnConfirmOpen, setBurnConfirmOpen] = useState(false);
 
-  const [previewSummary, setPreviewSummary] = useState<Record<string, unknown> | null>(null);
-  const [previewJson, setPreviewJson] = useState("");
+  // K01: opaque server-side draft handle (zero raw plan_json sent back as signing authority)
+  const [activeDraft, setActiveDraft] = useState<DraftSummaryDto | null>(null);
   const [previewKind, setPreviewKind] = useState<"single" | "multi" | "burn" | null>(null);
-  const [simReport, setSimReport] = useState<SimulationReportDto | null>(null);
   const [maxEstimate, setMaxEstimate] = useState<MaxTransferEstimateDto | null>(null);
   const [signingBusy, setSigningBusy] = useState(false);
 
@@ -110,26 +109,44 @@ export function WalletView({
   const [feeTierChoice, setFeeTierChoice] = useState<"economy" | "normal" | "priority">("economy");
   const [trackedMap, setTrackedMap] = useState<Record<string, TrackedTransferItemDto>>({});
   const [speedUpBusyTxid, setSpeedUpBusyTxid] = useState<string | null>(null);
+  const [rbfPreview, setRbfPreview] = useState<RbfPreviewDto | null>(null);
+  const [rbfPass, setRbfPass] = useState("");
 
   const [contactLabel, setContactLabel] = useState("");
   const [contactAddr, setContactAddr] = useState("");
   const [editingContactId, setEditingContactId] = useState<string | null>(null);
 
+  const draftSeqRef = useRef(new RequestSeqGuard());
+  const historySeqRef = useRef(new RequestSeqGuard());
+  const maxSeqRef = useRef(new RequestSeqGuard());
+  const activeDraftIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeDraftIdRef.current = activeDraft?.draft_id ?? null;
+  }, [activeDraft]);
+
   const clearDraft = useCallback(() => {
-    setPreviewJson("");
-    setPreviewSummary(null);
+    draftSeqRef.current.invalidate();
+    const prevId = activeDraftIdRef.current;
+    activeDraftIdRef.current = null;
+    if (prevId) {
+      void callBackend("discard_draft", { draftId: prevId }).catch(() => {});
+    }
+    setActiveDraft(null);
     setPreviewKind(null);
-    setSimReport(null);
+    setBurnConfirmOpen(false);
     setSendPass("");
   }, []);
 
   const loadCachedHistory = useCallback(async (acct: WalletAccount, r: BalanceRange) => {
+    const seq = historySeqRef.current.next();
     try {
       const cached = await callBackend<BalanceHistoryDto>("read_cached_balance_history", {
         address: acct.address,
         accountId: acct.id,
         range: r,
       });
+      if (!historySeqRef.current.isCurrent(seq)) return;
       setHistory(cached);
       setHistoryError("");
     } catch {
@@ -138,6 +155,7 @@ export function WalletView({
   }, []);
 
   const syncHistoryRemote = useCallback(async (acct: WalletAccount, r: BalanceRange) => {
+    const seq = historySeqRef.current.next();
     setHistorySyncing(true);
     try {
       const [h, tracked] = await Promise.all([
@@ -146,8 +164,11 @@ export function WalletView({
           accountId: acct.id,
           range: r,
         }),
-        callBackend<TrackedTransferItemDto[]>("list_tracked_transfers").catch(() => []),
+        callBackend<TrackedTransferItemDto[]>("list_tracked_transfers", {
+          accountId: acct.id,
+        }).catch(() => []),
       ]);
+      if (!historySeqRef.current.isCurrent(seq)) return;
       setHistory(h);
       setHistoryError("");
       const nextMap: Record<string, TrackedTransferItemDto> = {};
@@ -156,9 +177,12 @@ export function WalletView({
       }
       setTrackedMap(nextMap);
     } catch (e) {
+      if (!historySeqRef.current.isCurrent(seq)) return;
       setHistoryError(String(e));
     } finally {
-      setHistorySyncing(false);
+      if (historySeqRef.current.isCurrent(seq)) {
+        setHistorySyncing(false);
+      }
     }
   }, []);
 
@@ -169,38 +193,49 @@ export function WalletView({
       .catch(() => setFeeTiers(null));
   }, [subTab, mempoolTxCount]);
 
-  const uniToDecimal = (uni: number): string => {
-    const n = BigInt(Math.max(0, Math.floor(uni)));
-    const whole = n / 100_000_000n;
-    const frac = (n % 100_000_000n).toString().padStart(8, "0");
-    return `${whole}.${frac}`;
-  };
-
-  const handleSpeedUp = async (txid: string) => {
+  // O01: immutable RBF speed-up preview modal (zero window.prompt!).
+  const handleOpenSpeedUpPreview = async (txid: string) => {
     if (!activeAcct || speedUpBusyTxid) return;
     if (isWatchOnly) {
       onNotify("bad", "Watch-only wallets cannot sign RBF replacements.");
       return;
     }
-    let pass: string | null = null;
-    if (requiresPassphrase) {
-      const entered = window.prompt("Enter wallet password to sign Strict Fee-Bump RBF (+25%):");
-      if (!entered) return;
-      pass = entered;
-    }
     setSpeedUpBusyTxid(txid);
+    setRbfPass("");
     try {
-      const res = await callBackend<{ status: string; txid: string; message: string }>(
-        "speed_up_pending_transfer",
+      const prev = await callBackend<RbfPreviewDto>("preview_rbf_speed_up", {
+        accountId: activeAcct.id,
+        txid,
+        bumpPct: 25,
+      });
+      setRbfPreview(prev);
+    } catch (e) {
+      onNotify("bad", String(e));
+    } finally {
+      setSpeedUpBusyTxid(null);
+    }
+  };
+
+  const handleCommitRbfSpeedUp = async () => {
+    if (!activeAcct || !rbfPreview || speedUpBusyTxid) return;
+    if (requiresPassphrase && !rbfPass) {
+      onNotify("warn", "Enter wallet password to sign Strict Fee-Bump RBF.");
+      return;
+    }
+    setSpeedUpBusyTxid(rbfPreview.original_txid);
+    try {
+      const res = await callBackend<{ status: string; txid?: string; message: string }>(
+        "commit_rbf_speed_up",
         {
+          rbfDraftId: rbfPreview.rbf_draft_id,
           accountId: activeAcct.id,
-          txid,
-          passphrase: pass,
-          bumpPct: 25,
+          passphrase: requiresPassphrase ? rbfPass : null,
         }
       );
       if (res.status === "mempool_accepted") {
-        onNotify("ok", `Sped up (+25%) → ${res.txid.slice(0, 12)}…`);
+        onNotify("ok", `Sped up (+${rbfPreview.bump_pct}%) → ${String(res.txid ?? "").slice(0, 12)}…`);
+        setRbfPreview(null);
+        setRbfPass("");
         onRefreshWallet();
         void syncHistoryRemote(activeAcct, range);
       } else {
@@ -312,13 +347,16 @@ export function WalletView({
   };
 
   const handleComputeMax = async (intent: "send" | "burn") => {
+    clearDraft();
+    const seq = maxSeqRef.current.next();
     try {
       const res = await callBackend<MaxTransferEstimateDto>("compute_max_transfer", {
         senderAddress: activeAcct.address,
         intent,
       });
+      if (!maxSeqRef.current.isCurrent(seq)) return;
       if (intent === "send") setMaxEstimate(res);
-      const val = formatAtomic(String(res.max_amount_atomic), 8).replace(/,/g, "");
+      const val = atomicDecimalToUpowInput(String(res.max_amount_atomic));
       if (intent === "burn") setBurnAmount(val);
       else setSendAmount(val);
       const extra = res.capped_by_tx_limit
@@ -326,62 +364,46 @@ export function WalletView({
         : "";
       onNotify("info", `Max (${intent}): ${val} UPOW (fee ${String(res.fee_atomic)} uni${extra})`);
     } catch (e) {
+      if (!maxSeqRef.current.isCurrent(seq)) return;
       onNotify("bad", String(e));
     }
   };
 
   const handlePrepareSend = async (overrideTo?: string, overrideAmount?: string) => {
+    clearDraft();
+    const seq = draftSeqRef.current.next();
     const recipient = (overrideTo ?? sendTo).trim();
     const amount = (overrideAmount ?? sendAmount).trim();
-    const chosenFee =
-      feeTierChoice === "economy" || !feeTiers
-        ? "auto"
-        : feeTierChoice === "normal"
-          ? uniToDecimal(feeTiers.normal_uni)
-          : uniToDecimal(feeTiers.priority_uni);
     try {
-      const res = await callBackend<{
-        plan_json: string;
-        fee_atomic: string;
-        send_amount_atomic: string;
-        change_amount_atomic: string;
-        input_count: number;
-      }>("prepare_unsigned_plan", {
+      const draft = await callBackend<DraftSummaryDto>("prepare_draft_plan", {
+        accountId: activeAcct.id,
         senderAddress: activeAcct.address,
+        intent: "send",
         recipientAddress: recipient,
         amount,
-        fee: chosenFee,
-        burn: "0",
-        outPlanPath: null,
+        feeTier: feeTierChoice,
+        locale: "en",
       });
-      setPreviewJson(res.plan_json);
+      if (!draftSeqRef.current.isCurrent(seq)) {
+        void callBackend("discard_draft", { draftId: draft.draft_id }).catch(() => {});
+        return;
+      }
+      setActiveDraft(draft);
       setPreviewKind("single");
-      setPreviewSummary({
-        recipient,
-        send_atomic: res.send_amount_atomic,
-        fee_atomic: res.fee_atomic,
-        burn_atomic: "0",
-        change_atomic: res.change_amount_atomic,
-        input_count: res.input_count,
-      });
-      const sim = await callBackend<SimulationReportDto>("simulate_transfer_plan", {
-        senderAddress: activeAcct.address,
-        planJson: res.plan_json,
-      });
-      setSimReport(sim);
-      if (sim.eligible) {
-        onNotify("ok", `Draft ready (${res.input_count} input${res.input_count === 1 ? "" : "s"}, fee ${res.fee_atomic} uni).`);
+      if (draft.simulation.eligible) {
+        onNotify("ok", `Draft ready (${draft.input_count} input${draft.input_count === 1 ? "" : "s"}, fee ${draft.fee_atomic} uni).`);
       } else {
-        onNotify("warn", sim.blockers.join("; ") || "Local simulation reported blockers.");
+        onNotify("warn", draft.simulation.blockers.join("; ") || "Local simulation reported blockers.");
       }
     } catch (e) {
+      if (!draftSeqRef.current.isCurrent(seq)) return;
       onNotify("bad", String(e));
     }
   };
 
   const handleConsolidateUtxos = async () => {
     if (!maxEstimate || isWatchOnly) return;
-    const val = formatAtomic(String(maxEstimate.max_amount_atomic), 8).replace(/,/g, "");
+    const val = atomicDecimalToUpowInput(String(maxEstimate.max_amount_atomic));
     setSendMode("single");
     setSendTo(activeAcct.address);
     setSendAmount(val);
@@ -389,83 +411,71 @@ export function WalletView({
   };
 
   const handlePrepareMulti = async () => {
+    clearDraft();
+    const validated = validateMultiSendRows(multiRows);
+    if (!validated.ok) {
+      setMultiRowError(validated.error);
+      onNotify("warn", validated.error);
+      return;
+    }
+    setMultiRowError("");
+    const seq = draftSeqRef.current.next();
     try {
-      const rows = multiRows
-        .filter((r) => r.addr.trim() && r.amt.trim())
-        .map((r) => [r.addr.trim(), r.amt.trim()]);
-      const plan = await callBackend<Record<string, unknown>>("prepare_multi_send_plan", {
+      const draft = await callBackend<DraftSummaryDto>("prepare_draft_plan", {
+        accountId: activeAcct.id,
         senderAddress: activeAcct.address,
-        recipients: rows,
+        intent: "multi_send",
+        recipients: validated.pairs,
         locale: "en",
       });
-      const json = JSON.stringify(plan, null, 2);
-      const outputs = Array.isArray(plan.outputs) ? (plan.outputs as Array<Record<string, unknown>>) : [];
-      const totalSend =
-        outputs.length > 0
-          ? outputs
-              .reduce((acc, o) => {
-                const raw = String(o.amount ?? "0").trim();
-                return /^\d+$/.test(raw) ? acc + BigInt(raw) : acc;
-              }, 0n)
-              .toString()
-          : String(plan.send_amount ?? "0");
-      setPreviewJson(json);
+      if (!draftSeqRef.current.isCurrent(seq)) {
+        void callBackend("discard_draft", { draftId: draft.draft_id }).catch(() => {});
+        return;
+      }
+      setActiveDraft(draft);
       setPreviewKind("multi");
-      setPreviewSummary({
-        recipient: `${rows.length} recipients`,
-        send_atomic: totalSend,
-        fee_atomic: String(plan.fee ?? "0"),
-        burn_atomic: "0",
-        change_atomic: String(plan.change_amount ?? "0"),
-        input_count: Array.isArray(plan.inputs) ? plan.inputs.length : 0,
-      });
-      const sim = await callBackend<SimulationReportDto>("simulate_transfer_plan", {
-        senderAddress: activeAcct.address,
-        planJson: json,
-      });
-      setSimReport(sim);
-      if (sim.eligible) {
-        onNotify("ok", "Multi-send plan prepared and simulated locally.");
+      if (draft.simulation.eligible) {
+        onNotify("ok", "Multi-send draft prepared and simulated live.");
       } else {
-        onNotify("warn", sim.blockers.join("; ") || "Local simulation reported blockers.");
+        onNotify("warn", draft.simulation.blockers.join("; ") || "Local simulation reported blockers.");
       }
     } catch (e) {
+      if (!draftSeqRef.current.isCurrent(seq)) return;
       onNotify("bad", String(e));
     }
   };
 
   const handlePrepareBurn = async () => {
+    clearDraft();
+    const seq = draftSeqRef.current.next();
     try {
-      const plan = await callBackend<Record<string, unknown>>("prepare_burn_plan", {
+      const draft = await callBackend<DraftSummaryDto>("prepare_draft_plan", {
+        accountId: activeAcct.id,
         senderAddress: activeAcct.address,
+        intent: "burn",
         burnAmount: burnAmount.trim(),
         locale: "en",
       });
-      const json = JSON.stringify(plan, null, 2);
-      setPreviewJson(json);
+      if (!draftSeqRef.current.isCurrent(seq)) {
+        void callBackend("discard_draft", { draftId: draft.draft_id }).catch(() => {});
+        return;
+      }
+      setActiveDraft(draft);
       setPreviewKind("burn");
-      setPreviewSummary({
-        recipient: "Protocol Burn (permanent)",
-        send_atomic: "0",
-        fee_atomic: String(plan.fee ?? "0"),
-        burn_atomic: String(plan.burn ?? "0"),
-        change_atomic: String(plan.change_amount ?? "0"),
-        input_count: Array.isArray(plan.inputs) ? plan.inputs.length : 0,
-      });
-      const sim = await callBackend<SimulationReportDto>("simulate_transfer_plan", {
-        senderAddress: activeAcct.address,
-        planJson: json,
-      });
-      setSimReport(sim);
       setBurnConfirmOpen(true);
     } catch (e) {
+      if (!draftSeqRef.current.isCurrent(seq)) return;
       onNotify("bad", String(e));
     }
   };
 
   const handleSignSubmit = async () => {
-    if (!previewJson) {
-      onNotify("warn", "Prepare a transfer plan first.");
+    if (!activeDraft) {
+      onNotify("warn", "Prepare a transfer draft first.");
+      return;
+    }
+    if (!activeDraft.simulation.eligible) {
+      onNotify("bad", activeDraft.simulation.blockers.join("; ") || "Draft is not eligible to sign.");
       return;
     }
     if (isWatchOnly) {
@@ -478,8 +488,8 @@ export function WalletView({
     }
     setSigningBusy(true);
     try {
-      const res = await callBackend<Record<string, unknown>>("sign_and_submit_bound_plan", {
-        expectedPlanJson: previewJson,
+      const res = await callBackend<Record<string, unknown>>("sign_and_submit_draft", {
+        draftId: activeDraft.draft_id,
         passphrase: requiresPassphrase ? sendPass : null,
         accountId: activeAcct.id,
       });
@@ -488,8 +498,10 @@ export function WalletView({
         onNotify("bad", String(res.message ?? "Transaction rejected by node."));
         return;
       }
-      if (status === "ambiguous_timeout") {
-        onNotify("warn", String(res.message ?? "Submission timed out — check history before retrying."));
+      if (status === "rate_limited") {
+        onNotify("warn", String(res.message ?? "Rate limited (HTTP 429). Reservation preserved; do not auto-retry."));
+      } else if (status === "ambiguous_timeout") {
+        onNotify("warn", String(res.message ?? "Submission outcome uncertain — check history before retrying."));
       } else {
         onNotify("ok", `Broadcast to mempool: ${String(res.txid ?? status ?? "accepted")}`);
         if (previewKind === "single" && sendTo.trim() === activeAcct.address) {
@@ -498,7 +510,6 @@ export function WalletView({
         }
       }
       clearDraft();
-      setBurnConfirmOpen(false);
       onRefreshWallet();
       void syncHistoryRemote(activeAcct, range);
     } catch (e) {
@@ -509,62 +520,79 @@ export function WalletView({
   };
 
   const activePreviewMatches =
-    (subTab === "send" && previewKind === sendMode) || (subTab === "burn" && previewKind === "burn");
+    activeDraft !== null &&
+    ((subTab === "send" && previewKind === sendMode) || (subTab === "burn" && previewKind === "burn"));
 
   const renderPreviewPanel = () => {
-    if (!previewSummary || !activePreviewMatches) {
+    if (!activeDraft || !activePreviewMatches) {
       return (
         <div className="upow-card" style={{ display: "grid", gap: 10, alignContent: "start", color: "var(--muted)", fontSize: 13 }}>
           <div style={{ fontWeight: 600, color: "var(--ink)", fontSize: 14 }}>Transaction Preview</div>
           <div>
-            Fill in the details and click <strong>Prepare &amp; Simulate</strong> to inspect inputs, exact canonical fee, change output, and local consensus checks before signing.
+            Fill in the details and click <strong>Prepare &amp; Simulate</strong> to inspect inputs, exact canonical fee, change output, and live consensus checks before signing.
           </div>
           <div style={{ fontSize: 12, padding: "10px 12px", borderRadius: 8, background: "var(--surface-2)" }}>
-            <strong>Security guarantee:</strong> Signing happens locally inside your OS secure vault. Watch-only accounts cannot sign.
+            <strong>Security guarantee:</strong> Drafts are held as opaque server-side handles and revalidated live before signing. Any edit immediately clears the draft.
           </div>
         </div>
       );
     }
+    const sim = activeDraft.simulation;
     return (
       <div className="upow-card" style={{ display: "grid", gap: 12, alignContent: "start" }}>
-        <div style={{ fontWeight: 600, fontSize: 14 }}>Transfer Summary</div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div style={{ fontWeight: 600, fontSize: 14 }}>Transfer Summary</div>
+          <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+            Tip #{activeDraft.tip_height} · sv{activeDraft.state_version}
+          </span>
+        </div>
         <div className="kv-grid">
           <div className="kv-box">
             <div className="kv-box-label">Destination</div>
-            <div className="kv-box-val mono" style={{ fontSize: 12 }}>{String(previewSummary.recipient)}</div>
+            <div className="kv-box-val mono" style={{ fontSize: 12 }}>{activeDraft.recipient_summary}</div>
           </div>
           <div className="kv-box">
-            <div className="kv-box-label">Amount</div>
+            <div className="kv-box-label">{subTab === "burn" ? "Burn Amount" : "Gross Outputs"}</div>
             <div className="kv-box-val tabular">
-              {formatAtomic(String(subTab === "burn" ? previewSummary.burn_atomic : previewSummary.send_atomic), 8)} UPOW
+              {formatAtomic(subTab === "burn" ? activeDraft.burn_atomic : sim.gross_outputs_atomic, 8)} UPOW
             </div>
           </div>
           <div className="kv-box">
-            <div className="kv-box-label">Fee</div>
-            <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.fee_atomic), 8)} UPOW</div>
+            <div className="kv-box-label">External Payment</div>
+            <div className="kv-box-val tabular">{formatAtomic(sim.external_payments_atomic, 8)} UPOW</div>
           </div>
           <div className="kv-box">
-            <div className="kv-box-label">Change</div>
-            <div className="kv-box-val tabular">{formatAtomic(String(previewSummary.change_atomic), 8)} UPOW</div>
+            <div className="kv-box-label">Self-Return / Change</div>
+            <div className="kv-box-val tabular">{formatAtomic(sim.self_return_atomic, 8)} UPOW</div>
+          </div>
+          <div className="kv-box">
+            <div className="kv-box-label">Fee ({activeDraft.estimated_frame_bytes} B)</div>
+            <div className="kv-box-val tabular">{formatAtomic(activeDraft.fee_atomic, 8)} UPOW</div>
+          </div>
+          <div className="kv-box">
+            <div className="kv-box-label">Immediate Available After</div>
+            <div className="kv-box-val tabular">{formatAtomic(sim.immediate_available_after_atomic, 8)} UPOW</div>
+          </div>
+          <div className="kv-box">
+            <div className="kv-box-label">Net Balance After</div>
+            <div className="kv-box-val tabular">{formatAtomic(sim.balance_after_atomic, 8)} UPOW</div>
           </div>
           <div className="kv-box">
             <div className="kv-box-label">Inputs</div>
-            <div className="kv-box-val tabular">{String(previewSummary.input_count ?? 0)}</div>
+            <div className="kv-box-val tabular">{activeDraft.input_count}</div>
           </div>
         </div>
-        {simReport && (
-          <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
-            <div style={{ color: simReport.eligible ? "var(--ok)" : "var(--bad)" }}>
-              Local simulation:{" "}
-              {simReport.eligible
-                ? `Valid & ready (${simReport.inputs_count} inputs, ${simReport.estimated_frame_bytes} B, min fee ${String(simReport.min_fee_atomic)} uni)`
-                : simReport.blockers.join("; ") || "blocked"}
-            </div>
-            {simReport.warnings.length > 0 && (
-              <div style={{ color: "var(--warn)" }}>{simReport.warnings.join(" ")}</div>
-            )}
+        <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
+          <div style={{ color: sim.eligible ? "var(--ok)" : "var(--bad)" }}>
+            Live simulation:{" "}
+            {sim.eligible
+              ? `Valid & ready (${sim.inputs_count} inputs, ${sim.estimated_frame_bytes} B, min fee ${sim.min_fee_atomic} uni)`
+              : sim.blockers.join("; ") || "blocked"}
           </div>
-        )}
+          {sim.warnings.length > 0 && (
+            <div style={{ color: "var(--warn)" }}>{sim.warnings.join(" ")}</div>
+          )}
+        </div>
         {requiresPassphrase ? (
           <div>
             <label className="upow-label" htmlFor="desk-sign-pass">Wallet Password</label>
@@ -587,7 +615,7 @@ export function WalletView({
             <button
               type="button"
               className="upow-btn primary"
-              disabled={signingBusy || isWatchOnly || Boolean(simReport && !simReport.eligible)}
+              disabled={signingBusy || isWatchOnly || !sim.eligible}
               onClick={() => void handleSignSubmit()}
             >
               <Send size={14} />
@@ -735,7 +763,7 @@ export function WalletView({
         <div className="mm-balance-main">
           <div className="mm-balance-label">Available to Spend</div>
           <div className="mm-balance-value tabular">
-            {balance ? formatAtomic(balance.mature_spendable_atomic, 8) : "—"}
+            {masked ? "••••••••" : balance ? formatAtomic(balance.mature_spendable_atomic, 8) : "—"}
             <span className="mm-balance-unit">UPOW</span>
           </div>
           <div className="mm-balance-delta-row">
@@ -930,7 +958,7 @@ export function WalletView({
                                 className="upow-btn sm"
                                 style={{ padding: "2px 8px", fontSize: 11, minHeight: 22 }}
                                 disabled={speedUpBusyTxid === ev.txid}
-                                onClick={() => void handleSpeedUp(ev.txid)}
+                                onClick={() => void handleOpenSpeedUpPreview(ev.txid)}
                               >
                                 {speedUpBusyTxid === ev.txid ? "Bumping…" : "Speed Up +25%"}
                               </button>
@@ -1042,7 +1070,10 @@ export function WalletView({
                       style={{ marginBottom: 6 }}
                       value=""
                       onChange={(e) => {
-                        if (e.target.value) setSendTo(e.target.value);
+                        if (e.target.value) {
+                          clearDraft();
+                          setSendTo(e.target.value);
+                        }
                       }}
                     >
                       <option value="">Pick from Contacts…</option>
@@ -1058,7 +1089,10 @@ export function WalletView({
                     className="upow-input mono"
                     placeholder="ut21..."
                     value={sendTo}
-                    onChange={(e) => setSendTo(e.target.value)}
+                    onChange={(e) => {
+                      clearDraft();
+                      setSendTo(e.target.value);
+                    }}
                   />
                 </div>
                 <div>
@@ -1069,7 +1103,10 @@ export function WalletView({
                       className="upow-input tabular"
                       placeholder="0.00"
                       value={sendAmount}
-                      onChange={(e) => setSendAmount(e.target.value)}
+                      onChange={(e) => {
+                        clearDraft();
+                        setSendAmount(e.target.value);
+                      }}
                     />
                     <button type="button" className="upow-btn" onClick={() => void handleComputeMax("send")}>
                       Max
@@ -1099,7 +1136,10 @@ export function WalletView({
                         role="radio"
                         aria-checked={feeTierChoice === id}
                         className={`wallet-range-btn${feeTierChoice === id ? " active" : ""}`}
-                        onClick={() => setFeeTierChoice(id)}
+                        onClick={() => {
+                          clearDraft();
+                          setFeeTierChoice(id);
+                        }}
                       >
                         {label}
                       </button>
@@ -1122,6 +1162,11 @@ export function WalletView({
               </>
             ) : (
               <>
+                {multiRowError && (
+                  <div role="alert" style={{ color: "var(--bad)", fontSize: 12.5 }}>
+                    {multiRowError}
+                  </div>
+                )}
                 {multiRows.map((row, idx) => (
                   <div
                     key={idx}
@@ -1129,9 +1174,12 @@ export function WalletView({
                   >
                     <input
                       className="upow-input mono"
+                      aria-label={`Recipient ${idx + 1} address`}
                       placeholder={`Recipient ${idx + 1} (ut21...)`}
                       value={row.addr}
                       onChange={(e) => {
+                        clearDraft();
+                        setMultiRowError("");
                         const next = [...multiRows];
                         next[idx] = { ...next[idx], addr: e.target.value };
                         setMultiRows(next);
@@ -1139,9 +1187,12 @@ export function WalletView({
                     />
                     <input
                       className="upow-input tabular"
+                      aria-label={`Recipient ${idx + 1} amount`}
                       placeholder="Amount"
                       value={row.amt}
                       onChange={(e) => {
+                        clearDraft();
+                        setMultiRowError("");
                         const next = [...multiRows];
                         next[idx] = { ...next[idx], amt: e.target.value };
                         setMultiRows(next);
@@ -1152,7 +1203,11 @@ export function WalletView({
                         type="button"
                         className="upow-btn sm danger"
                         aria-label={`Remove recipient ${idx + 1}`}
-                        onClick={() => setMultiRows((rows) => rows.filter((_, i) => i !== idx))}
+                        onClick={() => {
+                          clearDraft();
+                          setMultiRowError("");
+                          setMultiRows((rows) => rows.filter((_, i) => i !== idx));
+                        }}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -1163,7 +1218,11 @@ export function WalletView({
                   <button
                     type="button"
                     className="upow-btn"
-                    onClick={() => setMultiRows((r) => [...r, { addr: "", amt: "" }])}
+                    onClick={() => {
+                      clearDraft();
+                      setMultiRowError("");
+                      setMultiRows((r) => [...r, { addr: "", amt: "" }]);
+                    }}
                   >
                     <Plus size={14} />
                     Add Recipient
@@ -1226,9 +1285,13 @@ export function WalletView({
             <div style={{ display: "flex", gap: 6 }}>
               <input
                 className="upow-input tabular"
+                aria-label="Burn amount (UPOW)"
                 placeholder="Burn amount (UPOW)"
                 value={burnAmount}
-                onChange={(e) => setBurnAmount(e.target.value)}
+                onChange={(e) => {
+                  clearDraft();
+                  setBurnAmount(e.target.value);
+                }}
               />
               <button type="button" className="upow-btn" onClick={() => void handleComputeMax("burn")}>
                 Max
@@ -1435,30 +1498,171 @@ export function WalletView({
         </div>
       )}
 
-      <ConfirmDialog
-        open={burnConfirmOpen}
-        title="Confirm Permanent Protocol Burn"
-        danger
-        confirmLabel="Burn Permanently"
-        body={
-          <div>
-            You are permanently destroying <strong>{burnAmount || "0"} UPOW</strong> on UPOW-TESTNET-2.
-            This action cannot be reversed.
-            {requiresPassphrase && (
-              <input
-                type="password"
-                className="upow-input"
-                style={{ marginTop: 12 }}
-                placeholder="Enter wallet password"
-                value={sendPass}
-                onChange={(e) => setSendPass(e.target.value)}
-              />
-            )}
+      {/* Immutable Review & Burn Modal — strictly blocked when simulation eligible=false */}
+      {burnConfirmOpen && activeDraft !== null && previewKind === "burn" && (
+        <div
+          className="mm-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="burn-confirm-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) clearDraft();
+          }}
+        >
+          <div className="upow-card mm-qr-modal" style={{ display: "grid", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong id="burn-confirm-title">Confirm Permanent Protocol Burn</strong>
+              <button
+                type="button"
+                className="mm-chip-icon-btn"
+                aria-label="Close burn dialog"
+                onClick={clearDraft}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ display: "grid", gap: 10, fontSize: 13 }}>
+              <div>
+                You are permanently destroying{" "}
+                <strong>{formatAtomic(activeDraft.burn_atomic, 8)} UPOW</strong>{" "}
+                on UPOW-TESTNET-2. This action cannot be reversed.
+              </div>
+              <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                Fee: {formatAtomic(activeDraft.fee_atomic, 8)} UPOW · Change:{" "}
+                {formatAtomic(activeDraft.change_amount_atomic, 8)} UPOW · Immediate available after:{" "}
+                {formatAtomic(activeDraft.simulation.immediate_available_after_atomic, 8)} UPOW
+              </div>
+              {!activeDraft.simulation.eligible && (
+                <div role="alert" style={{ color: "var(--bad)", fontSize: 12.5 }}>
+                  Blocked: {activeDraft.simulation.blockers.join("; ")}
+                </div>
+              )}
+              {requiresPassphrase && (
+                <input
+                  type="password"
+                  aria-label="Wallet password for burn confirmation"
+                  className="upow-input"
+                  placeholder="Enter wallet password"
+                  value={sendPass}
+                  onChange={(e) => setSendPass(e.target.value)}
+                />
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button type="button" className="upow-btn ghost" onClick={clearDraft}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="upow-btn danger"
+                disabled={
+                  !canConfirmBurnDraft({
+                    draftId: activeDraft.draft_id,
+                    eligible: activeDraft.simulation.eligible,
+                    isWatchOnly,
+                    requiresPassphrase,
+                    passphrase: sendPass,
+                    signingBusy,
+                  })
+                }
+                onClick={() => void handleSignSubmit()}
+              >
+                {activeDraft.simulation.eligible ? "Burn Permanently" : "Blocked (Not Eligible)"}
+              </button>
+            </div>
           </div>
-        }
-        onCancel={() => setBurnConfirmOpen(false)}
-        onConfirm={() => void handleSignSubmit()}
-      />
+        </div>
+      )}
+
+      {/* Immutable Strict Fee-Bump RBF Preview Modal (zero window.prompt!) */}
+      {rbfPreview !== null && (
+        <div
+          className="mm-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rbf-preview-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setRbfPreview(null);
+              setRbfPass("");
+            }
+          }}
+        >
+          <div className="upow-card mm-qr-modal" style={{ display: "grid", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong id="rbf-preview-title">Review RBF Speed-Up (+{rbfPreview.bump_pct}%)</strong>
+              <button
+                type="button"
+                className="mm-chip-icon-btn"
+                aria-label="Close RBF preview dialog"
+                onClick={() => {
+                  setRbfPreview(null);
+                  setRbfPass("");
+                }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ display: "grid", gap: 10, fontSize: 13 }}>
+              <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                Original: {rbfPreview.original_txid.slice(0, 16)}…{rbfPreview.original_txid.slice(-8)}
+              </div>
+              <div className="kv-grid">
+                <div className="kv-box">
+                  <div className="kv-box-label">Old Fee</div>
+                  <div className="kv-box-val tabular">{formatAtomic(rbfPreview.old_fee_atomic, 8)} UPOW</div>
+                </div>
+                <div className="kv-box">
+                  <div className="kv-box-label">New Fee (+{rbfPreview.bump_pct}%)</div>
+                  <div className="kv-box-val tabular">{formatAtomic(rbfPreview.new_fee_atomic, 8)} UPOW</div>
+                </div>
+                <div className="kv-box">
+                  <div className="kv-box-label">Fee Delta</div>
+                  <div className="kv-box-val tabular">+{formatAtomic(rbfPreview.fee_delta_atomic, 8)} UPOW</div>
+                </div>
+                <div className="kv-box">
+                  <div className="kv-box-label">New Change</div>
+                  <div className="kv-box-val tabular">{formatAtomic(rbfPreview.new_change_atomic, 8)} UPOW</div>
+                </div>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                Inputs: {rbfPreview.input_count} · Size: {rbfPreview.old_bytes} B → {rbfPreview.new_bytes} B
+                {rbfPreview.added_spare_utxo ? " (added spare mature UTXO)" : ""}
+              </div>
+              {requiresPassphrase && (
+                <input
+                  type="password"
+                  aria-label="Wallet password for RBF replacement"
+                  className="upow-input"
+                  placeholder="Enter wallet password"
+                  value={rbfPass}
+                  onChange={(e) => setRbfPass(e.target.value)}
+                />
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="upow-btn ghost"
+                onClick={() => {
+                  setRbfPreview(null);
+                  setRbfPass("");
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="upow-btn primary"
+                disabled={Boolean(speedUpBusyTxid) || (requiresPassphrase && !rbfPass)}
+                onClick={() => void handleCommitRbfSpeedUp()}
+              >
+                {speedUpBusyTxid ? "Submitting…" : "Sign & Replace"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -145,7 +145,10 @@ def run_tests():
             self.send_response(404)
             self.end_headers()
 
-    node_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockNode)
+    class _MockNodeServer(ThreadingHTTPServer):
+        request_queue_size = 128
+
+    node_srv = _MockNodeServer(("127.0.0.1", 0), MockNode)
     node_port = node_srv.server_address[1]
     threading.Thread(target=node_srv.serve_forever, daemon=True).start()
 
@@ -197,9 +200,18 @@ def run_tests():
     base = f"http://127.0.0.1:{gw_port}"
 
     try:
-        # /readyz passes at height 0 with 2 peers
-        code, body, _ = req_json(f"{base}/readyz")
-        assert code == 200 and body["ready"] is True
+        # Explicit readiness poll before burst test
+        ready_ok = False
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                code, body, _ = req_json(f"{base}/readyz")
+                if code == 200 and body.get("ready") is True:
+                    ready_ok = True
+                    break
+            except OSError:
+                time.sleep(0.05)
+        assert ready_ok, "gateway /readyz did not become ready within 5s"
 
         # /api/network/hashrate
         code, body, _ = req_json(f"{base}/api/network/hashrate")
@@ -222,27 +234,35 @@ def run_tests():
         # 20 concurrent distinct clients get leases without FIFO eviction, 21st gets 429 Retry-After
         leases = {}
         errs = []
+        thread_errs = []
         lock = threading.Lock()
+        barrier = threading.Barrier(21)
 
         def worker(idx: int):
             ip = f"203.0.113.{idx + 1}"
-            c, b, h = req_json(
-                f"{base}/api/work/lease",
-                "POST",
-                {"payout_address": addr, "nonce_span": 64, "lease_secs": 30},
-                {"X-Upow-Client": ip},
-            )
-            with lock:
-                if c == 200:
-                    leases[idx] = (ip, b)
-                else:
-                    errs.append((c, b, h))
+            try:
+                barrier.wait(timeout=5.0)
+                c, b, h = req_json(
+                    f"{base}/api/work/lease",
+                    "POST",
+                    {"payout_address": addr, "nonce_span": 64, "lease_secs": 30},
+                    {"X-Upow-Client": ip},
+                )
+                with lock:
+                    if c == 200:
+                        leases[idx] = (ip, b)
+                    else:
+                        errs.append((c, b, h))
+            except Exception as exc:
+                with lock:
+                    thread_errs.append((idx, repr(exc)))
 
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(21)]
         for t in threads:
             t.start()
         for t in threads:
-            t.join()
+            t.join(timeout=10.0)
+        assert not thread_errs, f"thread exceptions during concurrent lease burst: {thread_errs}"
         assert len(leases) == 20, f"expected 20 leases, got {len(leases)} errs={errs}"
         assert len(errs) == 1 and errs[0][0] == 429 and errs[0][2].get("Retry-After") == "2"
 

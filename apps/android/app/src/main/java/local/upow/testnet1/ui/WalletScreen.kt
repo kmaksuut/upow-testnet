@@ -44,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -172,7 +174,9 @@ fun WalletScreen(
                             copyToClipboard(context, "U-PoW address", acct.address)
                             appState.postMessage("Address copied.")
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { contentDescription = "Copy address for ${acct.label}" },
                     )
                     SecondaryActionButton(
                         label = "QR",
@@ -194,6 +198,7 @@ fun WalletScreen(
         if (acct != null) {
             UpowCard {
                 Text("Transfer Studio", style = MaterialTheme.typography.titleMedium, color = UpowColors.Text)
+                val readiness = ui.spendReadiness
                 if (acct.isWatchOnly) {
                     NoticeBanner(
                         tone = PillTone.INFO,
@@ -201,6 +206,19 @@ fun WalletScreen(
                         body = "Private keys are not stored on this device. Switch to a signing wallet to send, multi-send, or burn.",
                     )
                 } else {
+                    if (ui.journalError != null) {
+                        NoticeBanner(
+                            tone = PillTone.NEG,
+                            title = "Journal requires attention",
+                            body = ui.journalError,
+                        )
+                    } else if (!readiness.ready && readiness.reasonCode != "busy") {
+                        NoticeBanner(
+                            tone = PillTone.WARN,
+                            title = "Spending paused",
+                            body = readiness.userMessage,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -240,7 +258,7 @@ fun WalletScreen(
                                 )
                                 SecondaryActionButton(
                                     label = "Max",
-                                    enabled = !ui.walletBusy,
+                                    enabled = readiness.ready,
                                     onClick = appState::fillMaxAmount,
                                 )
                             }
@@ -278,7 +296,7 @@ fun WalletScreen(
                                     }
                                     if (ui.multiSendRows.size > 1) {
                                         IconButton(onClick = { appState.removeMultiRow(row.id) }) {
-                                            Icon(UpowIcons.Trash, contentDescription = "Remove recipient", tint = UpowColors.Neg)
+                                            Icon(UpowIcons.Trash, contentDescription = "Remove recipient ${idx + 1}", tint = UpowColors.Neg)
                                         }
                                     }
                                 }
@@ -313,7 +331,7 @@ fun WalletScreen(
                                 )
                                 SecondaryActionButton(
                                     label = "Max",
-                                    enabled = !ui.walletBusy,
+                                    enabled = readiness.ready,
                                     onClick = appState::fillMaxAmount,
                                 )
                             }
@@ -323,7 +341,7 @@ fun WalletScreen(
                     Spacer(Modifier.height(4.dp))
                     PrimaryActionButton(
                         label = if (ui.walletBusy) "Preparing…" else "Review ${ui.transferMode.label.lowercase()}",
-                        enabled = !ui.walletBusy,
+                        enabled = readiness.ready,
                         onClick = appState::prepareTransfer,
                         icon = if (ui.transferMode == TransferMode.BURN) UpowIcons.Flame else UpowIcons.Send,
                         containerColor = if (ui.transferMode == TransferMode.BURN) UpowColors.Warn else UpowColors.Accent,
@@ -407,7 +425,7 @@ fun WalletScreen(
                         }
                         if (item.isWatchOnly) {
                             IconButton(onClick = { appState.removeWatchOnlyAccount(item.id) }) {
-                                Icon(UpowIcons.Trash, contentDescription = "Remove watch-only", tint = UpowColors.Neg)
+                                Icon(UpowIcons.Trash, contentDescription = "Remove watch-only account ${item.label}", tint = UpowColors.Neg)
                             }
                         }
                     }
@@ -512,7 +530,27 @@ fun WalletScreen(
                     body = "UTXOs reported by ${draft.sourceNodeId} at tip #${draft.tipHeight}. Verify every figure before approving.",
                 )
                 draft.outputs.forEachIndexed { idx, out ->
-                    KeyValueRow("Output #${idx + 1}", "${out.amount} UPOW\n${out.address.take(18)}…${out.address.takeLast(8)}", monospace = true)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(UpowColors.Raised)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Output #${idx + 1} · ${out.amount} UPOW",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = UpowColors.Text,
+                        )
+                        SelectionContainer {
+                            Text(
+                                text = out.address,
+                                style = MonoStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                                color = UpowColors.Muted,
+                            )
+                        }
+                    }
                 }
                 HorizontalDivider(color = UpowColors.Line)
                 KeyValueRow("Network", "UPOW-TESTNET-2")
@@ -539,11 +577,14 @@ fun WalletScreen(
                         color = UpowColors.Green,
                     )
                 }
+                val isBurnDraft = draft.intent == "burn"
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryActionButton("Cancel", appState::dismissDraft, modifier = Modifier.weight(1f))
                     PrimaryActionButton(
-                        label = "Sign & send",
-                        icon = UpowIcons.Check,
+                        label = if (isBurnDraft) "Sign & burn" else "Sign & send",
+                        icon = if (isBurnDraft) UpowIcons.Flame else UpowIcons.Check,
+                        enabled = ui.spendReadiness.ready,
+                        containerColor = if (isBurnDraft) UpowColors.Warn else UpowColors.Accent,
                         onClick = { appState.signAndBroadcastDraft(manualPass) },
                         modifier = Modifier.weight(1f),
                     )
@@ -562,6 +603,7 @@ fun WalletScreen(
                 Text(
                     when (receipt.status) {
                         "accepted" -> "Submitted to mempool"
+                        "rate_limited" -> "Rate limited (retry soon)"
                         "unknown" -> "Submission uncertain"
                         else -> "Submission rejected"
                     },
@@ -593,8 +635,11 @@ fun WalletScreen(
             dismissButton = {
                 Row {
                     if (receipt.canRetry) {
-                        TextButton(onClick = appState::retryLatestReceipt) {
-                            Text("Retry", color = UpowColors.Warn)
+                        TextButton(
+                            enabled = ui.spendReadiness.ready,
+                            onClick = appState::retryLatestReceipt,
+                        ) {
+                            Text("Retry", color = if (ui.spendReadiness.ready) UpowColors.Warn else UpowColors.Subtle)
                         }
                     }
                     TextButton(onClick = appState::dismissReceipt) {

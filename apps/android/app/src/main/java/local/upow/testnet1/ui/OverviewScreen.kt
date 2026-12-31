@@ -26,6 +26,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -143,11 +145,23 @@ fun OverviewScreen(
                     text = balanceText,
                     style = MaterialTheme.typography.displaySmall,
                     color = UpowColors.Text,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = if (ui.hideBalances) {
+                        Modifier.semantics { contentDescription = "Balance hidden" }
+                    } else {
+                        Modifier
+                    },
                 )
 
-                if (ui.balance.error != null) {
+                val readiness = ui.spendReadiness
+                if (ui.journalError != null) {
+                    Text(
+                        text = ui.journalError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UpowColors.Neg,
+                    )
+                } else if (ui.balance.error != null) {
                     Text(
                         text = ui.balance.error,
                         style = MaterialTheme.typography.bodySmall,
@@ -170,7 +184,7 @@ fun OverviewScreen(
                     PrimaryActionButton(
                         label = "Send",
                         icon = UpowIcons.Send,
-                        enabled = !acct.isWatchOnly && ui.balance.canSpend,
+                        enabled = readiness.ready,
                         onClick = onGoSend,
                         modifier = Modifier.weight(1f),
                     )
@@ -198,10 +212,11 @@ fun OverviewScreen(
                 AnimatedVisibility(visible = expandBreakdown) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val mask = { v: BigInteger -> if (ui.hideBalances) "••••••" else "${formatUpowAtomic(v)} UPOW" }
-                        KeyValueRow("Available", mask(ui.balance.availableAtomic), valueColor = UpowColors.Green)
-                        KeyValueRow("Immature coinbase", mask(ui.balance.immatureAtomic))
-                        KeyValueRow("Pending locked", mask(ui.balance.lockedAtomic))
-                        KeyValueRow("Total", mask(ui.balance.totalAtomic))
+                        val maskDesc = if (ui.hideBalances) "Balance hidden" else null
+                        KeyValueRow("Available", mask(ui.balance.availableAtomic), valueColor = UpowColors.Green, valueContentDescription = maskDesc)
+                        KeyValueRow("Immature coinbase", mask(ui.balance.immatureAtomic), valueContentDescription = maskDesc)
+                        KeyValueRow("Pending locked", mask(ui.balance.lockedAtomic), valueContentDescription = maskDesc)
+                        KeyValueRow("Total", mask(ui.balance.totalAtomic), valueContentDescription = maskDesc)
                         KeyValueRow("Source", if (ui.balance.sourceNodeId.isBlank()) "—" else "${ui.balance.sourceNodeId} (${ui.balance.sourceRole})")
                         KeyValueRow("Updated", ui.balance.fetchedAtUtc.ifBlank { "—" })
                     }
@@ -244,7 +259,7 @@ fun OverviewScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "CPU ${miner.dutyPct}% · ${if (miner.safety.batteryPct >= 0) "${miner.safety.batteryPct}%" else "—"} · ${if (miner.safety.tempCelsius > 0f) String.format(Locale.US, "%.1f°C", miner.safety.tempCelsius) else "—"}",
+                    text = "CPU ${miner.dutyPct}% · ${if (miner.safety.batteryPct >= 0) "${miner.safety.batteryPct}%" else "Battery unavailable"} · ${if (miner.safety.tempCelsius > 0f) String.format(Locale.US, "%.1f°C", miner.safety.tempCelsius) else "Temp unavailable"}",
                     style = MaterialTheme.typography.bodySmall.merge(TabularStyle),
                     color = UpowColors.Muted,
                 )
@@ -329,7 +344,12 @@ fun CompactActivityRow(
             text = amtStr,
             style = MaterialTheme.typography.labelLarge.merge(TabularStyle).copy(fontWeight = FontWeight.SemiBold),
             color = amtColor,
-            maxLines = 1,
+            maxLines = 2,
+            modifier = if (hideBalances) {
+                Modifier.semantics { contentDescription = "Amount hidden" }
+            } else {
+                Modifier
+            },
         )
     }
 }

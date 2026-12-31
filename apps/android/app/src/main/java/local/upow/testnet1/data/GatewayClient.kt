@@ -4,8 +4,15 @@ import java.io.InputStream
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
+data class HttpSubmitResponse(
+    val statusCode: Int,
+    val retryAfterHeader: String?,
+    val body: String,
+)
+
 /**
  * Strict HTTPS gateway client (no redirects, 4 MiB response cap, zero plaintext HTTP).
+ * Preserves `Retry-After` headers for K03 rate-limit handling.
  */
 object GatewayClient {
     private const val MAX_BODY_CHARS = 4_194_304
@@ -72,7 +79,18 @@ object GatewayClient {
         bearer: String = "",
         connectMs: Int = 6000,
         readMs: Int = 8000,
-    ): Pair<Int, String> = runCatching {
+    ): Pair<Int, String> {
+        val res = postRawBytesWithHeaders(url, bytes, bearer, connectMs, readMs)
+        return res.statusCode to res.body
+    }
+
+    fun postRawBytesWithHeaders(
+        url: String,
+        bytes: ByteArray,
+        bearer: String = "",
+        connectMs: Int = 6000,
+        readMs: Int = 8000,
+    ): HttpSubmitResponse = runCatching {
         val conn = open(url)
         conn.requestMethod = "POST"
         conn.connectTimeout = connectMs
@@ -83,10 +101,11 @@ object GatewayClient {
         try {
             conn.outputStream.use { it.write(bytes) }
             val code = conn.responseCode
+            val retryAfter = conn.getHeaderField("Retry-After")?.trim()
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            code to (stream?.readCapped().orEmpty())
+            HttpSubmitResponse(code, retryAfter, stream?.readCapped().orEmpty())
         } finally {
             conn.disconnect()
         }
-    }.getOrElse { e -> 0 to (e.message ?: "network error") }
+    }.getOrElse { e -> HttpSubmitResponse(0, null, e.message ?: "network error") }
 }

@@ -39,6 +39,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -316,7 +318,12 @@ private fun ActivityCardRow(
                 text = amtStr,
                 style = MaterialTheme.typography.labelLarge.merge(TabularStyle).copy(fontWeight = FontWeight.SemiBold),
                 color = if (item.kind == ActivityKind.BURN) UpowColors.Warn else if (item.netAtomic > BigInteger.ZERO) UpowColors.Green else UpowColors.Text,
-                maxLines = 1,
+                maxLines = 2,
+                modifier = if (hideBalances) {
+                    Modifier.semantics { contentDescription = "Amount hidden" }
+                } else {
+                    Modifier
+                },
             )
         }
     }

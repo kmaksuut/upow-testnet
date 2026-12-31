@@ -1,5 +1,5 @@
 // Authoritative UPOW-TESTNET-2 network invariants matching crates/upow-primitives & crates/upow-consensus/src/next.rs.
-export const APP_VERSION = "1.0.7";
+export const APP_VERSION = "1.0.8";
 export const NETWORK_NAME = "UPOW-TESTNET-2";
 export const WIRE_MAGIC = "UPT2";
 export const WIRE_PROTOCOL_VERSION = 1;
@@ -26,6 +26,6 @@ export const MAX_TX_ITEMS = 128;
 export const FEE_QUANTUM_BYTES = 4096n;
 export const POW_LIMIT_INT = (1n << 252n) - 1n;
 export const REPO_URL = "https://github.com/kmaksuut/upow-testnet";
-export const RELEASE_TAG_URL = "https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.7";
-export const PREV_RELEASE_TAG_URL = "https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.3";
+export const RELEASE_TAG_URL = "https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.8";
+export const PREV_RELEASE_TAG_URL = "https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.7";
 export const VCREDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe";

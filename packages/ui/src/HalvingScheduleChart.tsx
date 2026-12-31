@@ -19,12 +19,12 @@ export function HalvingScheduleChart({
   const pctDone = Math.round(sched.progress * 1000) / 10;
 
   return (
-    <div className="upow-card" aria-label="Halving Schedule stepped block reward chart">
+    <div className="upow-card" aria-label="Reward Schedule stepped block reward chart">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
         <div>
-          <div style={{ fontWeight: 600, fontSize: 14 }}>Halving Schedule</div>
+          <div style={{ fontWeight: 600, fontSize: 14 }}>Reward Schedule</div>
           <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
-            {sched.explanation}
+            Issuance and reward reductions · {sched.explanation}
           </div>
         </div>
         <div className="tabular" style={{ textAlign: "right", fontSize: 12 }}>
@@ -48,7 +48,7 @@ export function HalvingScheduleChart({
           marginBottom: 8,
         }}
         role="group"
-        aria-label="Halving emission eras"
+        aria-label="Issuance and reward reduction eras"
       >
         {sched.eras.map((e) => {
           const hPct = Math.max(12, Math.round((Number(e.rewardUpow) / maxRate) * 100));
@@ -106,7 +106,8 @@ export function HalvingScheduleChart({
               <span
                 style={{
                   width: "100%",
-                  height: `${hPct}%`,
+                  height: "100%",
+                  maxHeight: `${hPct}%`,
                   borderRadius: "5px 5px 0 0",
                   position: "relative",
                   background: isCurrent
@@ -115,7 +116,10 @@ export function HalvingScheduleChart({
                       ? "var(--accent)"
                       : "var(--surface-3)",
                   border: isCurrent || isSelected ? "1px solid var(--accent-strong)" : "1px solid var(--line)",
-                  transition: "background 140ms ease",
+                  opacity: isCurrent ? 1 : isSelected ? 0.92 : 0.78,
+                  transition: "opacity 140ms ease, transform 140ms ease",
+                  transform: isSelected ? "scaleY(1.02)" : "scaleY(1)",
+                  transformOrigin: "bottom",
                 }}
               />
             </button>
@@ -177,14 +181,16 @@ export function HalvingScheduleChart({
           aria-valuenow={Math.round(pctDone)}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-label="Progress toward next halving reward change"
+          aria-label="Progress toward next reward reduction"
         >
           <div
             style={{
-              width: `${pctDone}%`,
+              width: "100%",
               height: "100%",
               background: sched.tailActive ? "var(--ok)" : "var(--accent-strong)",
-              transition: "width 240ms ease",
+              transform: `scaleX(${Math.max(0, Math.min(1, sched.progress))})`,
+              transformOrigin: "left center",
+              transition: "transform 240ms ease",
             }}
           />
         </div>

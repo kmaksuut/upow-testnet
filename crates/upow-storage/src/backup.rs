@@ -81,19 +81,19 @@ impl SqliteChainStore {
         std::fs::create_dir_all(out_dir)?;
         let dst_db_path = out_dir.join("backup.db");
         let dst_manifest_path = out_dir.join("backup.manifest.json");
-        if dst_db_path.exists() || dst_manifest_path.exists() {
+        let dst_complete_path = out_dir.join("backup.complete.json");
+        if dst_db_path.exists() || dst_manifest_path.exists() || dst_complete_path.exists() {
             return Err(StorageError::BackupInvalid(
-                "destination backup files already exist (no-clobber)".into(),
+                "destination backup files already exist (no-clobber); inspect or use a fresh directory".into(),
             ));
         }
 
-        let tmp_db = tempfile::Builder::new()
-            .prefix("upow-backup-")
-            .suffix(".db.tmp")
-            .tempfile_in(out_dir)?;
-        let tmp_db_path = tmp_db.path().to_path_buf();
-        drop(tmp_db); // SQLite needs path opened cleanly; remove empty placeholder first
-        let _ = std::fs::remove_file(&tmp_db_path);
+        // O20: stage BOTH backup.db and backup.manifest.json inside a staging dir, sync both,
+        // publish both, and write `backup.complete.json` LAST as the durable completion marker.
+        let stage_dir = tempfile::Builder::new()
+            .prefix(".upow-backup-staging-")
+            .tempdir_in(out_dir)?;
+        let tmp_db_path = stage_dir.path().join("backup.db");
 
         let fp = self.compute_state_fingerprint()?;
         {
@@ -131,13 +131,12 @@ impl SqliteChainStore {
 
         let json_bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| StorageError::BackupInvalid(e.to_string()))?;
-        let mut tmp_mf = tempfile::Builder::new()
-            .prefix("upow-backup-mf-")
-            .suffix(".json.tmp")
-            .tempfile_in(out_dir)?;
-        tmp_mf.write_all(&json_bytes)?;
-        tmp_mf.as_file().sync_all()?;
-
+        let tmp_mf_path = stage_dir.path().join("backup.manifest.json");
+        {
+            let mut f = File::create(&tmp_mf_path)?;
+            f.write_all(&json_bytes)?;
+            f.sync_all()?;
+        }
         File::options()
             .read(true)
             .write(true)
@@ -145,10 +144,69 @@ impl SqliteChainStore {
             .sync_all()?;
 
         std::fs::rename(&tmp_db_path, &dst_db_path)?;
-        tmp_mf
-            .persist(&dst_manifest_path)
+        #[cfg(test)]
+        if FAIL_AFTER_DB_RENAME.with(|c| c.get()) {
+            return Err(StorageError::IoOrDb(
+                "injected O20 failpoint after backup.db rename".into(),
+            ));
+        }
+        std::fs::rename(&tmp_mf_path, &dst_manifest_path)?;
+
+        // Write completion marker LAST so any partial pair is immediately detectable and never usable.
+        let complete_bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "format_version": BACKUP_FORMAT_VERSION,
+            "db_sha3_384_hex": manifest.db_sha3_384_hex,
+            "state_fingerprint_hex": manifest.state_fingerprint_hex,
+            "tip_height": manifest.tip_height,
+        }))
+        .map_err(|e| StorageError::BackupInvalid(e.to_string()))?;
+        let mut tmp_done = tempfile::Builder::new()
+            .prefix("upow-backup-done-")
+            .suffix(".tmp")
+            .tempfile_in(out_dir)?;
+        tmp_done.write_all(&complete_bytes)?;
+        tmp_done.as_file().sync_all()?;
+        tmp_done
+            .persist(&dst_complete_path)
             .map_err(|e| StorageError::IoOrDb(e.error.to_string()))?;
         Ok(manifest)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_AFTER_DB_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Inspection status of a backup directory distinguishing complete vs partial/interrupted (O20).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackupDirStatus {
+    Empty,
+    Complete,
+    IncompletePreserved { reason: String },
+}
+
+/// Checks whether `backup_dir` contains a complete, non-partial backup publication (O20).
+/// Never deletes or discards incomplete files.
+pub fn inspect_backup_dir(backup_dir: &Path) -> BackupDirStatus {
+    let has_db = backup_dir.join("backup.db").exists();
+    let has_mf = backup_dir.join("backup.manifest.json").exists();
+    let has_done = backup_dir.join("backup.complete.json").exists();
+    match (has_db, has_mf, has_done) {
+        (false, false, false) => BackupDirStatus::Empty,
+        (true, true, true) => BackupDirStatus::Complete,
+        (true, true, false) => BackupDirStatus::IncompletePreserved {
+            reason: "backup.db and backup.manifest.json exist without backup.complete.json marker".into(),
+        },
+        (true, false, _) => BackupDirStatus::IncompletePreserved {
+            reason: "backup.db exists without backup.manifest.json (interrupted publication)".into(),
+        },
+        (false, true, _) => BackupDirStatus::IncompletePreserved {
+            reason: "backup.manifest.json exists without backup.db (interrupted publication)".into(),
+        },
+        (false, false, true) => BackupDirStatus::IncompletePreserved {
+            reason: "orphan backup.complete.json marker without backup files".into(),
+        },
     }
 }
 
@@ -231,14 +289,15 @@ pub fn restore_local_backup_v2(
                 "integrity_check failed: {integ}"
             )));
         }
-        let fk_err: Option<i64> = conn
-            .query_row("PRAGMA foreign_key_check;", [], |r| r.get(0))
-            .ok();
-        if fk_err.is_some() {
+        let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check;")?;
+        let mut fk_rows = fk_stmt.query([])?;
+        if fk_rows.next()?.is_some() {
             return Err(StorageError::BackupInvalid(
                 "foreign_key_check failed".into(),
             ));
         }
+        drop(fk_rows);
+        drop(fk_stmt);
 
         let (role, _src_orig) = verify_meta_matches_manifest(&conn, expected_manifest)?;
         if role == DbRole::BenchmarkSynthetic {
@@ -454,4 +513,59 @@ pub fn restore_local_backup_v2(
 
     std::fs::rename(&staged_db, &dest_db)?;
     Ok(mf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn o20_interrupted_backup_failpoint_and_clean_restore() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let bk_fail = tempfile::tempdir().unwrap();
+        let bk_ok = tempfile::tempdir().unwrap();
+        let restore_dir = tempfile::tempdir().unwrap();
+
+        let manifest = ChainManifest::active_network();
+        let genesis = upow_consensus::pilot_genesis_block();
+        let store = SqliteChainStore::open_with_manifest(
+            &src_dir.path().join("chain.db"),
+            manifest.clone(),
+            genesis,
+            StorageProfile::LowMem1GiB,
+            true,
+        )
+        .unwrap();
+
+        // Inject failpoint right after backup.db rename (before manifest & completion marker).
+        FAIL_AFTER_DB_RENAME.with(|c| c.set(true));
+        let err = store.create_local_backup_v2(bk_fail.path());
+        FAIL_AFTER_DB_RENAME.with(|c| c.set(false));
+        assert!(err.is_err(), "failpoint must abort backup publication");
+        assert!(
+            matches!(
+                inspect_backup_dir(bk_fail.path()),
+                BackupDirStatus::IncompletePreserved { .. }
+            ),
+            "interrupted backup must be flagged IncompletePreserved"
+        );
+        assert!(bk_fail.path().join("backup.db").exists(), "partial backup.db must be preserved for inspection");
+
+        // Fresh backup succeeds cleanly with completion marker and verifies on restore.
+        let mf = store.create_local_backup_v2(bk_ok.path()).unwrap();
+        assert_eq!(inspect_backup_dir(bk_ok.path()), BackupDirStatus::Complete);
+        let pinned = Hash384::from_hex(&mf.db_sha3_384_hex).unwrap();
+        let restored = restore_local_backup_v2(
+            restore_dir.path(),
+            bk_ok.path(),
+            &manifest,
+            StorageProfile::LowMem1GiB,
+            RestoreTrustPolicy::ExplicitLocalTrust {
+                pinned_db_sha3_384: pinned,
+            },
+        )
+        .unwrap();
+        assert_eq!(restored.state_fingerprint_hex, mf.state_fingerprint_hex);
+        assert_eq!(restored.tip_height, 0);
+    }
 }

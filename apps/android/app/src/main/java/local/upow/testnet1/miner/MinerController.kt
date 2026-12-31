@@ -88,7 +88,7 @@ object MinerController {
         }
         val bat = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         var pct = -1
-        var tempC = 0f
+        var tempC = -1f
         if (bat != null) {
             val level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
@@ -100,8 +100,11 @@ object MinerController {
             when {
                 pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE -> "severe"
                 pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE -> "elevated"
-                else -> "normal"
+                pm.currentThermalStatus == PowerManager.THERMAL_STATUS_NONE || pm.currentThermalStatus == PowerManager.THERMAL_STATUS_LIGHT -> "normal"
+                else -> "unavailable"
             }
+        } else if (tempC <= 0f) {
+            "unavailable"
         } else if (tempC >= 42f) {
             "severe"
         } else if (tempC >= 38f) {
@@ -123,7 +126,7 @@ object MinerController {
         if (!allowScreenOff && !s.isInteractive) return "screen_locked"
         if (s.lowMemory) return "memory_pressure"
         if (s.batteryPct in 0..20) return "battery_low"
-        if (s.tempCelsius >= 42.0f) return "thermal_limit"
+        if (s.tempCelsius > 0f && s.tempCelsius >= 42.0f) return "thermal_limit"
         if (s.thermalStatus == "severe") return "thermal_status_severe"
         return null
     }
@@ -257,7 +260,8 @@ object MinerController {
                 _state.update { it.copy(stateLabel = "hashing") }
 
                 while (runningFlag && cursorBi < endBi) {
-                    val g2 = checkSafetyStopReason(appCtx, allowScreenOff = _state.value.backgroundOptIn)
+                    val innerBgAllowed = _state.value.backgroundOptIn && UpowNotifier.hasNotificationPermission(appCtx)
+                    val g2 = checkSafetyStopReason(appCtx, allowScreenOff = innerBgAllowed)
                     if (g2 != null) {
                         stopInternal(appCtx, g2)
                         break
@@ -280,7 +284,7 @@ object MinerController {
                         )
                     }
                     val nowMs = System.currentTimeMillis()
-                    if (_state.value.backgroundOptIn && nowMs - lastNotifMs >= 2000L) {
+                    if (innerBgAllowed && nowMs - lastNotifMs >= 2000L) {
                         lastNotifMs = nowMs
                         val cur = _state.value
                         UpowNotifier.updateMiningNotification(

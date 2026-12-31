@@ -1,12 +1,13 @@
 {
   "name": "upow-desktop",
   "private": true,
-  "version": "1.0.7",
+  "version": "1.0.8",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "check": "tsc --noEmit",
+    "test": "node --test src/components/WalletView.test.ts",
     "tauri": "tauri",
     "package:windows": "tauri build --no-bundle -- --locked",
     "installer:windows": "tauri build --bundles nsis --config src-tauri/installer.json -- --locked",

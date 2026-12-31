@@ -46,9 +46,10 @@ export interface BlockDetailTxItemDto {
   is_coinbase: boolean;
   fee_atomic: string;
   burn_atomic: string;
-  input_count: number;
+  input_count: number | null;
   output_count: number;
   total_output_atomic: string;
+  transferred_atomic?: string | null;
   sender_addresses: string[];
   recipient_addresses: string[];
   outputs?: BlockDetailOutputDto[];
@@ -64,8 +65,8 @@ export interface BlockDetailDto {
   target_hex: string;
   work_hex: string;
   tx_count: number;
-  total_fees_atomic: string;
-  total_burn_atomic: string;
+  total_fees_atomic: string | null;
+  total_burn_atomic: string | null;
   transactions: BlockDetailTxItemDto[];
 }
 
@@ -278,4 +279,82 @@ export interface TrackedTransferItemDto {
   can_speed_up?: boolean;
   replaced_by_txid?: string | null;
   message?: string;
+}
+
+export interface SimulationReportDto {
+  eligible: boolean;
+  intent: string;
+  spend_height: string;
+  estimated_frame_bytes: number;
+  min_fee_atomic: string;
+  fee_atomic: string;
+  burn_atomic: string;
+  total_recipients_atomic: string;
+  change_atomic: string;
+  total_debit_atomic: string;
+  gross_outputs_atomic: string;
+  external_payments_atomic: string;
+  self_return_atomic: string;
+  immediate_available_after_atomic: string;
+  balance_before_atomic: string;
+  balance_after_atomic: string;
+  network: string;
+  chain_id_hex: string;
+  tip_id_hex?: string | null;
+  tip_height?: string | null;
+  state_version?: string | null;
+  live_evidence: boolean;
+  outputs_count: number;
+  inputs_count: number;
+  warnings: string[];
+  blockers: string[];
+}
+
+export interface DraftSummaryDto {
+  draft_id: string;
+  account_id: string;
+  intent: string;
+  recipient_summary: string;
+  send_amount_atomic: string;
+  fee_atomic: string;
+  burn_atomic: string;
+  change_amount_atomic: string;
+  input_count: number;
+  output_count: number;
+  estimated_frame_bytes: number;
+  fee_source: string;
+  tip_id_hex: string;
+  tip_height: string;
+  state_version: string;
+  simulation: SimulationReportDto;
+}
+
+export interface RbfPreviewDto {
+  rbf_draft_id: string;
+  account_id: string;
+  original_txid: string;
+  old_fee_atomic: string;
+  new_fee_atomic: string;
+  fee_delta_atomic: string;
+  old_change_atomic: string;
+  new_change_atomic: string;
+  old_bytes: number;
+  new_bytes: number;
+  input_count: number;
+  bump_pct: number;
+  added_spare_utxo: boolean;
+}
+
+export interface UpdateStepStatusDto {
+  stage: "checked" | "downloaded" | "verified" | "installed" | "up_to_date" | "rejected";
+  channel: string;
+  version: string | null;
+  asset_name: string | null;
+  byte_size: string | null;
+  sha384_hex: string | null;
+  release_sequence: string | null;
+  key_id_hex: string | null;
+  mining_active: boolean;
+  sfx_v4_ok: boolean;
+  reason: string;
 }

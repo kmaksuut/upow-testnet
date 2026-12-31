@@ -21,6 +21,7 @@ import {
   type ToastTone,
 } from "@upow/ui";
 import { callBackend } from "../lib/tauriBridge";
+import { isValidAtomicDecimal } from "../lib/walletDraftState";
 import type {
   BlockDetailDto,
   BlockDetailTxItemDto,
@@ -28,6 +29,13 @@ import type {
   RecentBlockSummary,
   WalletBalanceDto,
 } from "../lib/types";
+
+function formatSafeAtomic(value: string | null | undefined, maxDecimals = 8): string {
+  if (!isValidAtomicDecimal(value)) return "—";
+  return formatAtomic(value, maxDecimals);
+}
+
+const EXPLORER_TABS: ExplorerTab[] = ["blocks", "transactions", "addresses", "mempool"];
 
 type ExplorerTab = "blocks" | "transactions" | "addresses" | "mempool";
 
@@ -377,7 +385,11 @@ export function ExplorerView({
           void handleSmartSearch(searchText);
         }}
       >
+        <label htmlFor="exp-smart-search" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0,0,0,0)" }}>
+          Search block height, block ID, transaction ID, or address
+        </label>
         <input
+          id="exp-smart-search"
           className="upow-input mono"
           style={{ flex: 1, minWidth: 240 }}
           placeholder="Search block height, 96-hex block/tx ID, or ut21... address"
@@ -405,20 +417,39 @@ export function ExplorerView({
         )}
       </form>
 
-      <div className="upow-tab-strip" role="tablist" aria-label="Explorer sections">
-        <button type="button" role="tab" className="upow-tab" aria-selected={tab === "blocks"} onClick={() => setTab("blocks")}>
+      <div
+        className="upow-tab-strip"
+        role="tablist"
+        aria-label="Explorer sections"
+        onKeyDown={(e) => {
+          const idx = EXPLORER_TABS.indexOf(tab);
+          if (idx < 0) return;
+          let nextIdx = -1;
+          if (e.key === "ArrowRight") nextIdx = (idx + 1) % EXPLORER_TABS.length;
+          else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + EXPLORER_TABS.length) % EXPLORER_TABS.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = EXPLORER_TABS.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            const nextTab = EXPLORER_TABS[nextIdx];
+            setTab(nextTab);
+            document.getElementById(`exp-tab-${nextTab}`)?.focus();
+          }
+        }}
+      >
+        <button id="exp-tab-blocks" type="button" role="tab" tabIndex={tab === "blocks" ? 0 : -1} aria-controls="exp-panel-blocks" className="upow-tab" aria-selected={tab === "blocks"} onClick={() => setTab("blocks")}>
           <Blocks size={14} />
           Blocks
         </button>
-        <button type="button" role="tab" className="upow-tab" aria-selected={tab === "transactions"} onClick={() => setTab("transactions")}>
+        <button id="exp-tab-transactions" type="button" role="tab" tabIndex={tab === "transactions" ? 0 : -1} aria-controls="exp-panel-transactions" className="upow-tab" aria-selected={tab === "transactions"} onClick={() => setTab("transactions")}>
           <Hash size={14} />
           Transactions
         </button>
-        <button type="button" role="tab" className="upow-tab" aria-selected={tab === "addresses"} onClick={() => setTab("addresses")}>
+        <button id="exp-tab-addresses" type="button" role="tab" tabIndex={tab === "addresses" ? 0 : -1} aria-controls="exp-panel-addresses" className="upow-tab" aria-selected={tab === "addresses"} onClick={() => setTab("addresses")}>
           <Users size={14} />
           Addresses
         </button>
-        <button type="button" role="tab" className="upow-tab" aria-selected={tab === "mempool"} onClick={() => setTab("mempool")}>
+        <button id="exp-tab-mempool" type="button" role="tab" tabIndex={tab === "mempool" ? 0 : -1} aria-controls="exp-panel-mempool" className="upow-tab" aria-selected={tab === "mempool"} onClick={() => setTab("mempool")}>
           <Layers size={14} />
           Mempool
         </button>
@@ -426,7 +457,7 @@ export function ExplorerView({
 
       {/* Block Tab */}
       {tab === "blocks" && (
-        <div style={{ display: "grid", gap: 16 }}>
+        <div id="exp-panel-blocks" role="tabpanel" aria-labelledby="exp-tab-blocks" style={{ display: "grid", gap: 16 }}>
           {selectedBlock && (
             <div className="upow-card" style={{ display: "grid", gap: 14 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
@@ -461,14 +492,14 @@ export function ExplorerView({
                 <MetricCard label="Height" value={Number(selectedBlock.height).toLocaleString("en-US")} />
                 <MetricCard label="Transactions" value={selectedBlock.tx_count ?? 0} />
                 <MetricCard label="Size" value={formatBytes(selectedBlock.raw_bytes)} />
-                <MetricCard label="Total Fees" value={formatAtomic(selectedBlock.total_fees_atomic ?? "0", 8)} sub="UPOW" />
+                <MetricCard label="Total Fees" value={formatSafeAtomic(selectedBlock.total_fees_atomic, 8)} sub={isValidAtomicDecimal(selectedBlock.total_fees_atomic) ? "UPOW" : "Unavailable"} />
               </div>
 
               <div className="exp-meta-list">
                 <div>
                   <span className="exp-meta-label">Block ID</span>
                   <span className="mono">{selectedBlock.block_id}</span>
-                  <button type="button" className="mm-chip-icon-btn" onClick={() => copy(selectedBlock.block_id, "Block ID")}>
+                  <button type="button" className="mm-chip-icon-btn" aria-label="Copy block ID" onClick={() => copy(selectedBlock.block_id, "Block ID")}>
                     <Copy size={12} />
                   </button>
                 </div>
@@ -478,11 +509,11 @@ export function ExplorerView({
                     {selectedBlock.parent_id}
                   </button>
                 </div>
-                {selectedBlock.total_burn_atomic !== "0" && (
+                {isValidAtomicDecimal(selectedBlock.total_burn_atomic) && selectedBlock.total_burn_atomic !== "0" && (
                   <div>
                     <span className="exp-meta-label">Total Burned</span>
                     <span className="tabular" style={{ color: "var(--warn)" }}>
-                      {formatAtomic(selectedBlock.total_burn_atomic, 8)} UPOW
+                      {formatSafeAtomic(selectedBlock.total_burn_atomic, 8)} UPOW
                     </span>
                   </div>
                 )}
@@ -563,7 +594,7 @@ export function ExplorerView({
 
       {/* Transactions Tab (Etherscan-style Tx Detail + Recent Txs Table) */}
       {tab === "transactions" && (
-        <div style={{ display: "grid", gap: 16 }}>
+        <div id="exp-panel-transactions" role="tabpanel" aria-labelledby="exp-tab-transactions" style={{ display: "grid", gap: 16 }}>
           {selectedTx && (
             <div className="upow-card" style={{ display: "grid", gap: 14 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
@@ -589,7 +620,7 @@ export function ExplorerView({
                 <div>
                   <span className="exp-meta-label">Tx ID</span>
                   <span className="mono">{selectedTx.tx.txid}</span>
-                  <button type="button" className="mm-chip-icon-btn" onClick={() => copy(selectedTx.tx.txid, "TxID")}>
+                  <button type="button" className="mm-chip-icon-btn" aria-label="Copy transaction ID" onClick={() => copy(selectedTx.tx.txid, "TxID")}>
                     <Copy size={12} />
                   </button>
                 </div>
@@ -600,10 +631,10 @@ export function ExplorerView({
               </div>
 
               <div className="upow-metric-grid">
-                <MetricCard label="Total Output" value={formatAtomic(selectedTx.tx.total_output_atomic ?? "0", 8)} sub="UPOW" tone="ok" />
-                <MetricCard label="Fee" value={formatAtomic(selectedTx.tx.fee_atomic ?? "0", 8)} sub="UPOW" />
-                <MetricCard label="Burned" value={formatAtomic(selectedTx.tx.burn_atomic ?? "0", 8)} sub="UPOW" tone={selectedTx.tx.burn_atomic !== "0" ? "warn" : undefined} />
-                <MetricCard label="Inputs / Outputs" value={`${selectedTx.tx.input_count} / ${selectedTx.tx.output_count}`} />
+                <MetricCard label="Total Output" value={formatSafeAtomic(selectedTx.tx.total_output_atomic, 8)} sub="UPOW" tone="ok" />
+                <MetricCard label="Fee" value={formatSafeAtomic(selectedTx.tx.fee_atomic, 8)} sub="UPOW" />
+                <MetricCard label="Burned" value={formatSafeAtomic(selectedTx.tx.burn_atomic, 8)} sub="UPOW" tone={selectedTx.tx.burn_atomic !== "0" ? "warn" : undefined} />
+                <MetricCard label="Inputs / Outputs" value={`${selectedTx.tx.input_count ?? "—"} / ${selectedTx.tx.output_count}`} />
               </div>
 
               <div className="desk-two-col">
@@ -622,7 +653,7 @@ export function ExplorerView({
                         <button type="button" className="exp-link mono" onClick={() => void inspectAddress(s)}>
                           {s}
                         </button>
-                        <button type="button" className="mm-chip-icon-btn" onClick={() => copy(s, "Address")}>
+                        <button type="button" className="mm-chip-icon-btn" aria-label={`Copy sender address ${i + 1}`} onClick={() => copy(s, "Address")}>
                           <Copy size={11} />
                         </button>
                       </div>
@@ -723,7 +754,7 @@ export function ExplorerView({
 
       {/* Addresses Tab (Etherscan-style Account Detail + Active Addresses List) */}
       {tab === "addresses" && (
-        <div style={{ display: "grid", gap: 16 }}>
+        <div id="exp-panel-addresses" role="tabpanel" aria-labelledby="exp-tab-addresses" style={{ display: "grid", gap: 16 }}>
           {selectedAddr && (
             <div className="upow-card" style={{ display: "grid", gap: 14 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
@@ -734,7 +765,7 @@ export function ExplorerView({
                   </button>
                   <Wallet size={18} style={{ color: "var(--accent-strong)", flex: "none" }} />
                   <span className="mono" style={{ fontSize: 12.5, overflowWrap: "anywhere" }}>{selectedAddr}</span>
-                  <button type="button" className="mm-chip-icon-btn" onClick={() => copy(selectedAddr, "Address")}>
+                  <button type="button" className="mm-chip-icon-btn" aria-label="Copy inspected address" onClick={() => copy(selectedAddr, "Address")}>
                     <Copy size={12} />
                   </button>
                 </div>
@@ -821,7 +852,11 @@ export function ExplorerView({
 
           <div className="upow-card" style={{ display: "grid", gap: 12 }}>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <label htmlFor="exp-addr-filter" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0,0,0,0)" }}>
+                Filter or paste address to inspect
+              </label>
               <input
+                id="exp-addr-filter"
                 className="upow-input mono"
                 style={{ flex: 1, minWidth: 220 }}
                 placeholder="Filter or paste any ut21... address to inspect"
@@ -876,7 +911,7 @@ export function ExplorerView({
 
       {/* Mempool Tab */}
       {tab === "mempool" && (
-        <div className="upow-card">
+        <div id="exp-panel-mempool" role="tabpanel" aria-labelledby="exp-tab-mempool" className="upow-card">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
             <strong style={{ fontSize: 14 }}>Pending Transactions ({mempool?.total ?? 0})</strong>
           </div>

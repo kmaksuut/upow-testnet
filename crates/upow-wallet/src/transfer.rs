@@ -292,6 +292,32 @@ pub struct MaxTransferEstimate {
     pub capped_by_tx_limit: bool,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SimulationContext {
+    pub expected_network: Option<String>,
+    pub expected_chain_id_hex: Option<String>,
+    pub tip_id_hex: Option<String>,
+    pub tip_height: Option<u64>,
+    pub state_version: Option<u64>,
+    pub live_evidence: bool,
+    #[serde(default)]
+    pub reserved_outpoints: Vec<(String, u32)>,
+}
+
+impl SimulationContext {
+    pub fn offline(plan: &UnsignedTransferPlan) -> Self {
+        Self {
+            expected_network: Some(plan.network.clone()),
+            expected_chain_id_hex: Some(plan.chain_id_hex.clone()),
+            tip_id_hex: None,
+            tip_height: Some(plan.spend_height.saturating_sub(1)),
+            state_version: None,
+            live_evidence: false,
+            reserved_outpoints: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimulationReport {
     pub eligible: bool,
@@ -304,8 +330,28 @@ pub struct SimulationReport {
     pub total_recipients_atomic: u64,
     pub change_atomic: u64,
     pub total_debit_atomic: u64,
+    #[serde(default)]
+    pub gross_outputs_atomic: u64,
+    #[serde(default)]
+    pub external_payments_atomic: u64,
+    #[serde(default)]
+    pub self_return_atomic: u64,
+    #[serde(default)]
+    pub immediate_available_after_atomic: u64,
     pub balance_before_atomic: u64,
     pub balance_after_atomic: u64,
+    #[serde(default)]
+    pub network: String,
+    #[serde(default)]
+    pub chain_id_hex: String,
+    #[serde(default)]
+    pub tip_id_hex: Option<String>,
+    #[serde(default)]
+    pub tip_height: Option<u64>,
+    #[serde(default)]
+    pub state_version: Option<u64>,
+    #[serde(default)]
+    pub live_evidence: bool,
     pub outputs_count: usize,
     pub inputs_count: usize,
     pub warnings: Vec<String>,
@@ -815,12 +861,106 @@ pub fn simulate_plan(
     policy_num: u64,
     policy_den: u64,
 ) -> SimulationReport {
+    let ctx = SimulationContext::offline(plan);
+    simulate_plan_with_context(plan, available_utxos, policy_num, policy_den, &ctx)
+}
+
+/// Zero-broadcast transaction simulation with full O14 1-to-1 input revalidation and O15
+/// net-vs-gross self-send balance accounting.
+pub fn simulate_plan_with_context(
+    plan: &UnsignedTransferPlan,
+    available_utxos: &[(OutPoint, UtxoRecord)],
+    policy_num: u64,
+    policy_den: u64,
+    ctx: &SimulationContext,
+) -> SimulationReport {
     let mut warnings = Vec::new();
     let mut blockers = Vec::new();
+
+    if let Some(ref exp_net) = ctx.expected_network {
+        if &plan.network != exp_net {
+            blockers.push(format!(
+                "Network mismatch: plan targets '{}', context expects '{}'.",
+                plan.network, exp_net
+            ));
+        }
+    }
+    if let Some(ref exp_cid) = ctx.expected_chain_id_hex {
+        if !plan.chain_id_hex.eq_ignore_ascii_case(exp_cid) {
+            blockers.push(format!(
+                "Chain ID mismatch: plan targets '{}', context expects '{}'.",
+                plan.chain_id_hex, exp_cid
+            ));
+        }
+    }
+
+    let utxo_map: HashMap<(String, u32), &UtxoRecord> = available_utxos
+        .iter()
+        .map(|(op, rec)| ((op.txid.to_hex().to_ascii_lowercase(), op.output_index), rec))
+        .collect();
+    let reserved_set: HashSet<(String, u32)> = ctx
+        .reserved_outpoints
+        .iter()
+        .map(|(t, i)| (t.to_ascii_lowercase(), *i))
+        .collect();
+
     let balance_before: u64 = available_utxos
         .iter()
         .filter(|(_, r)| is_utxo_mature(r, plan.spend_height))
         .fold(0u64, |a, (_, r)| a.saturating_add(r.amount));
+
+    // O14: exact 1-to-1 validation of every planned input against available UTXOs & reservations.
+    let mut seen_inputs: HashSet<(String, u32)> = HashSet::new();
+    let mut selected_in_sum: u128 = 0;
+    for inp in &plan.inputs {
+        let key = (inp.txid_hex.to_ascii_lowercase(), inp.output_index);
+        if !seen_inputs.insert(key.clone()) {
+            blockers.push(format!("Duplicate input outpoint {}:{}.", key.0, key.1));
+            continue;
+        }
+        if reserved_set.contains(&key) {
+            blockers.push(format!(
+                "Input outpoint {}:{} is already reserved by an active transaction.",
+                key.0, key.1
+            ));
+        }
+        match utxo_map.get(&key) {
+            None => {
+                blockers.push(format!(
+                    "Input outpoint {}:{} is missing, spent, or replaced at the current tip.",
+                    key.0, key.1
+                ));
+            }
+            Some(rec) => {
+                let rec_owner_hex = rec.owner.to_hex();
+                if !inp.owner_hex.eq_ignore_ascii_case(&rec_owner_hex) {
+                    blockers.push(format!(
+                        "Input outpoint {}:{} owner mismatch (plan={}, chain={}).",
+                        key.0, key.1, inp.owner_hex, rec_owner_hex
+                    ));
+                }
+                if inp.amount != rec.amount {
+                    blockers.push(format!(
+                        "Input outpoint {}:{} amount mismatch (plan={}, chain={}).",
+                        key.0, key.1, inp.amount, rec.amount
+                    ));
+                }
+                if inp.created_height != rec.created_height || inp.is_coinbase != rec.is_coinbase {
+                    blockers.push(format!(
+                        "Input outpoint {}:{} metadata mismatch vs live UTXO set.",
+                        key.0, key.1
+                    ));
+                }
+                if !is_utxo_mature(rec, plan.spend_height) {
+                    blockers.push(format!(
+                        "Coinbase input {}:{} is immature at spend height {}.",
+                        key.0, key.1, plan.spend_height
+                    ));
+                }
+            }
+        }
+        selected_in_sum = selected_in_sum.saturating_add(u128::from(inp.amount));
+    }
 
     let recs = match plan.effective_recipients() {
         Ok(r) => r,
@@ -856,16 +996,38 @@ pub fn simulate_plan(
     if sum_in > u128::from(MAX_AMOUNT) {
         blockers.push(format!("Total input amount exceeds MAX_AMOUNT ({MAX_AMOUNT})."));
     }
+
+    // O15: distinguish external payments vs self-return (self-sent recipient outputs + change).
+    let self_owner = plan.change_owner_hex.to_ascii_lowercase();
+    let mut external_payments: u128 = 0;
+    let mut self_return: u128 = u128::from(plan.change_amount);
+    for o in &recs {
+        if !self_owner.is_empty() && o.owner_hex.eq_ignore_ascii_case(&self_owner) {
+            self_return = self_return.saturating_add(u128::from(o.amount));
+        } else {
+            external_payments = external_payments.saturating_add(u128::from(o.amount));
+        }
+    }
+    let gross_outputs = sum_rec.saturating_add(u128::from(plan.change_amount));
+    let net_debit = external_payments
+        .saturating_add(u128::from(plan.fee))
+        .saturating_add(u128::from(plan.burn));
     let total_debit = sum_rec
         .saturating_add(u128::from(plan.fee))
         .saturating_add(u128::from(plan.burn));
+
     if plan.intent == PlanIntent::Burn {
         warnings.push("Protocol burn is irreversible once confirmed on chain.".into());
     }
     if plan.inputs.len() > 20 {
         warnings.push(format!("Uses {} inputs; higher fee due to larger transaction size.", plan.inputs.len()));
     }
-    let balance_after = balance_before.saturating_sub(total_debit.min(u128::from(u64::MAX)) as u64);
+    if !ctx.live_evidence {
+        warnings.push("Offline simulation: live tip UTXOs and fee policy were not queried.".into());
+    }
+    let balance_after = balance_before.saturating_sub(net_debit.min(u128::from(u64::MAX)) as u64);
+    let immediate_available_after =
+        balance_before.saturating_sub(selected_in_sum.min(u128::from(u64::MAX)) as u64);
 
     SimulationReport {
         eligible: blockers.is_empty(),
@@ -878,8 +1040,18 @@ pub fn simulate_plan(
         total_recipients_atomic: sum_rec.min(u128::from(u64::MAX)) as u64,
         change_atomic: plan.change_amount,
         total_debit_atomic: total_debit.min(u128::from(u64::MAX)) as u64,
+        gross_outputs_atomic: gross_outputs.min(u128::from(u64::MAX)) as u64,
+        external_payments_atomic: external_payments.min(u128::from(u64::MAX)) as u64,
+        self_return_atomic: self_return.min(u128::from(u64::MAX)) as u64,
+        immediate_available_after_atomic: immediate_available_after,
         balance_before_atomic: balance_before,
         balance_after_atomic: balance_after,
+        network: plan.network.clone(),
+        chain_id_hex: plan.chain_id_hex.clone(),
+        tip_id_hex: ctx.tip_id_hex.clone(),
+        tip_height: ctx.tip_height,
+        state_version: ctx.state_version,
+        live_evidence: ctx.live_evidence,
         outputs_count: out_count,
         inputs_count: plan.inputs.len(),
         warnings,
@@ -1387,5 +1559,73 @@ mod tests {
         assert_eq!(p128.change_amount, 0);
         let sim = simulate_plan(&p128, &coinbase_utxos, 1, FEE_QUANTUM_BYTES as u64);
         assert!(sim.eligible, "blockers: {:?}", sim.blockers);
+    }
+
+    #[test]
+    fn o14_and_o15_input_revalidation_and_self_send_net_balance() {
+        let (net, cid) = net_and_cid();
+        let alice = kp(11);
+        let alice_addr = encode_owner_address(net, &alice.owner()).unwrap();
+        let bob = kp(12);
+        let u10 = vec![utxo(42, 10 * COIN, alice.owner(), 1, false)];
+
+        // O15: 10 UPOW wallet sending 4 UPOW to self with 1 uni fee -> net balance after is 9.99999999 UPOW.
+        let self_plan = prepare_plan_v2(
+            net,
+            cid,
+            200,
+            &u10,
+            alice.owner(),
+            PlanIntent::Send,
+            &[(alice_addr, 4 * COIN)],
+            0,
+            None,
+            1,
+            FEE_QUANTUM_BYTES as u64,
+        )
+        .unwrap();
+        let ctx_live = SimulationContext {
+            expected_network: Some(net.hrp_str().to_string()),
+            expected_chain_id_hex: Some(cid.to_hex()),
+            tip_id_hex: Some("aa".repeat(48)),
+            tip_height: Some(199),
+            state_version: Some(77),
+            live_evidence: true,
+            reserved_outpoints: Vec::new(),
+        };
+        let sim_self = simulate_plan_with_context(&self_plan, &u10, 1, FEE_QUANTUM_BYTES as u64, &ctx_live);
+        assert!(sim_self.eligible, "blockers: {:?}", sim_self.blockers);
+        assert_eq!(sim_self.balance_before_atomic, 10 * COIN);
+        assert_eq!(sim_self.external_payments_atomic, 0);
+        assert_eq!(sim_self.self_return_atomic, 10 * COIN - 1);
+        assert_eq!(sim_self.gross_outputs_atomic, 10 * COIN - 1);
+        assert_eq!(sim_self.balance_after_atomic, 10 * COIN - 1);
+        assert_eq!(sim_self.immediate_available_after_atomic, 0);
+        assert_eq!(sim_self.state_version, Some(77));
+        assert!(sim_self.live_evidence);
+
+        // O14: missing input (empty UTXO set) MUST block simulation.
+        let sim_missing = simulate_plan_with_context(&self_plan, &[], 1, FEE_QUANTUM_BYTES as u64, &ctx_live);
+        assert!(!sim_missing.eligible);
+        assert!(sim_missing.blockers.iter().any(|b| b.contains("missing")));
+
+        // O14: reserved input MUST block simulation.
+        let mut ctx_res = ctx_live.clone();
+        ctx_res.reserved_outpoints.push((self_plan.inputs[0].txid_hex.clone(), self_plan.inputs[0].output_index));
+        let sim_reserved = simulate_plan_with_context(&self_plan, &u10, 1, FEE_QUANTUM_BYTES as u64, &ctx_res);
+        assert!(!sim_reserved.eligible);
+        assert!(sim_reserved.blockers.iter().any(|b| b.contains("reserved")));
+
+        // O14: replaced owner MUST block simulation.
+        let u_other_owner = vec![utxo(42, 10 * COIN, bob.owner(), 1, false)];
+        let sim_owner = simulate_plan_with_context(&self_plan, &u_other_owner, 1, FEE_QUANTUM_BYTES as u64, &ctx_live);
+        assert!(!sim_owner.eligible);
+        assert!(sim_owner.blockers.iter().any(|b| b.contains("owner mismatch")));
+
+        // O14: immature coinbase at spend_height MUST block simulation.
+        let u_immature = vec![utxo(42, 10 * COIN, alice.owner(), 180, true)];
+        let sim_imm = simulate_plan_with_context(&self_plan, &u_immature, 1, FEE_QUANTUM_BYTES as u64, &ctx_live);
+        assert!(!sim_imm.eligible);
+        assert!(sim_imm.blockers.iter().any(|b| b.contains("immature")));
     }
 }

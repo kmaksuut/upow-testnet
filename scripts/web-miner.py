@@ -24,7 +24,7 @@ FILES = {
     "/": (APP / "index.html", "text/html"),
     "/miner.js": (APP / "miner.js", "text/javascript"),
     "/worker.js": (APP / "worker.js", "text/javascript"),
-    "/style.css": (ROOT / "apps/explorer/style.css", "text/css"),
+    "/miner.css": (APP / "miner.css", "text/css"),
     "/miner.wasm": (APP / "target/wasm32-unknown-unknown/release/upow_web_miner.wasm", "application/wasm"),
 }
 

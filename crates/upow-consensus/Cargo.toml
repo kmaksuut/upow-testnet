@@ -12,7 +12,7 @@ public-testnet = ["upow-primitives/public-testnet"]
 
 [dependencies]
 upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
-upow-crypto = { version = "1.0.4", path = "../upow-crypto" }
+upow-crypto = { version = "1.0.8", path = "../upow-crypto", default-features = false }
 upow-pow = { version = "1.0.4", path = "../upow-pow" }
 sha3.workspace = true
 thiserror.workspace = true

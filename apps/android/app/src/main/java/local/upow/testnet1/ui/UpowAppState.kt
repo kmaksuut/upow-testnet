@@ -23,11 +23,13 @@ import local.upow.testnet1.data.NETWORK_LABEL
 import local.upow.testnet1.data.NetworkProfileInfo
 import local.upow.testnet1.data.PreparedOutputRow
 import local.upow.testnet1.data.PreparedTransferDraft
+import local.upow.testnet1.data.SpendReadinessDecision
 import local.upow.testnet1.data.TransferMode
 import local.upow.testnet1.data.TransferReceiptState
 import local.upow.testnet1.data.WalletAccountItem
 import local.upow.testnet1.data.WalletDataState
 import local.upow.testnet1.data.WatchOnlyStore
+import local.upow.testnet1.data.evaluateSpendReadiness
 import local.upow.testnet1.data.formatUpowAtomic
 import local.upow.testnet1.data.isAllowedGatewayUrl
 import local.upow.testnet1.data.mergeAndDeduplicateActivity
@@ -79,9 +81,13 @@ data class AppUiState(
     val isRefreshing: Boolean = false,
     val hasNewActivityCue: Boolean = false,
     val watchOnlyCount: Int = 0,
+    val journalError: String? = null,
 ) {
     val activeAccount: WalletAccountItem?
         get() = accounts.firstOrNull { it.id == activeAccountId }
+
+    val spendReadiness: SpendReadinessDecision
+        get() = evaluateSpendReadiness(activeAccount, balance, walletBusy)
 }
 
 /**
@@ -174,7 +180,7 @@ class UpowAppState(private val appContext: Context) {
     }.getOrNull()
 
     fun bootstrap() {
-        runCatching { WalletKeyProtector.reconcileOrphanedPending(appContext) }
+        // K07: Do NOT unconditionally wipe pending_* seals before loading Rust accounts.json!
         val prefs = activePrefs()
         val savedHide = prefs.getBoolean("hide_balances", false)
         val savedGw = prefs.getString("gateway_url", null)
@@ -183,7 +189,8 @@ class UpowAppState(private val appContext: Context) {
         } else {
             "https://${BuildConfig.GATEWAY_HOST}"
         }
-        _ui.update { it.copy(hideBalances = savedHide, gatewayUrl = gw) }
+        val jErr = runCatching { TxJournalStore.loadHealthError(appContext) }.getOrNull()
+        _ui.update { it.copy(hideBalances = savedHide, gatewayUrl = gw, journalError = jErr) }
         restorePilotProfile()
         loadAccounts(autoFillMining = true)
     }
@@ -232,16 +239,17 @@ class UpowAppState(private val appContext: Context) {
     }
 
     fun setTransferMode(mode: TransferMode) {
-        _ui.update { it.copy(transferMode = mode) }
+        _ui.update { it.copy(transferMode = mode, pendingDraft = null) }
     }
 
-    fun setSendRecipient(v: String) = _ui.update { it.copy(sendRecipient = v) }
-    fun setSendAmount(v: String) = _ui.update { it.copy(sendAmount = v) }
-    fun setBurnAmount(v: String) = _ui.update { it.copy(burnAmount = v) }
+    fun setSendRecipient(v: String) = _ui.update { it.copy(sendRecipient = v, pendingDraft = null) }
+    fun setSendAmount(v: String) = _ui.update { it.copy(sendAmount = v, pendingDraft = null) }
+    fun setBurnAmount(v: String) = _ui.update { it.copy(burnAmount = v, pendingDraft = null) }
 
     fun updateMultiRow(id: Int, address: String? = null, amount: String? = null) {
         _ui.update { s ->
             s.copy(
+                pendingDraft = null,
                 multiSendRows = s.multiSendRows.map { row ->
                     if (row.id == id) {
                         row.copy(
@@ -258,13 +266,13 @@ class UpowAppState(private val appContext: Context) {
 
     fun addMultiRow() {
         val id = nextMultiId++
-        _ui.update { it.copy(multiSendRows = it.multiSendRows + MultiSendRow(id)) }
+        _ui.update { it.copy(pendingDraft = null, multiSendRows = it.multiSendRows + MultiSendRow(id)) }
     }
 
     fun removeMultiRow(id: Int) {
         _ui.update { s ->
             if (s.multiSendRows.size <= 1) s
-            else s.copy(multiSendRows = s.multiSendRows.filterNot { it.id == id })
+            else s.copy(pendingDraft = null, multiSendRows = s.multiSendRows.filterNot { it.id == id })
         }
     }
 
@@ -287,6 +295,7 @@ class UpowAppState(private val appContext: Context) {
                 gatewaySubmitToken = submitTok.trim(),
                 gatewayWorkToken = workTok.trim(),
                 balance = BalanceBreakdown(),
+                pendingDraft = null,
             )
         }
         postMessage("Gateway updated.")
@@ -389,6 +398,9 @@ class UpowAppState(private val appContext: Context) {
         val nativeItems = buildList {
             for (i in 0 until nativeArr.length()) {
                 val a = nativeArr.getJSONObject(i)
+                val pendOp = if (a.has("pending_op_id") && !a.isNull("pending_op_id")) {
+                    a.optString("pending_op_id", "").ifBlank { null }
+                } else null
                 add(
                     WalletAccountItem(
                         id = a.optString("id"),
@@ -397,9 +409,34 @@ class UpowAppState(private val appContext: Context) {
                         ownerHex = a.optString("owner_hex"),
                         isWatchOnly = false,
                         createdAtUnix = a.optLong("created_at_unix", 0L),
+                        pendingOpId = pendOp,
                     ),
                 )
             }
+        }
+        // K07: Reconcile any staged pending_* seals ONLY against verified Rust pending_op_ids.
+        val referencedOps = nativeItems.mapNotNull { it.pendingOpId }.toSet()
+        runCatching {
+            WalletKeyProtector.reconcileOrphanedPending(
+                appContext,
+                referencedOpIds = referencedOps,
+                registryLoadedOk = true,
+            )
+        }
+        for (acct in nativeItems) {
+            val opId = acct.pendingOpId ?: continue
+            val dir = walletsDir().absolutePath
+            Thread {
+                runCatching {
+                    val pass = WalletKeyProtector.openPending(appContext, opId) ?: return@runCatching
+                    val reopen = JSONObject(UpowNative.nativeVerifyWalletReopen(dir, acct.id, pass))
+                    if (reopen.optBoolean("ok")) {
+                        WalletKeyProtector.bindAccount(appContext, WalletKeyProtector.pendingTagFor(opId), acct.id)
+                        UpowNative.nativeFinalizeWalletAccount(dir, acct.id, opId)
+                        mainHandler.post { loadAccounts(autoFillMining = false) }
+                    }
+                }
+            }.start()
         }
         val watchItems = WatchOnlyStore.list(appContext)
         val combined = nativeItems + watchItems
@@ -478,19 +515,32 @@ class UpowAppState(private val appContext: Context) {
         val dir = walletsDir().absolutePath
         Thread {
             val resRaw = runCatching {
-                val tag = WalletKeyProtector.createPendingTag()
+                val opId = WalletKeyProtector.createPendingOpId()
+                val tag = WalletKeyProtector.pendingTagFor(opId)
                 val pass = manualPass.ifEmpty {
                     WalletKeyProtector.generateAndSealPassphrase(appContext, tag)
                 }
-                val out = UpowNative.nativeCreateWalletAccount(dir, label.trim(), pass)
+                val out = UpowNative.nativeCreateWalletAccountWithOp(dir, label.trim(), pass, opId)
                 val parsed = JSONObject(out)
+                if (!parsed.optBoolean("ok")) {
+                    if (manualPass.isEmpty()) WalletKeyProtector.discardPending(appContext, tag)
+                    return@runCatching out
+                }
+                val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
+                if (cid.isEmpty()) {
+                    throw IllegalStateException("Created account missing ID; key seal preserved.")
+                }
+                // K07: Verify keystore re-opens before binding & finalizing.
+                val reopen = JSONObject(UpowNative.nativeVerifyWalletReopen(dir, cid, pass))
+                if (!reopen.optBoolean("ok")) {
+                    throw IllegalStateException(reopen.optString("error", "Wallet reopen verification failed."))
+                }
                 if (manualPass.isEmpty()) {
-                    if (parsed.optBoolean("ok")) {
-                        val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
-                        if (cid.isNotEmpty()) WalletKeyProtector.bindAccount(appContext, tag, cid)
-                    } else {
-                        WalletKeyProtector.discardPending(appContext, tag)
-                    }
+                    WalletKeyProtector.bindAccount(appContext, tag, cid)
+                }
+                val finalized = JSONObject(UpowNative.nativeFinalizeWalletAccount(dir, cid, opId))
+                if (!finalized.optBoolean("ok")) {
+                    throw IllegalStateException(finalized.optString("error", "Could not finalize wallet account."))
                 }
                 out
             }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "create failed").toString() }
@@ -804,6 +854,12 @@ class UpowAppState(private val appContext: Context) {
                         historyComplete = complete,
                         historyLoading = false,
                         isRefreshing = false,
+                        // K02: Invalidate pendingDraft whenever spend readiness is lost or tip moved.
+                        pendingDraft = if (parsed.stale || (it.pendingDraft != null && it.pendingDraft.tipId.isNotEmpty() && it.pendingDraft.tipId != tipId)) {
+                            null
+                        } else {
+                            it.pendingDraft
+                        },
                         hasNewActivityCue = grew || it.hasNewActivityCue,
                     )
                 }
@@ -814,7 +870,11 @@ class UpowAppState(private val appContext: Context) {
     fun fillMaxAmount() {
         val snap = _ui.value
         val acct = snap.activeAccount ?: return
-        if (acct.isWatchOnly) return
+        val readiness = evaluateSpendReadiness(acct, snap.balance, snap.walletBusy)
+        if (!readiness.ready) {
+            postMessage(readiness.userMessage)
+            return
+        }
         val base = snap.gatewayUrl.trim().trimEnd('/')
         if (!isAllowedGatewayUrl(base, BuildConfig.GATEWAY_HOSTS)) {
             postMessage("Invalid gateway URL.")
@@ -861,8 +921,9 @@ class UpowAppState(private val appContext: Context) {
     fun prepareTransfer() {
         val snap = _ui.value
         val acct = snap.activeAccount ?: return
-        if (acct.isWatchOnly) {
-            postMessage("Watch-only accounts cannot prepare signed transfers.")
+        val readiness = evaluateSpendReadiness(acct, snap.balance, snap.walletBusy)
+        if (!readiness.ready) {
+            postMessage(readiness.userMessage)
             return
         }
         val base = snap.gatewayUrl.trim().trimEnd('/')
@@ -967,6 +1028,7 @@ class UpowAppState(private val appContext: Context) {
                             totalDebitedAtomic = reply.optString("total_debited_atomic", "0"),
                             inputCount = reply.optInt("input_count", 0),
                             tipHeight = reply.optLong("tip_height", 0L),
+                            tipId = reply.optString("tip_id", ""),
                             sourceNodeId = reply.optString("source_node_id", "gateway"),
                         ),
                     )
@@ -988,6 +1050,12 @@ class UpowAppState(private val appContext: Context) {
         val acct = snap.activeAccount ?: return
         if (acct.id != draft.accountId || acct.isWatchOnly) {
             postMessage("Active account changed; review cancelled.")
+            dismissDraft()
+            return
+        }
+        val readiness = evaluateSpendReadiness(acct, snap.balance, snap.walletBusy)
+        if (!readiness.ready) {
+            postMessage(readiness.userMessage)
             dismissDraft()
             return
         }
@@ -1022,6 +1090,7 @@ class UpowAppState(private val appContext: Context) {
                 return@Thread
             }
             val txid = signed.getString("txid")
+            val witnessId = signed.optString("witness_id", "")
             val rawHex = signed.getString("raw_tx_hex")
             val rawBytes = hexToBytes(rawHex)
 
@@ -1037,45 +1106,95 @@ class UpowAppState(private val appContext: Context) {
                 }
             }
             val nowSec = System.currentTimeMillis() / 1000L
-            TxJournalStore.record(
-                appContext,
-                TxJournalStore.JournalEntry(
-                    chainId = EXPECTED_CHAIN_ID,
-                    accountId = acct.id,
-                    txid = txid,
-                    recipient = draft.recipientSummary,
-                    amountAtomic = draft.amountAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO,
-                    feeAtomic = draft.feeAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO,
-                    burnAtomic = draft.burnAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO,
-                    reservedOutpoints = reservedList,
-                    status = "queued",
-                    createdAtUnix = nowSec,
-                    updatedAtUnix = nowSec,
-                    confirmations = 0L,
-                    blockHeight = null,
-                    note = "signed_locally",
-                ),
-            )
-            val (code, respBody) = GatewayClient.postRawBytes(
+            val journalRecordRes = runCatching {
+                TxJournalStore.record(
+                    appContext,
+                    TxJournalStore.JournalEntry(
+                        chainId = EXPECTED_CHAIN_ID,
+                        accountId = acct.id,
+                        txid = txid,
+                        recipient = draft.recipientSummary,
+                        amountAtomic = draft.amountAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO,
+                        feeAtomic = draft.feeAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO,
+                        burnAtomic = draft.burnAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO,
+                        reservedOutpoints = reservedList,
+                        status = "queued",
+                        createdAtUnix = nowSec,
+                        updatedAtUnix = nowSec,
+                        confirmations = 0L,
+                        blockHeight = null,
+                        note = "signed_locally",
+                    ),
+                )
+            }
+            if (journalRecordRes.isFailure) {
+                val jErr = journalRecordRes.exceptionOrNull()?.message ?: "Journal write failed."
+                mainHandler.post {
+                    _ui.update { it.copy(walletBusy = false, journalError = jErr) }
+                    postMessage("Broadcast aborted: $jErr")
+                }
+                return@Thread
+            }
+            val submitResp = GatewayClient.postRawBytesWithHeaders(
                 "$base/api/tx/submit-signed",
                 rawBytes,
                 snap.gatewaySubmitToken,
             )
-            if (code in 200..299) {
-                TxJournalStore.updateStatus(appContext, EXPECTED_CHAIN_ID, acct.id, txid, "pending", note = "mempool_accepted")
+            val classified = runCatching {
+                JSONObject(
+                    UpowNative.nativeClassifySubmitReceipt(
+                        submitResp.statusCode,
+                        submitResp.retryAfterHeader.orEmpty(),
+                        submitResp.body,
+                        txid,
+                        witnessId,
+                        1,
+                    ),
+                )
+            }.getOrNull()
+            val outcomeObj = classified?.optJSONObject("outcome")
+            val outcomeKind = outcomeObj?.optString("outcome", "uncertain") ?: "uncertain"
+            val retryAfterSecs = if (outcomeObj != null && outcomeObj.has("retry_after_secs") && !outcomeObj.isNull("retry_after_secs")) {
+                outcomeObj.optLong("retry_after_secs")
             } else {
+                TxJournalStore.parseRetryAfterSecs(submitResp.retryAfterHeader)
+            }
+            val (journalStatus, receiptStatus, canRetry, msgText) = when (outcomeKind) {
+                "accepted" -> listOf("pending", "accepted", false, "Accepted by node mempool (verified AdmitReceipt).")
+                "already_known" -> listOf("pending", "accepted", false, "Transaction already known by node mempool.")
+                "rate_limited" -> listOf(
+                    "rate_limited",
+                    "rate_limited",
+                    true,
+                    "Rate limited (HTTP 429). Retry after ${retryAfterSecs ?: 5}s; inputs remain reserved.",
+                )
+                "explicit_rejected" -> listOf(
+                    "dropped",
+                    "failed",
+                    false,
+                    outcomeObj?.optString("message", "").orEmpty().ifBlank { "Rejected (HTTP ${submitResp.statusCode})." },
+                )
+                else -> listOf(
+                    "unknown",
+                    "unknown",
+                    true,
+                    outcomeObj?.optString("reason", "").orEmpty().ifBlank { "Outcome uncertain (HTTP ${submitResp.statusCode}); inputs remain reserved." },
+                )
+            }
+            runCatching {
                 TxJournalStore.updateStatus(
                     appContext,
                     EXPECTED_CHAIN_ID,
                     acct.id,
                     txid,
-                    if (code in 400..499) "dropped" else "unknown",
-                    note = "http_$code",
+                    journalStatus as String,
+                    note = outcomeKind,
+                    retryAfterSecs = retryAfterSecs,
                 )
             }
             mainHandler.post {
+                val accepted = receiptStatus == "accepted"
                 _ui.update { s ->
-                    val accepted = code in 200..299
                     s.copy(
                         walletBusy = false,
                         sendAmount = if (accepted) "" else s.sendAmount,
@@ -1084,16 +1203,18 @@ class UpowAppState(private val appContext: Context) {
                         latestReceipt = TransferReceiptState(
                             txid = txid,
                             intent = draft.intent,
-                            status = if (accepted) "accepted" else if (code in 400..499) "failed" else "unknown",
-                            httpCode = code,
-                            message = if (accepted) "Accepted by node mempool (0 confirmations)." else respBody.take(160).ifBlank { "HTTP $code" },
+                            status = receiptStatus as String,
+                            httpCode = submitResp.statusCode,
+                            message = msgText as String,
                             amount = draft.amount,
                             fee = draft.fee,
                             burn = draft.burn,
                             recipientSummary = draft.recipientSummary,
-                            canRetry = !accepted && code !in 400..499,
+                            canRetry = canRetry as Boolean,
                             rawHexForRetry = if (!accepted) rawHex else "",
                             accountId = acct.id,
+                            witnessId = witnessId,
+                            retryAfterSecs = retryAfterSecs,
                         ),
                     )
                 }
@@ -1106,28 +1227,66 @@ class UpowAppState(private val appContext: Context) {
         val snap = _ui.value
         val rec = snap.latestReceipt ?: return
         if (!rec.canRetry || rec.rawHexForRetry.isEmpty()) return
+        val readiness = evaluateSpendReadiness(snap.activeAccount, snap.balance, snap.walletBusy)
+        if (!readiness.ready) {
+            postMessage(readiness.userMessage)
+            return
+        }
         val base = snap.gatewayUrl.trim().trimEnd('/')
         if (!isAllowedGatewayUrl(base, BuildConfig.GATEWAY_HOSTS)) return
         _ui.update { it.copy(walletBusy = true) }
         Thread {
-            val (code, body) = GatewayClient.postRawBytes(
+            val submitResp = GatewayClient.postRawBytesWithHeaders(
                 "$base/api/tx/submit-signed",
                 hexToBytes(rec.rawHexForRetry),
                 snap.gatewaySubmitToken,
             )
-            if (code in 200..299) {
-                TxJournalStore.updateStatus(appContext, EXPECTED_CHAIN_ID, rec.accountId, rec.txid, "pending", note = "mempool_accepted_retry")
+            val classified = runCatching {
+                JSONObject(
+                    UpowNative.nativeClassifySubmitReceipt(
+                        submitResp.statusCode,
+                        submitResp.retryAfterHeader.orEmpty(),
+                        submitResp.body,
+                        rec.txid,
+                        rec.witnessId,
+                        1,
+                    ),
+                )
+            }.getOrNull()
+            val outcomeObj = classified?.optJSONObject("outcome")
+            val outcomeKind = outcomeObj?.optString("outcome", "uncertain") ?: "uncertain"
+            val retryAfterSecs = if (outcomeObj != null && outcomeObj.has("retry_after_secs") && !outcomeObj.isNull("retry_after_secs")) {
+                outcomeObj.optLong("retry_after_secs")
+            } else {
+                TxJournalStore.parseRetryAfterSecs(submitResp.retryAfterHeader)
+            }
+            val (jStatus, rStatus, canRetry, msgText) = when (outcomeKind) {
+                "accepted", "already_known" -> listOf("pending", "accepted", false, "Resubmitted and verified in mempool.")
+                "rate_limited" -> listOf("rate_limited", "rate_limited", true, "Rate limited (HTTP 429). Retry after ${retryAfterSecs ?: 5}s.")
+                "explicit_rejected" -> listOf("dropped", "failed", false, outcomeObj?.optString("message", "").orEmpty().ifBlank { "Rejected (HTTP ${submitResp.statusCode})." })
+                else -> listOf("unknown", "unknown", true, outcomeObj?.optString("reason", "").orEmpty().ifBlank { "Outcome uncertain (HTTP ${submitResp.statusCode})." })
+            }
+            runCatching {
+                TxJournalStore.updateStatus(
+                    appContext,
+                    EXPECTED_CHAIN_ID,
+                    rec.accountId,
+                    rec.txid,
+                    jStatus as String,
+                    note = "retry_$outcomeKind",
+                    retryAfterSecs = retryAfterSecs,
+                )
             }
             mainHandler.post {
                 _ui.update { s ->
-                    val accepted = code in 200..299
                     s.copy(
                         walletBusy = false,
                         latestReceipt = rec.copy(
-                            status = if (accepted) "accepted" else "unknown",
-                            httpCode = code,
-                            message = if (accepted) "Resubmitted and accepted in mempool." else body.take(160),
-                            canRetry = !accepted,
+                            status = rStatus as String,
+                            httpCode = submitResp.statusCode,
+                            message = msgText as String,
+                            canRetry = canRetry as Boolean,
+                            retryAfterSecs = retryAfterSecs,
                         ),
                     )
                 }
@@ -1190,32 +1349,44 @@ class UpowAppState(private val appContext: Context) {
         }
         _ui.update { it.copy(walletBusy = true) }
         Thread {
-            val tag = WalletKeyProtector.createPendingTag()
-            val effPass = localPass.ifEmpty {
-                runCatching { WalletKeyProtector.generateAndSealPassphrase(appContext, tag) }.getOrElse { "" }
-            }
-            val rawReply = if (effPass.isEmpty()) {
-                JSONObject().put("ok", false).put("error", "Could not initialize device keystore.").toString()
-            } else {
-                runCatching {
-                    UpowNative.nativeImportWalletRecovery(
-                        walletsDir().absolutePath,
-                        rawCodeOrJson.trim(),
-                        recoveryPass,
-                        label.trim(),
-                        effPass,
-                    )
-                }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "import failed").toString() }
-            }
-            val parsed = runCatching { JSONObject(rawReply) }.getOrNull()
-            if (localPass.isEmpty()) {
-                if (parsed?.optBoolean("ok") == true) {
-                    val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
-                    if (cid.isNotEmpty()) runCatching { WalletKeyProtector.bindAccount(appContext, tag, cid) }
-                } else {
-                    runCatching { WalletKeyProtector.discardPending(appContext, tag) }
+            val opId = WalletKeyProtector.createPendingOpId()
+            val tag = WalletKeyProtector.pendingTagFor(opId)
+            val rawReply = runCatching {
+                val effPass = localPass.ifEmpty {
+                    WalletKeyProtector.generateAndSealPassphrase(appContext, tag)
                 }
-            }
+                val out = UpowNative.nativeImportWalletRecoveryWithOp(
+                    walletsDir().absolutePath,
+                    rawCodeOrJson.trim(),
+                    recoveryPass,
+                    label.trim(),
+                    effPass,
+                    opId,
+                )
+                val parsed = JSONObject(out)
+                if (!parsed.optBoolean("ok")) {
+                    if (localPass.isEmpty()) WalletKeyProtector.discardPending(appContext, tag)
+                    return@runCatching out
+                }
+                val cid = parsed.optJSONObject("created")?.optString("id", "").orEmpty()
+                if (cid.isEmpty()) {
+                    throw IllegalStateException("Imported account missing ID; key seal preserved for recovery.")
+                }
+                // K07: Verify keystore reopen and propagate bindAccount() errors explicitly!
+                val reopen = JSONObject(UpowNative.nativeVerifyWalletReopen(walletsDir().absolutePath, cid, effPass))
+                if (!reopen.optBoolean("ok")) {
+                    throw IllegalStateException(reopen.optString("error", "Wallet reopen verification failed after import."))
+                }
+                if (localPass.isEmpty()) {
+                    WalletKeyProtector.bindAccount(appContext, tag, cid)
+                }
+                val finalized = JSONObject(UpowNative.nativeFinalizeWalletAccount(walletsDir().absolutePath, cid, opId))
+                if (!finalized.optBoolean("ok")) {
+                    throw IllegalStateException(finalized.optString("error", "Could not finalize imported account."))
+                }
+                out
+            }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "import failed").toString() }
+            val parsed = runCatching { JSONObject(rawReply) }.getOrNull()
             mainHandler.post {
                 createImportLock.set(false)
                 _ui.update { it.copy(walletBusy = false) }

@@ -11,6 +11,7 @@ pub mod contacts;
 pub mod journal;
 pub mod keystore;
 pub mod multisig;
+pub mod receipt;
 pub mod timelock;
 pub mod transfer;
 
@@ -40,7 +41,8 @@ pub use timelock::{TimelockDescriptor, TimelockEligibility};
 pub use transfer::{
     compute_balance, compute_max_plan, csv_safe_cell, effective_min_fee, export_history_csv,
     format_upow_atomic, framed_v1_tx_len, parse_upow_atomic, parse_upow_atomic_locale,
-    prepare_plan_v2, prepare_transfer_plan, sign_transfer_plan, simulate_plan, AmountLocale,
-    HistoryCsvRow, MaxTransferEstimate, PlanInput, PlanIntent, PlanOutput, SignedTransferPacket,
-    SimulationReport, TransferError, UnsignedTransferPlan, WalletBalance, PLAN_SCHEMA_VERSION_V2,
+    prepare_plan_v2, prepare_transfer_plan, sign_transfer_plan, simulate_plan,
+    simulate_plan_with_context, AmountLocale, HistoryCsvRow, MaxTransferEstimate, PlanInput,
+    PlanIntent, PlanOutput, SignedTransferPacket, SimulationContext, SimulationReport,
+    TransferError, UnsignedTransferPlan, WalletBalance, PLAN_SCHEMA_VERSION_V2,
 };

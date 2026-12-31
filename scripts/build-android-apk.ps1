@@ -1,13 +1,23 @@
+# U-PoW Android Build Script (O13 / PQ03)
+# Defaults to unsigned release APK validation only (-UnsignedValidation).
+# Automatic keystore generation has been removed: when -Sign is passed, the caller MUST
+# supply an existing owner-controlled keystore; missing credentials fail closed.
 param(
-    [string]$OutDir = (Join-Path $env:TEMP "upow-1.0.0\android"),
-    [string]$KeystoreDir = (Join-Path $env:LOCALAPPDATA "upow-testnet-signing"),
+    [string]$OutDir = (Join-Path $env:TEMP "upow-1.0.8\android"),
+    [ValidateSet("directTestnet", "playStore")]
+    [string]$Flavor = "directTestnet",
+    [switch]$Sign,
+    [string]$KeystorePath,
+    [string]$KeystorePassFile,
+    [string]$KeyAlias = "upow-testnet",
     [string]$SdkRoot = "$env:LOCALAPPDATA\Android\Sdk",
     [string]$NdkVersion = "27.1.12297006",
     [string]$BuildToolsVersion = "35.0.0",
     [string]$JavaHome = "C:\Program Files\Java\jdk-21",
     [string]$GatewayHost,
     [string]$PilotProfilePath,
-    [switch]$SkipDesktopCopy
+    [switch]$SkipDesktopCopy,
+    [switch]$Offline
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,15 +27,35 @@ $RustDir = Join-Path $AndroidDir "rust"
 $NdkBin = Join-Path $SdkRoot "ndk\$NdkVersion\toolchains\llvm\prebuilt\windows-x86_64\bin"
 $ApkSigner = Join-Path $SdkRoot "build-tools\$BuildToolsVersion\apksigner.bat"
 $ZipAlign = Join-Path $SdkRoot "build-tools\$BuildToolsVersion\zipalign.exe"
-$KeyTool = Join-Path $JavaHome "bin\keytool.exe"
 
-$gradleCandidates = @(Get-ChildItem "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.11.1-bin" -Filter "gradle.bat" -Recurse -ErrorAction SilentlyContinue)
-if ($gradleCandidates.Count -eq 0) { throw "Cached Gradle 8.11.1 not found under ~/.gradle/wrapper/dists" }
-$GradleBat = $gradleCandidates[0].FullName
+# Prefer repo Gradle wrapper; fall back to cached Gradle 8.11.1 only if wrapper JAR is absent.
+$WrapperBat = Join-Path $AndroidDir "gradlew.bat"
+$WrapperJar = Join-Path $AndroidDir "gradle\wrapper\gradle-wrapper.jar"
+if ((Test-Path -LiteralPath $WrapperBat) -and (Test-Path -LiteralPath $WrapperJar)) {
+    $GradleExe = $WrapperBat
+} else {
+    $gradleCandidates = @(Get-ChildItem "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.11.1-bin" -Filter "gradle.bat" -Recurse -ErrorAction SilentlyContinue)
+    if ($gradleCandidates.Count -eq 0) { throw "Neither Gradle wrapper JAR nor cached Gradle 8.11.1 found" }
+    $GradleExe = $gradleCandidates[0].FullName
+    Write-Warning "Using cached Gradle 8.11.1 ($GradleExe); gradle-wrapper.jar not present."
+}
 
-New-Item -ItemType Directory -Force -Path $OutDir, $KeystoreDir | Out-Null
-$GradleTask = "assembleRelease"
-$GradleArgs = @($GradleTask, '--no-daemon')
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+
+# Fail closed if signing was requested without an existing keystore and password file.
+if ($Sign) {
+    if (-not $KeystorePath -or -not (Test-Path -LiteralPath $KeystorePath)) {
+        throw "SIGNING_BLOCKED: -Sign requires an existing owner-controlled -KeystorePath. Automatic keystore generation is disabled."
+    }
+    if (-not $KeystorePassFile -or -not (Test-Path -LiteralPath $KeystorePassFile)) {
+        throw "SIGNING_BLOCKED: -Sign requires an existing -KeystorePassFile."
+    }
+}
+
+$FlavorCap = $Flavor.Substring(0, 1).ToUpperInvariant() + $Flavor.Substring(1)
+$GradleTask = "assemble${FlavorCap}Release"
+$GradleArgs = @($GradleTask, "--no-daemon")
+if ($Offline) { $GradleArgs += "--offline" }
 if ($GatewayHost) { $GradleArgs += "-PgatewayHost=$GatewayHost" }
 if ($PilotProfilePath) {
     $PilotProfilePath = (Resolve-Path -LiteralPath $PilotProfilePath).ProviderPath
@@ -40,7 +70,7 @@ if ($PilotProfilePath) {
     $GradleArgs += "-PupowPilotProfile=$PilotProfilePath"
 }
 
-# 1. Cross-compile Rust cdylib for arm64-v8a (minSdk 26)
+# 1. Cross-compile Rust cdylib for arm64-v8a (minSdk 26, 16 KiB ELF page alignment)
 $env:JAVA_HOME = $JavaHome
 $env:ANDROID_HOME = $SdkRoot
 $env:ANDROID_SDK_ROOT = $SdkRoot
@@ -59,62 +89,62 @@ $JniLibDir = Join-Path $AndroidDir "app\src\main\jniLibs\arm64-v8a"
 New-Item -ItemType Directory -Force -Path $JniLibDir | Out-Null
 Copy-Item -Force $SoSrc (Join-Path $JniLibDir "libupow_android.so")
 
-# 2. Build unsigned release APK via cached Gradle 8.11.1
-Write-Host "=== 2/4 Building Android release APK via Gradle 8.11.1 ==="
+# 2. Build unsigned release APK via Gradle
+Write-Host "=== 2/4 Building Android $Flavor unsigned release APK ==="
 "sdk.dir=$($SdkRoot.Replace('\','\\'))" | Set-Content -Path (Join-Path $AndroidDir "local.properties") -Encoding ASCII
 Push-Location $AndroidDir
 try {
-    & $GradleBat @GradleArgs
+    & $GradleExe @GradleArgs
     if ($LASTEXITCODE -ne 0) { throw "Gradle $GradleTask failed" }
 } finally {
     Pop-Location
 }
-$UnsignedApk = Join-Path $AndroidDir "app\build\outputs\apk\release\app-release-unsigned.apk"
-if (-not (Test-Path $UnsignedApk)) { throw "Missing unsigned APK at $UnsignedApk" }
+$UnsignedApk = Join-Path $AndroidDir "app\build\outputs\apk\$Flavor\release\app-$Flavor-release-unsigned.apk"
+if (-not (Test-Path -LiteralPath $UnsignedApk)) { throw "Missing unsigned APK at $UnsignedApk" }
 
-# 3. Align & sign with owner-controlled repo-external testnet keystore
-Write-Host "=== 3/4 Aligning & signing APK (external keystore) ==="
-$KsPath = Join-Path $KeystoreDir "upow-testnet.jks"
-$PassPath = Join-Path $KeystoreDir "upow-testnet.pass"
-if (-not (Test-Path $KsPath)) {
-    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-    $b = New-Object byte[] 24; $rng.GetBytes($b); $rng.Dispose()
-    $pass = -join ($b | ForEach-Object { $_.ToString("x2") })
-    [System.IO.File]::WriteAllText($PassPath, $pass, [System.Text.UTF8Encoding]::new($false))
-    & $KeyTool -genkeypair -v -keystore $KsPath -storetype JKS -alias upow-testnet `
-        -keyalg RSA -keysize 2048 -validity 3650 -storepass:file $PassPath -keypass:file $PassPath `
-        -dname "CN=U-PoW Testnet, O=UPOW" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
-}
+# 3. 16 KiB Zip-align (and optionally sign with explicitly provided external keystore)
 $GradleText = Get-Content -LiteralPath (Join-Path $AndroidDir "app\build.gradle.kts") -Raw
-$VersionName = if ($GradleText -match 'versionName\s*=\s*"([^"]+)"') { $matches[1] } else { "1.0.0" }
-$VersionCode = if ($GradleText -match 'versionCode\s*=\s*(\d+)') { [int]$matches[1] } else { 10000 }
-$ApkStem = "upow-android-$VersionName-arm64-v8a"
-$AlignedApk = Join-Path $OutDir "$ApkStem-aligned.apk"
-$SignedApk = Join-Path $OutDir "$ApkStem.apk"
-if (Test-Path $AlignedApk) { Remove-Item -Force $AlignedApk }
-if (Test-Path $SignedApk) { Remove-Item -Force $SignedApk }
+$VersionName = if ($GradleText -match 'versionName\s*=\s*"([^"]+)"') { $matches[1] } else { "1.0.8" }
+$VersionCode = if ($GradleText -match 'versionCode\s*=\s*(\d+)') { [int]$matches[1] } else { 10009 }
+$FlavorTag = if ($Flavor -eq "playStore") { "-play" } else { "" }
+$ApkStem = "upow-android-$VersionName$FlavorTag-arm64-v8a"
+$AlignedApk = Join-Path $OutDir "$ApkStem-unsigned-aligned.apk"
+if (Test-Path -LiteralPath $AlignedApk) { Remove-Item -Force $AlignedApk }
 
 & $ZipAlign -P 16 -f 4 $UnsignedApk $AlignedApk
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
-& $ApkSigner sign --ks $KsPath --ks-key-alias upow-testnet --ks-pass "file:$PassPath" --out $SignedApk $AlignedApk
-if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
-Remove-Item -Force $AlignedApk
+& $ZipAlign -c -P 16 4 $AlignedApk
+if ($LASTEXITCODE -ne 0) { throw "zipalign 16 KiB check failed" }
 
-$CertInfo = (& $ApkSigner verify --print-certs $SignedApk) -join "`n"
-if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
-$CertSha256 = if ($CertInfo -match "SHA-256 digest:\s*([0-9a-fA-F]+)") { $matches[1].ToLowerInvariant() } else { "unknown" }
+$CertSha256 = $null
+$SigningStatus = "unsigned_validation_only"
+if ($Sign) {
+    Write-Host "=== 3/4 Signing APK with provided external keystore ==="
+    $OutApk = Join-Path $OutDir "$ApkStem.apk"
+    if (Test-Path -LiteralPath $OutApk) { Remove-Item -Force $OutApk }
+    & $ApkSigner sign --ks $KeystorePath --ks-key-alias $KeyAlias --ks-pass "file:$KeystorePassFile" --out $OutApk $AlignedApk
+    if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
+    Remove-Item -Force $AlignedApk
+    $CertInfo = (& $ApkSigner verify --print-certs $OutApk) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
+    $CertSha256 = if ($CertInfo -match "SHA-256 digest:\s*([0-9a-fA-F]+)") { $matches[1].ToLowerInvariant() } else { "unknown" }
+    $SigningStatus = "externally_signed"
+} else {
+    Write-Host "=== 3/4 Unsigned validation mode (no keystore generated or used) ==="
+    $OutApk = $AlignedApk
+}
 
 # 4. Write APK manifest
 Write-Host "=== 4/4 Writing apk-manifest.json ==="
-$ApkBytes = (Get-Item $SignedApk).Length
-$ApkSha = (Get-FileHash -Algorithm SHA256 -Path $SignedApk).Hash.ToLowerInvariant()
+$ApkBytes = (Get-Item -LiteralPath $OutApk).Length
+$ApkSha256 = (Get-FileHash -Algorithm SHA256 -Path $OutApk).Hash.ToLowerInvariant()
+$ApkSha384 = (Get-FileHash -Algorithm SHA384 -Path $OutApk).Hash.ToLowerInvariant()
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $profileHash = $null
-$apkZip = [System.IO.Compression.ZipFile]::OpenRead($SignedApk)
+$apkZip = [System.IO.Compression.ZipFile]::OpenRead($OutApk)
 try {
     $nativeEntry = $apkZip.GetEntry('lib/arm64-v8a/libupow_android.so')
-    if (!$nativeEntry) { throw 'Signed APK is missing the Android Rust library.' }
+    if (!$nativeEntry) { throw 'APK is missing lib/arm64-v8a/libupow_android.so.' }
     $nativeStream = $nativeEntry.Open()
     try {
         $SoSha = (Get-FileHash -InputStream $nativeStream -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -127,7 +157,7 @@ try {
         $profileStream = $profileEntry.Open()
         try {
             $profileHash = (Get-FileHash -InputStream $profileStream -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($profileHash -ne (Get-FileHash -LiteralPath $PilotProfilePath).Hash) {
+            if ($profileHash -ne (Get-FileHash -LiteralPath $PilotProfilePath).Hash.ToLowerInvariant()) {
                 throw 'APK pilot profile differs from the requested profile.'
             }
         } finally {
@@ -138,17 +168,19 @@ try {
     $apkZip.Dispose()
 }
 $Commit = (git -C $RepoRoot rev-parse HEAD).Trim()
+$Dirty = [bool]((git -C $RepoRoot status --porcelain))
 
 $manifest = [ordered]@{
-    schema_version           = "upow-android-apk-manifest-v1"
+    schema_version           = "upow-android-apk-manifest-v2"
     generated_at_utc         = (Get-Date).ToUniversalTime().ToString("o")
     network_profile          = "UPOW-TESTNET-2"
-    flavor                   = "unified"
-    mining_enabled           = $true
-    signing_status           = "testnet_signature"
+    flavor                   = $Flavor
+    mining_enabled           = ($Flavor -eq "directTestnet")
+    self_update_enabled      = ($Flavor -eq "directTestnet")
+    signing_status           = $SigningStatus
     git_commit               = $Commit
-    git_dirty                = $true
-    app_id                   = "local.upow.testnet1"
+    git_dirty                = $Dirty
+    app_id                   = if ($Flavor -eq "playStore") { "local.upow.testnet1.play" } else { "local.upow.testnet1" }
     version_name             = $VersionName
     version_code             = $VersionCode
     abi                      = "arm64-v8a"
@@ -156,27 +188,15 @@ $manifest = [ordered]@{
     target_sdk               = 35
     compile_sdk              = 36
     ndk_version              = $NdkVersion
-    apk_file                 = (Split-Path -Leaf $SignedApk)
+    zipalign_16kb_verified   = $true
+    apk_file                 = (Split-Path -Leaf $OutApk)
     apk_bytes                = $ApkBytes
-    apk_sha256               = $ApkSha
+    apk_sha256               = $ApkSha256
+    apk_sha384               = $ApkSha384
     native_lib_sha256        = $SoSha
     bundled_profile_sha256   = $profileHash
     signing_cert_sha256      = $CertSha256
-    keystore_location        = "repo-external (%LOCALAPPDATA%\upow-testnet-signing\upow-testnet.jks)"
-    install_command          = "adb install -r $(Split-Path -Leaf $SignedApk)"
 }
-$MfPath = Join-Path $OutDir "apk-manifest.json"
+$MfPath = Join-Path $OutDir "apk-manifest-$Flavor.json"
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path $MfPath -Encoding UTF8
-Write-Host ("ANDROID_APK_PASS={0} bytes={1} sha256={2} cert={3}" -f $SignedApk, $ApkBytes, $ApkSha.Substring(0, 16), $CertSha256.Substring(0, 16))
-if (-not $SkipDesktopCopy) {
-    $DesktopDir = [Environment]::GetFolderPath("Desktop")
-    if ($DesktopDir -and (Test-Path -LiteralPath $DesktopDir)) {
-        $ResolvedOut = (Resolve-Path -LiteralPath $OutDir).ProviderPath.TrimEnd('\', '/')
-        $ResolvedDesktop = (Resolve-Path -LiteralPath $DesktopDir).ProviderPath.TrimEnd('\', '/')
-        if ($ResolvedOut -ine $ResolvedDesktop) {
-            $DesktopApk = Join-Path $DesktopDir (Split-Path -Leaf $SignedApk)
-            Copy-Item -LiteralPath $SignedApk -Destination $DesktopApk -Force
-            Write-Host ("DESKTOP_APK_COPY={0}" -f $DesktopApk)
-        }
-    }
-}
+Write-Host ("ANDROID_APK_PASS={0} flavor={1} status={2} bytes={3} sha256={4}" -f $OutApk, $Flavor, $SigningStatus, $ApkBytes, $ApkSha256.Substring(0, 16))

@@ -1,19 +1,69 @@
 //! Strict remote UTXO parsing, K14 reserved-outpoint exclusion, iterative exact fee calculation,
 //! and local ML-DSA-44 signing for Android (U-PoW 1.0.2).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use serde_json::{json, Value};
 use upow_consensus::{ChainManifest, UtxoRecord};
+use upow_crypto::agility::PolicyFloorState;
+use upow_crypto::release_manifest::{
+    commit_release_floor, verify_release_manifest, ReleaseVerifyRequest,
+};
 use upow_primitives::{Hash384, OutPoint, COINBASE_MATURITY};
+use upow_wallet::receipt::classify_submit_response;
 use upow_wallet::{
     compute_max_plan, decode_owner_address, encode_owner_address, format_upow_atomic,
     parse_upow_atomic, prepare_plan_v2, prepare_transfer_plan, sign_transfer_plan,
-    AddressNetwork, PlanIntent, TransferError, UnsignedTransferPlan, WalletKeystore,
+    simulate_plan_with_context, AddressNetwork, PlanIntent, SimulationContext, TransferError,
+    UnsignedTransferPlan, WalletKeystore,
 };
 
 use crate::{load_wallet_registry, AndroidWalletAccountMeta};
+
+/// K02: Fail-closed spend readiness gate enforced before preparing or signing transfers.
+pub struct SpendReadinessGate;
+
+impl SpendReadinessGate {
+    pub fn check_remote_bundle(payload: &Value) -> Result<(), String> {
+        if payload.get("stale").and_then(Value::as_bool) != Some(false) {
+            let reason = payload["stale_reason"].as_str().unwrap_or("stale_or_missing_freshness");
+            return Err(format!("Spending blocked: remote snapshot is stale ({reason})."));
+        }
+        if payload.get("spendable_status").and_then(Value::as_str) == Some("stale_read_only") {
+            return Err("Spending blocked: remote snapshot is marked read-only.".into());
+        }
+        if let Some(health) = payload.get("health").and_then(Value::as_object) {
+            if health.get("local_storage_health").and_then(Value::as_str) == Some("poisoned") {
+                return Err("Spending blocked: remote node storage is unhealthy.".into());
+            }
+            if health.get("read_ready").and_then(Value::as_bool) == Some(false) {
+                return Err("Spending blocked: remote node is not read-ready.".into());
+            }
+            if health.get("stale").and_then(Value::as_bool) == Some(true) {
+                let reason = health
+                    .get("stale_reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("health_stale");
+                return Err(format!("Spending blocked: node health is stale ({reason})."));
+            }
+            if health.get("tx_ready").and_then(Value::as_bool) != Some(true) {
+                return Err("Spending blocked: remote node is not ready to accept transactions.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn check_prepared_draft(prepared: &Value) -> Result<(), String> {
+        if prepared.get("stale").and_then(Value::as_bool) == Some(true) {
+            return Err("Signing blocked: transfer draft was built from a stale snapshot.".into());
+        }
+        if prepared.get("spend_readiness_ok").and_then(Value::as_bool) == Some(false) {
+            return Err("Signing blocked: spend readiness gate did not pass for this draft.".into());
+        }
+        Ok(())
+    }
+}
 
 fn account(dir: &Path, account_id: &str) -> Result<AndroidWalletAccountMeta, String> {
     load_wallet_registry(dir)?
@@ -81,6 +131,7 @@ pub fn prepare_remote_with_reserved(
 
     let payload: Value = serde_json::from_str(remote_utxos_json)
         .map_err(|e| format!("Invalid remote UTXO JSON: {e}"))?;
+    SpendReadinessGate::check_remote_bundle(&payload)?;
     let manifest = ChainManifest::active_network();
     if payload["chain_id"].as_str().map(|s| s.to_ascii_lowercase())
         != Some(manifest.chain_id.to_hex())
@@ -237,6 +288,8 @@ pub fn prepare_remote_with_reserved(
 
     Ok(json!({
         "ok": true,
+        "spend_readiness_ok": true,
+        "stale": false,
         "account_id": account_id,
         "source_node_id": payload["source_node_id"].as_str().unwrap_or("remote"),
         "source_kind": "trusted_remote_gateway",
@@ -282,6 +335,7 @@ fn parse_remote_utxo_bundle(
 
     let payload: Value = serde_json::from_str(remote_utxos_json)
         .map_err(|e| format!("Invalid remote UTXO JSON: {e}"))?;
+    SpendReadinessGate::check_remote_bundle(&payload)?;
     let manifest = ChainManifest::active_network();
     if payload["chain_id"].as_str().map(|s| s.to_ascii_lowercase())
         != Some(manifest.chain_id.to_hex())
@@ -473,6 +527,30 @@ pub fn prepare_remote_plan_v2(
         other => other.to_string(),
     })?;
 
+    let sim_reserved: Vec<(String, u32)> = parse_reserved_outpoints(reserved_outpoints_json)?
+        .into_iter()
+        .map(|(txid, vout)| (txid.to_hex(), vout))
+        .collect();
+    let sim_ctx = SimulationContext {
+        expected_network: Some(AddressNetwork::active().hrp_str().to_string()),
+        expected_chain_id_hex: Some(manifest.chain_id.to_hex()),
+        tip_id_hex: Some(bundle.tip_id.clone()),
+        tip_height: Some(bundle.tip_height),
+        state_version: bundle.state_version.as_u64(),
+        live_evidence: true,
+        reserved_outpoints: sim_reserved,
+    };
+    let sim = simulate_plan_with_context(
+        &plan,
+        &bundle.items,
+        bundle.fee_num,
+        bundle.fee_den,
+        &sim_ctx,
+    );
+    if !sim.eligible {
+        return Err(format!("Simulation blocked: {}", sim.blockers.join("; ")));
+    }
+
     let eff_outs = plan.effective_recipients().map_err(|e| e.to_string())?;
     let total_recipients: u64 = eff_outs.iter().try_fold(0u64, |acc, o| {
         acc.checked_add(o.amount).ok_or("Total recipients overflow.")
@@ -509,6 +587,8 @@ pub fn prepare_remote_plan_v2(
 
     Ok(json!({
         "ok": true,
+        "spend_readiness_ok": true,
+        "stale": false,
         "account_id": account_id,
         "intent": intent_label,
         "source_node_id": bundle.source_node_id,
@@ -517,6 +597,7 @@ pub fn prepare_remote_plan_v2(
         "tip_height": bundle.tip_height,
         "state_version": bundle.state_version,
         "plan": plan,
+        "simulation": sim,
         "outputs": outs_json,
         "amount": format_upow_atomic(total_recipients),
         "amount_atomic": total_recipients.to_string(),
@@ -580,6 +661,7 @@ pub fn sign_prepared(
     let home = Path::new(dir);
     let account = account(home, account_id)?;
     let prepared: Value = serde_json::from_str(preview).map_err(|e| e.to_string())?;
+    SpendReadinessGate::check_prepared_draft(&prepared)?;
     let plan: UnsignedTransferPlan =
         serde_json::from_value(prepared["plan"].clone()).map_err(|e| e.to_string())?;
     if prepared["account_id"].as_str() != Some(account_id)
@@ -615,6 +697,89 @@ pub fn sign_prepared(
     .to_string())
 }
 
+/// K03: Strict submit receipt classification via shared `upow_wallet::receipt`.
+pub fn classify_submit_receipt_json(
+    http_status: u16,
+    retry_after: &str,
+    body: &str,
+    expected_txid: &str,
+    expected_witness_id: &str,
+    is_gateway_wrapper: bool,
+) -> String {
+    let ra = retry_after.trim();
+    let outcome = classify_submit_response(
+        http_status,
+        if ra.is_empty() { None } else { Some(ra) },
+        body,
+        expected_txid,
+        expected_witness_id,
+        is_gateway_wrapper,
+    );
+    json!({
+        "ok": true,
+        "outcome": outcome,
+        "keeps_reservation": outcome.keeps_reservation(),
+    })
+    .to_string()
+}
+
+/// PQ03: Detached ML-DSA-87 release manifest verification via shared `upow_crypto::release_manifest`.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_release_manifest_json(
+    manifest_raw: &str,
+    signature_hex: &str,
+    pinned_roots_json: &str,
+    policy_floor_json: &str,
+    expected_network: &str,
+    expected_channel: &str,
+    expected_platform: &str,
+    expected_source_origin: &str,
+    now_unix: u64,
+    current_version: &str,
+) -> Result<String, String> {
+    let root_hex_map: BTreeMap<String, String> = serde_json::from_str(pinned_roots_json)
+        .map_err(|e| format!("Invalid pinned_roots_json: {e}"))?;
+    let mut pinned_roots: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for (k, v) in root_hex_map {
+        let bytes = hex::decode(v.trim())
+            .map_err(|e| format!("Invalid pinned root public key hex for '{k}': {e}"))?;
+        pinned_roots.insert(k, bytes);
+    }
+    let mut floor: PolicyFloorState = if policy_floor_json.trim().is_empty() {
+        PolicyFloorState::default()
+    } else {
+        serde_json::from_str(policy_floor_json)
+            .map_err(|e| format!("Invalid policy_floor_json: {e}"))?
+    };
+    let req = ReleaseVerifyRequest {
+        expected_network: expected_network.trim(),
+        expected_channel: expected_channel.trim(),
+        expected_platform: expected_platform.trim(),
+        expected_source_origin: expected_source_origin.trim(),
+        now_unix,
+        current_version: if current_version.trim().is_empty() {
+            None
+        } else {
+            Some(current_version.trim())
+        },
+    };
+    let manifest = verify_release_manifest(
+        manifest_raw.as_bytes(),
+        signature_hex,
+        &pinned_roots,
+        &mut floor,
+        &req,
+    )
+    .map_err(|e| e.to_string())?;
+    commit_release_floor(&mut floor, &manifest, now_unix);
+    Ok(json!({
+        "ok": true,
+        "manifest": manifest,
+        "updated_floor": floor,
+    })
+    .to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,9 +803,24 @@ mod tests {
             "owner_hex": owner_hex,
             "tip_id": manifest.genesis_id.to_hex(),
             "tip_height": 200,
+            "stale": false,
+            "health": { "read_ready": true, "tx_ready": true, "stale": false, "local_storage_health": "healthy" },
             "utxos": [{ "txid": txid, "vout": 0, "amount_atomic": "100000000", "created_height": 1 }],
         });
         assert!(prepare_remote(dir, id, &bad.to_string(), addr, "0.5").is_err());
+
+        // Stale or unhealthy bundle must fail K02 SpendReadinessGate
+        let stale_bundle = json!({
+            "chain_id": manifest.chain_id.to_hex(),
+            "genesis_id": manifest.genesis_id.to_hex(),
+            "owner_hex": owner_hex,
+            "tip_id": manifest.genesis_id.to_hex(),
+            "tip_height": 200,
+            "stale": true,
+            "stale_reason": "no_peers",
+            "utxos": [{ "txid": txid, "vout": 0, "amount_atomic": "100000000", "created_height": 1, "is_coinbase": true }],
+        });
+        assert!(prepare_remote(dir, id, &stale_bundle.to_string(), addr, "0.5").unwrap_err().contains("stale"));
 
         // Valid UTXO excluded by K14 reserved_outpoints_json reports locked balance clearly
         let good = json!({
@@ -649,6 +829,8 @@ mod tests {
             "owner_hex": owner_hex,
             "tip_id": manifest.genesis_id.to_hex(),
             "tip_height": 200,
+            "stale": false,
+            "health": { "read_ready": true, "tx_ready": true, "stale": false, "local_storage_health": "healthy" },
             "utxos": [{ "txid": txid, "vout": 0, "amount_atomic": "100000000", "created_height": 1, "is_coinbase": true }],
         });
         let ok = prepare_remote_with_reserved(dir, id, &good.to_string(), addr, "0.5", "[]").unwrap();
@@ -686,6 +868,8 @@ mod tests {
             "owner_hex": owner_hex,
             "tip_id": manifest.genesis_id.to_hex(),
             "tip_height": 300,
+            "stale": false,
+            "health": { "read_ready": true, "tx_ready": true, "stale": false, "local_storage_health": "healthy" },
             "utxos": [{ "txid": txid, "vout": 0, "amount_atomic": "500000000", "created_height": 1, "is_coinbase": true }],
         })
         .to_string();
@@ -727,5 +911,92 @@ mod tests {
                 .unwrap();
         assert_eq!(mx["ok"], true);
         assert!(mx["max_amount_atomic"].as_str().unwrap().parse::<u64>().unwrap() > 499_000_000);
+    }
+
+    #[test]
+    fn k03_receipt_classifier_and_pq03_manifest_verifier_bridges() {
+        let tid = "11".repeat(48);
+        let wid = "22".repeat(48);
+        let r429: Value = serde_json::from_str(&classify_submit_receipt_json(
+            429,
+            "9",
+            r#"{"error":"rate_limited"}"#,
+            &tid,
+            &wid,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(r429["outcome"]["outcome"], "rate_limited");
+        assert_eq!(r429["outcome"]["retry_after_secs"], 9);
+        assert_eq!(r429["keeps_reservation"], true);
+
+        let r504: Value = serde_json::from_str(&classify_submit_receipt_json(
+            504, "", "timeout", &tid, &wid, true,
+        ))
+        .unwrap();
+        assert_eq!(r504["outcome"]["outcome"], "uncertain");
+        assert_eq!(r504["keeps_reservation"], true);
+
+        let kp = upow_crypto::mldsa87::MlDsa87KeyPair::generate().unwrap();
+        let manifest = upow_crypto::release_manifest::ReleaseManifestV1 {
+            schema_version: 1,
+            profile_id: upow_crypto::agility::PROFILE_RELEASE_MANIFEST_MLDSA87_SHA384_V1.into(),
+            network: "UPOW-TESTNET-2".into(),
+            channel: "beta".into(),
+            platform: "android-arm64".into(),
+            version: "1.0.8".into(),
+            release_sequence: 12,
+            key_id: kp.pk.key_id_hex(),
+            issued_at_unix: 1000,
+            expires_at_unix: 5000,
+            digest_algorithm: upow_crypto::release_manifest::DIGEST_ALG_SHA384.into(),
+            trusted_source_origin: "https://github.com/kmaksuut/upow-testnet".into(),
+            artifacts: vec![upow_crypto::release_manifest::ReleaseArtifactEntry {
+                name: "upow-android-1.0.8-arm64-v8a.apk".into(),
+                role: upow_crypto::release_manifest::ReleaseArtifactRole::Apk,
+                url: "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.8/upow-android-1.0.8-arm64-v8a.apk".into(),
+                byte_size: 1234,
+                sha384_hex: "aa".repeat(48),
+                sha256_hex: None,
+                android_package_id: Some("local.upow.testnet1".into()),
+                android_version_code: Some(10009),
+                android_abi: Some("arm64-v8a".into()),
+                android_signer_sha256_lineage: None,
+            }],
+        };
+        let raw = serde_json::to_string(&manifest).unwrap();
+        let sig = upow_crypto::release_manifest::sign_manifest_bytes(raw.as_bytes(), &kp).unwrap();
+        let roots = json!({ kp.pk.key_id_hex(): hex::encode(kp.pk.as_bytes()) }).to_string();
+        let ok: Value = serde_json::from_str(
+            &verify_release_manifest_json(
+                &raw,
+                &sig,
+                &roots,
+                "",
+                "UPOW-TESTNET-2",
+                "beta",
+                "android-arm64",
+                "https://github.com/kmaksuut/upow-testnet",
+                2000,
+                "1.0.7",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["manifest"]["version"], "1.0.8");
+        assert!(verify_release_manifest_json(
+            &raw,
+            "00",
+            &roots,
+            "",
+            "UPOW-TESTNET-2",
+            "beta",
+            "android-arm64",
+            "https://github.com/kmaksuut/upow-testnet",
+            2000,
+            "1.0.7",
+        )
+        .is_err());
     }
 }

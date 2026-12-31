@@ -1,17 +1,23 @@
-//! Encrypted Noise_XX Stratum v2 + VarDiff server and client backed by `P2PoolEngine`.
+//! Post-quantum TLS 1.3 Stratum v2 + VarDiff server and client backed by durable `P2PoolEngine`.
 //!
-//! Security & scalability guarantees:
-//! - Encrypted end-to-end with `Noise_XX_25519_ChaChaPoly_SHA256` from `upow-net`.
-//! - Full-duplex `NoiseReader` / `NoiseWriter` split so instant `NewJob { clean_jobs: true }`
-//!   push notifications never cancel an in-flight `recv_app_frame`.
-//! - Single shared `Arc<Block>` template per epoch across all connected workers (`<= max_workers`),
-//!   assigning disjoint nonce spans from a single randomized `AtomicU64` cursor with wrap guard.
-//! - Dedicated single `128 MiB` `ConsensusPowScratch` pool verifier (never blocks sync PoW worker
-//!   and never holds `P2PoolEngine` mutex while executing Argon2d).
-//! - Automatic per-worker `VarDiff` scaling using overflow-safe `U512` arithmetic.
+//! Security & scalability guarantees (PQ01, PQ02, K08, O17, O18, O19):
+//! - Encrypted end-to-end with `PqTlsTransport` (TLS 1.3 + `SecP384r1MLKEM1024` + mutual `ML-DSA-87`).
+//! - ALPN binds `stratum` service, protocol version, chain ID, and genesis ID (no cross-service mixing).
+//! - Persisted pool identity (`pool-identity-v2.json`) and optional client peer pin (`PeerAuthPolicy`).
+//! - K08: durable atomic PPLNS state (`p2pool-state-v1.json`) restored BEFORE advertising ready or
+//!   issuing jobs; shares are durably persisted off the async hot path BEFORE sending `ShareAck`.
+//! - O17: `rebuild_shared_template` uses `template_weight_pairs_for_reward` (honoring
+//!   `min_payout_atomic` with `DustPayoutPolicy::HoldAndCarryForward`).
+//! - O18: every issued `NewJob` carries an immutable `IssuedJobRecord` (`job_id`, `epoch`,
+//!   `nonce_start..nonce_end`, `share_target`, `expires_at_unix`); submissions validate strictly
+//!   against the job's immutable target; rate-limit keys by IP (not ephemeral session ID);
+//!   client checks `Subscribed.chain_id_hex` and tracks submitted/accepted/rejected/unresolved.
+//! - O19: all worker tasks are tracked in a `JoinSet` and cancelled/drained under a bounded deadline
+//!   on `RunningStratumServer::shutdown`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -19,18 +25,27 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
+use tokio::task::JoinSet;
 use upow_consensus::ChainManifest;
-use upow_net::{NodeIdentity, NoiseTransport, MAX_APP_FRAME_BYTES};
+use upow_net::{
+    NodeIdentity, PeerAuthPolicy, PqTlsTransport, PqTlsWriter, TransportBindContext,
+    MAX_APP_FRAME_BYTES,
+};
 use upow_pow::{evaluate_consensus_header_pow, ConsensusPowScratch};
 use upow_primitives::{Block, BlockHeader, Hash384, Target256, U512};
 
 use crate::node::NodeHandle;
-use crate::p2pool::{clamp_target_between, P2PoolConfig, P2PoolEngine, P2PoolStats, ShareAdmitResult};
+use crate::p2pool::{
+    clamp_target_between, LoadOutcome, P2PoolConfig, P2PoolEngine, P2PoolStats,
+    PersistedP2PoolState, ShareAdmitResult,
+};
 
 pub const STRATUM_PROTOCOL_VERSION: u16 = 2;
 const MAX_STRATUM_MSG_BYTES: usize = 32 * 1024;
 const WORKER_READ_TIMEOUT: Duration = Duration::from_secs(120);
+const SHUTDOWN_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+const PERSIST_QUEUE_CAP: usize = 256;
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -54,6 +69,10 @@ pub struct StratumServerConfig {
     pub job_lease_secs: u64,
     pub max_workers: usize,
     pub p2pool: P2PoolConfig,
+    /// Optional path for persistent `pool-identity-v2.json`. When `None`, uses ephemeral identity.
+    pub identity_path: Option<PathBuf>,
+    /// Optional path for durable `p2pool-state-v1.json` (K08).
+    pub state_path: Option<PathBuf>,
 }
 
 impl StratumServerConfig {
@@ -66,6 +85,8 @@ impl StratumServerConfig {
             job_lease_secs: 90,
             max_workers: 256,
             p2pool: P2PoolConfig::default(),
+            identity_path: None,
+            state_path: None,
         }
     }
 }
@@ -181,10 +202,8 @@ impl VarDiffState {
         let avg = elapsed_secs / ((self.recent_share_times.len() - 1) as f64);
         let goal = self.target_share_secs as f64;
         let next = if avg < goal * 0.5 {
-            // Too fast -> halve target (2x harder)
             scale_target(self.share_target, 1, 2, min_network_target, max_share_target)
         } else if avg > goal * 2.0 {
-            // Too slow -> double target (2x easier)
             scale_target(self.share_target, 2, 1, min_network_target, max_share_target)
         } else {
             return None;
@@ -198,6 +217,16 @@ impl VarDiffState {
             None
         }
     }
+}
+
+/// Immutable job assignment bound to a single `job_id` (O18).
+#[derive(Clone)]
+struct IssuedJobRecord {
+    tpl: Arc<SharedEpochTemplate>,
+    nonce_start: u64,
+    nonce_count: u64,
+    share_target: Target256,
+    expires_at_unix: u64,
 }
 
 struct SharedEpochTemplate {
@@ -229,6 +258,11 @@ impl SharedEpochTemplate {
     }
 }
 
+struct PersistCmd {
+    state: PersistedP2PoolState,
+    reply: oneshot::Sender<Result<(), String>>,
+}
+
 struct PoolShared {
     node: NodeHandle,
     cfg: StratumServerConfig,
@@ -237,24 +271,70 @@ struct PoolShared {
     pool_scratch: Arc<Mutex<ConsensusPowScratch>>,
     template: Mutex<Option<Arc<SharedEpochTemplate>>>,
     job_watch: watch::Sender<u64>,
+    shutdown_tx: watch::Sender<bool>,
     worker_count: AtomicUsize,
+    persist_tx: Option<mpsc::Sender<PersistCmd>>,
+    pool_ready: AtomicBool,
+}
+
+impl PoolShared {
+    async fn persist_state_if_configured(&self, state: PersistedP2PoolState) -> Result<(), String> {
+        let Some(ref tx) = self.persist_tx else {
+            return Ok(());
+        };
+        let (rtx, rrx) = oneshot::channel();
+        tx.send(PersistCmd { state, reply: rtx })
+            .await
+            .map_err(|_| "pool persistence worker stopped".to_string())?;
+        rrx.await
+            .map_err(|_| "pool persistence reply dropped".to_string())?
+    }
 }
 
 async fn rebuild_shared_template(shared: &Arc<PoolShared>) -> Result<Arc<SharedEpochTemplate>, String> {
+    if !shared.pool_ready.load(Ordering::SeqCst) {
+        return Err("pool is not ready (recovery incomplete)".into());
+    }
+    let epoch = shared.node.current_mining_epoch();
+    // Estimate base reward using current template reward if available, else block subsidy at tip+1.
+    let est_height = shared
+        .node
+        .status()
+        .await
+        .ok()
+        .map(|s| s.active_tip.height.saturating_add(1))
+        .unwrap_or(1);
+    let est_subsidy = upow_consensus::monetary::block_subsidy(est_height);
     let payouts = {
         let eng = shared.p2pool.lock().unwrap_or_else(|e| e.into_inner());
-        eng.pplns_weight_pairs(shared.cfg.fallback_payout_owner)
+        eng.template_weight_pairs_for_reward(est_subsidy, shared.cfg.fallback_payout_owner)
     };
-    let epoch = shared.node.current_mining_epoch();
-    let (blk, exp_target, _tx_count, _fees) = shared
+    let (blk, exp_target, _tx_count, fees) = shared
         .node
-        .build_mining_template_with_payouts_cmd(payouts)
+        .build_mining_template_with_payouts_cmd(payouts.clone())
         .await
         .map_err(|e| e.to_string())?;
+    // If included fees shifted total reward across a threshold boundary, rebuild once with exact reward (O17).
+    let exact_reward = upow_consensus::monetary::block_subsidy(blk.header.height).saturating_add(fees);
+    let exact_payouts = {
+        let eng = shared.p2pool.lock().unwrap_or_else(|e| e.into_inner());
+        eng.template_weight_pairs_for_reward(exact_reward, shared.cfg.fallback_payout_owner)
+    };
+    let (final_blk, final_target) = if exact_payouts != payouts {
+        let (b2, t2, _, _) = shared
+            .node
+            .build_mining_template_with_payouts_cmd(exact_payouts)
+            .await
+            .map_err(|e| e.to_string())?;
+        (b2, t2)
+    } else {
+        (blk, exp_target)
+    };
+
     let tpl = Arc::new(SharedEpochTemplate {
         job_id: random_hex_id(),
-        block: Arc::new(blk),
-        expected_target: exp_target,
+        block: Arc::new(final_blk),
+        expected_target: final_target,
         mining_epoch: epoch,
         expires_at_unix: unix_now().saturating_add(shared.cfg.job_lease_secs.max(10)),
         nonce_cursor: AtomicU64::new(rand::rngs::OsRng.next_u64()),
@@ -265,15 +345,21 @@ async fn rebuild_shared_template(shared: &Arc<PoolShared>) -> Result<Arc<SharedE
 }
 
 pub struct RunningStratumServer {
-    bind_addr: SocketAddr,
+    local_addr: SocketAddr,
     shared: Arc<PoolShared>,
     accept_task: tokio::task::JoinHandle<()>,
     epoch_task: tokio::task::JoinHandle<()>,
+    persist_task: Option<std::thread::JoinHandle<()>>,
+    worker_join_rx: Arc<tokio::sync::Mutex<JoinSet<()>>>,
 }
 
 impl RunningStratumServer {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
     pub fn bind_addr(&self) -> SocketAddr {
-        self.bind_addr
+        self.local_addr
     }
 
     pub fn stats(&self) -> P2PoolStats {
@@ -284,15 +370,39 @@ impl RunningStratumServer {
             .stats()
     }
 
-    pub fn worker_count(&self) -> usize {
+    pub fn active_workers(&self) -> usize {
         self.shared.worker_count.load(Ordering::Relaxed)
     }
 
-    pub async fn shutdown(self) {
+    pub fn is_ready(&self) -> bool {
+        self.shared.pool_ready.load(Ordering::SeqCst)
+    }
+
+    /// Gracefully drains all Stratum worker tasks and persistence worker under a bounded deadline (O19).
+    pub async fn shutdown(mut self) {
+        self.shared.pool_ready.store(false, Ordering::SeqCst);
+        let _ = self.shared.shutdown_tx.send(true);
         self.accept_task.abort();
         self.epoch_task.abort();
         let _ = self.accept_task.await;
         let _ = self.epoch_task.await;
+
+        let drain_res = tokio::time::timeout(SHUTDOWN_DRAIN_DEADLINE, async {
+            let mut set = self.worker_join_rx.lock().await;
+            while set.join_next().await.is_some() {}
+        })
+        .await;
+        if drain_res.is_err() {
+            let mut set = self.worker_join_rx.lock().await;
+            set.abort_all();
+            while set.join_next().await.is_some() {}
+        }
+
+        // Ensure no pending persistence command is left unprocessed.
+        drop(self.shared);
+        if let Some(h) = self.persist_task.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -300,42 +410,102 @@ pub async fn start_stratum_server(
     node: NodeHandle,
     cfg: StratumServerConfig,
 ) -> Result<RunningStratumServer, String> {
+    let manifest = ChainManifest::active_network();
+
+    // K08: restore & reconcile durable PPLNS state BEFORE binding, advertising ready, or issuing jobs.
+    let mut engine = P2PoolEngine::new(cfg.p2pool.clone());
+    let persist_task_and_tx = if let Some(ref state_path) = cfg.state_path {
+        match P2PoolEngine::load_state_file(
+            state_path,
+            manifest.chain_id,
+            manifest.genesis_id,
+            &cfg.p2pool.pool_id,
+        ) {
+            Ok(LoadOutcome::Fresh) => {}
+            Ok(LoadOutcome::Restored(st)) => {
+                engine
+                    .restore_from_state(st)
+                    .map_err(|e| format!("pool state restore failed: {e}"))?;
+            }
+            Err(e) => {
+                // Fail closed: NEVER silently fall back to empty pool on corrupt/incompatible state.
+                return Err(format!("pool recovery failed (refusing to start): {e}"));
+            }
+        }
+        let (tx, mut rx) = mpsc::channel::<PersistCmd>(PERSIST_QUEUE_CAP);
+        let path_owned = state_path.clone();
+        let jh = std::thread::Builder::new()
+            .name("upow-p2pool-persist".into())
+            .spawn(move || {
+                while let Some(cmd) = rx.blocking_recv() {
+                    let res = P2PoolEngine::write_state_atomic(&path_owned, &cmd.state)
+                        .map_err(|e| e.to_string());
+                    let _ = cmd.reply.send(res);
+                }
+            })
+            .map_err(|e| format!("spawn pool persist worker failed: {e}"))?;
+        Some((tx, jh))
+    } else {
+        None
+    };
+
+    let identity = match cfg.identity_path {
+        Some(ref path) => Arc::new(
+            NodeIdentity::load_or_enroll(path)
+                .map_err(|e| format!("pool identity load/enroll failed: {e}"))?,
+        ),
+        None => Arc::new(
+            NodeIdentity::generate().map_err(|e| format!("pool identity generate failed: {e}"))?,
+        ),
+    };
+
+    let scratch = ConsensusPowScratch::try_new_pilot()
+        .map_err(|e| format!("pool 128 MiB scratch alloc failed: {e}"))?;
     let listener = TcpListener::bind(cfg.bind_addr)
         .await
         .map_err(|e| format!("stratum bind {}: {e}", cfg.bind_addr))?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let scratch = ConsensusPowScratch::try_new_pilot()
-        .map_err(|e| format!("pool 128 MiB scratch alloc failed: {e}"))?;
-    let identity = Arc::new(
-        NodeIdentity::generate().map_err(|e| format!("noise identity generate failed: {e}"))?,
-    );
+
     let (job_watch, _) = watch::channel(0u64);
+    let (shutdown_tx, _) = watch::channel(false);
     let max_workers = cfg.max_workers.clamp(1, 2_048);
+
+    let (persist_tx, persist_task) = match persist_task_and_tx {
+        Some((tx, jh)) => (Some(tx), Some(jh)),
+        None => (None, None),
+    };
 
     let shared = Arc::new(PoolShared {
         node: node.clone(),
-        manifest: ChainManifest::active_network(),
-        p2pool: Mutex::new(P2PoolEngine::new(cfg.p2pool.clone())),
+        manifest,
+        p2pool: Mutex::new(engine),
         pool_scratch: Arc::new(Mutex::new(scratch)),
         template: Mutex::new(None),
         job_watch,
+        shutdown_tx,
         worker_count: AtomicUsize::new(0),
+        persist_tx,
+        pool_ready: AtomicBool::new(true),
         cfg,
     });
 
-    // Build initial template immediately if node is ready (retry cleanly on epoch ticks otherwise).
+    // Build initial template after state restoration completes.
     let _ = rebuild_shared_template(&shared).await;
 
     let epoch_shared = Arc::clone(&shared);
     let epoch_task = tokio::spawn(async move {
         let mut rx = epoch_shared.node.subscribe_mining_epoch();
+        let mut shut_rx = epoch_shared.shutdown_tx.subscribe();
         let mut last_epoch = *rx.borrow();
         loop {
             tokio::select! {
-                changed = rx.changed() => {
-                    if changed.is_err() {
+                _ = shut_rx.changed() => {
+                    if *shut_rx.borrow() {
                         break;
                     }
+                }
+                changed = rx.changed() => {
+                    if changed.is_err() { break; }
                     let cur = *rx.borrow();
                     if cur != last_epoch {
                         last_epoch = cur;
@@ -343,47 +513,63 @@ pub async fn start_stratum_server(
                     }
                 }
                 _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                    if !epoch_shared.pool_ready.load(Ordering::SeqCst) { break; }
                     let _ = rebuild_shared_template(&epoch_shared).await;
                 }
             }
         }
     });
 
+    let workers = Arc::new(tokio::sync::Mutex::new(JoinSet::new()));
+    let workers_accept = Arc::clone(&workers);
     let accept_shared = Arc::clone(&shared);
     let sem = Arc::new(Semaphore::new(max_workers));
     let accept_task = tokio::spawn(async move {
+        let mut shut_rx = accept_shared.shutdown_tx.subscribe();
         loop {
-            let Ok((stream, peer_addr)) = listener.accept().await else {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                continue;
-            };
-            let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
-                drop(stream);
-                continue;
-            };
-            let sh = Arc::clone(&accept_shared);
-            let id = Arc::clone(&identity);
-            tokio::spawn(async move {
-                let _permit = permit;
-                sh.worker_count.fetch_add(1, Ordering::Relaxed);
-                let _ = handle_worker_conn(stream, peer_addr, sh.clone(), id).await;
-                sh.worker_count.fetch_sub(1, Ordering::Relaxed);
-            });
+            tokio::select! {
+                _ = shut_rx.changed() => {
+                    if *shut_rx.borrow() {
+                        break;
+                    }
+                }
+                res = listener.accept() => {
+                    let Ok((stream, peer_addr)) = res else { continue; };
+                    if !accept_shared.pool_ready.load(Ordering::SeqCst) {
+                        drop(stream);
+                        continue;
+                    }
+                    let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
+                    let s = Arc::clone(&accept_shared);
+                    let id = Arc::clone(&identity);
+                    let mut set = workers_accept.lock().await;
+                    // Reap completed workers without blocking.
+                    while let Some(_) = set.try_join_next() {}
+                    set.spawn(async move {
+                        s.worker_count.fetch_add(1, Ordering::Relaxed);
+                        let _ = handle_worker_conn(stream, peer_addr, s.clone(), id).await;
+                        s.worker_count.fetch_sub(1, Ordering::Relaxed);
+                        drop(permit);
+                    });
+                }
+            }
         }
     });
 
     Ok(RunningStratumServer {
-        bind_addr: local_addr,
+        local_addr,
         shared,
         accept_task,
         epoch_task,
+        persist_task,
+        worker_join_rx: workers,
     })
 }
 
-async fn send_stratum_msg(
-    writer: &mut upow_net::NoiseWriter,
-    msg: &StratumMsg,
-) -> Result<(), String> {
+async fn send_stratum_msg(writer: &mut PqTlsWriter, msg: &StratumMsg) -> Result<(), String> {
     let bytes = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_APP_FRAME_BYTES {
         return Err("stratum message oversized".into());
@@ -391,15 +577,23 @@ async fn send_stratum_msg(
     writer.send_app_frame(&bytes).await.map_err(|e| e.to_string())
 }
 
-fn make_new_job_msg(
-    tpl: &SharedEpochTemplate,
+fn make_issued_job(
+    tpl: &Arc<SharedEpochTemplate>,
     share_target: Target256,
     nonce_span: u64,
     clean_jobs: bool,
-) -> StratumMsg {
+) -> (IssuedJobRecord, StratumMsg) {
+    let job_id = format!("{}-{}", tpl.job_id, random_hex_id());
     let (nonce_start, nonce_count) = tpl.alloc_range(nonce_span);
-    StratumMsg::NewJob {
-        job_id: tpl.job_id.clone(),
+    let rec = IssuedJobRecord {
+        tpl: Arc::clone(tpl),
+        nonce_start,
+        nonce_count,
+        share_target,
+        expires_at_unix: tpl.expires_at_unix,
+    };
+    let msg = StratumMsg::NewJob {
+        job_id,
         mining_epoch: tpl.mining_epoch,
         height: tpl.block.header.height,
         header_hex: hex::encode(tpl.block.header.encode()),
@@ -409,7 +603,8 @@ fn make_new_job_msg(
         nonce_count,
         clean_jobs,
         expires_at_unix: tpl.expires_at_unix,
-    }
+    };
+    (rec, msg)
 }
 
 async fn handle_worker_conn(
@@ -418,12 +613,16 @@ async fn handle_worker_conn(
     shared: Arc<PoolShared>,
     identity: Arc<NodeIdentity>,
 ) -> Result<(), String> {
-    let transport = NoiseTransport::accept(stream, &identity)
+    let bind = TransportBindContext::stratum_with_genesis(
+        STRATUM_PROTOCOL_VERSION,
+        shared.manifest.chain_id,
+        shared.manifest.genesis_id,
+    );
+    let transport = PqTlsTransport::accept(stream, &identity, &bind)
         .await
         .map_err(|e| e.to_string())?;
     let (mut reader, mut writer) = transport.into_split();
 
-    // First frame MUST be Subscribe
     let first = reader
         .recv_app_frame(MAX_STRATUM_MSG_BYTES, Duration::from_secs(15))
         .await
@@ -486,29 +685,28 @@ async fn handle_worker_conn(
     )
     .await?;
 
-    let mut active_jobs: std::collections::HashMap<String, (Arc<SharedEpochTemplate>, u64, u64)> =
-        std::collections::HashMap::new();
-    let initial_job = make_new_job_msg(
-        &cur_tpl,
-        vardiff.share_target,
-        shared.cfg.nonce_span,
-        true,
-    );
-    if let StratumMsg::NewJob {
-        nonce_start,
-        nonce_count,
-        ..
-    } = &initial_job
-    {
-        active_jobs.insert(cur_tpl.job_id.clone(), (cur_tpl, *nonce_start, *nonce_count));
+    // O18: map job_id -> immutable IssuedJobRecord (target never mutates retroactively!).
+    let mut active_jobs: HashMap<String, IssuedJobRecord> = HashMap::new();
+    let (init_rec, init_msg) =
+        make_issued_job(&cur_tpl, vardiff.share_target, shared.cfg.nonce_span, true);
+    if let StratumMsg::NewJob { ref job_id, .. } = init_msg {
+        active_jobs.insert(job_id.clone(), init_rec);
     }
-    send_stratum_msg(&mut writer, &initial_job).await?;
+    send_stratum_msg(&mut writer, &init_msg).await?;
 
     let mut job_rx = shared.job_watch.subscribe();
-    let source_key = format!("{}:{}", peer_addr.ip(), session_id);
+    let mut shut_rx = shared.shutdown_tx.subscribe();
+    // O18: key rate limiting by client IP (not ephemeral session_id) to prevent reconnect bypass.
+    let source_key = peer_addr.ip().to_string();
 
     loop {
         tokio::select! {
+            _ = shut_rx.changed() => {
+                if *shut_rx.borrow() {
+                    let _ = writer.shutdown().await;
+                    break;
+                }
+            }
             changed = job_rx.changed() => {
                 if changed.is_err() {
                     break;
@@ -519,12 +717,12 @@ async fn handle_worker_conn(
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 if let Some(tpl) = latest {
-                    let msg = make_new_job_msg(&tpl, vardiff.share_target, shared.cfg.nonce_span, true);
-                    if let StratumMsg::NewJob { nonce_start, nonce_count, .. } = &msg {
-                        if active_jobs.len() >= 8 {
+                    let (rec, msg) = make_issued_job(&tpl, vardiff.share_target, shared.cfg.nonce_span, true);
+                    if let StratumMsg::NewJob { ref job_id, .. } = msg {
+                        if active_jobs.len() >= 16 {
                             active_jobs.clear();
                         }
-                        active_jobs.insert(tpl.job_id.clone(), (tpl, *nonce_start, *nonce_count));
+                        active_jobs.insert(job_id.clone(), rec);
                     }
                     if send_stratum_msg(&mut writer, &msg).await.is_err() {
                         break;
@@ -545,7 +743,18 @@ async fn handle_worker_conn(
                         }
                     }
                     StratumMsg::SubmitShare { job_id, nonce } => {
-                        let Some((tpl, n_start, n_count)) = active_jobs.get(&job_id).cloned() else {
+                        if *shut_rx.borrow() || !shared.pool_ready.load(Ordering::SeqCst) {
+                            let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
+                                job_id,
+                                nonce,
+                                accepted: false,
+                                is_block: false,
+                                new_share_target_hex: None,
+                                reason: Some("pool_shutting_down".into()),
+                            }).await;
+                            break;
+                        }
+                        let Some(issued) = active_jobs.get(&job_id).cloned() else {
                             let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                 job_id,
                                 nonce,
@@ -557,7 +766,7 @@ async fn handle_worker_conn(
                             continue;
                         };
                         let now_u = unix_now();
-                        if now_u > tpl.expires_at_unix {
+                        if now_u > issued.expires_at_unix {
                             let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                 job_id,
                                 nonce,
@@ -568,7 +777,9 @@ async fn handle_worker_conn(
                             }).await;
                             continue;
                         }
-                        if nonce < n_start || nonce >= n_start.saturating_add(n_count) {
+                        if nonce < issued.nonce_start
+                            || nonce >= issued.nonce_start.saturating_add(issued.nonce_count)
+                        {
                             let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                 job_id,
                                 nonce,
@@ -580,13 +791,13 @@ async fn handle_worker_conn(
                             continue;
                         }
 
-                        let mut cand_hdr = tpl.block.header;
+                        let mut cand_hdr = issued.tpl.block.header;
                         cand_hdr.nonce = nonce;
-                        let st = vardiff.share_target;
-                        let main_t = tpl.expected_target;
+                        // O18: validate against the job's IMMUTABLE share_target!
+                        let st = issued.share_target;
+                        let main_t = issued.tpl.expected_target;
                         let pow_limit = shared.manifest.pow_limit;
 
-                        // Cheap precheck under lock, then RELEASE lock before 128 MiB Argon2d!
                         let precheck = shared
                             .p2pool
                             .lock()
@@ -622,11 +833,9 @@ async fn handle_worker_conn(
                             continue;
                         };
 
-                        let admit_res = shared
-                            .p2pool
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .admit_verified_share(
+                        let (admit_res, snapshot_opt) = {
+                            let mut eng = shared.p2pool.lock().unwrap_or_else(|e| e.into_inner());
+                            let r = eng.admit_verified_share(
                                 &cand_hdr,
                                 payout_owner,
                                 st,
@@ -635,38 +844,78 @@ async fn handle_worker_conn(
                                 now_u,
                                 &ev,
                             );
+                            let snap = if r.is_ok() && shared.persist_tx.is_some() {
+                                Some(eng.export_state(shared.manifest.chain_id, shared.manifest.genesis_id))
+                            } else {
+                                None
+                            };
+                            (r, snap)
+                        };
 
                         match admit_res {
-                            Ok(ShareAdmitResult::Accepted { is_main_block, .. }) => {
+                            Ok(ShareAdmitResult::Accepted { share_id, is_main_block, .. }) => {
+                                // K08: persist share durably BEFORE acknowledging acceptance.
+                                if let Some(snap) = snapshot_opt {
+                                    if let Err(err) = shared.persist_state_if_configured(snap).await {
+                                        shared
+                                            .p2pool
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .rollback_share_by_id(&share_id);
+                                        let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
+                                            job_id,
+                                            nonce,
+                                            accepted: false,
+                                            is_block: false,
+                                            new_share_target_hex: None,
+                                            reason: Some(format!("persistence_failed: {err}")),
+                                        }).await;
+                                        continue;
+                                    }
+                                }
                                 let mut committed = false;
                                 if is_main_block {
-                                    let mut blk = (*tpl.block).clone();
+                                    let mut blk = (*issued.tpl.block).clone();
                                     blk.header.nonce = nonce;
                                     committed = shared
                                         .node
                                         .commit_mined_block_direct(
                                             blk,
-                                            tpl.mining_epoch,
-                                            tpl.expires_at_unix,
+                                            issued.tpl.mining_epoch,
+                                            issued.expires_at_unix,
                                         )
                                         .await
                                         .unwrap_or(false);
                                 }
-                                let new_t = vardiff
-                                    .record_share(
-                                        Instant::now(),
-                                        main_t,
-                                        shared.cfg.p2pool.min_share_target,
-                                    )
-                                    .map(|t| hex::encode(t.0));
+                                let new_t = vardiff.record_share(
+                                    Instant::now(),
+                                    main_t,
+                                    shared.cfg.p2pool.min_share_target,
+                                );
                                 let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                     job_id,
                                     nonce,
                                     accepted: true,
                                     is_block: committed,
-                                    new_share_target_hex: new_t,
+                                    new_share_target_hex: new_t.map(|t| hex::encode(t.0)),
                                     reason: None,
                                 }).await;
+                                // O18: issue a fresh job carrying the new immutable target boundary.
+                                if let Some(next_target) = new_t {
+                                    let (next_rec, next_msg) = make_issued_job(
+                                        &issued.tpl,
+                                        next_target,
+                                        shared.cfg.nonce_span,
+                                        false,
+                                    );
+                                    if let StratumMsg::NewJob { ref job_id, .. } = next_msg {
+                                        if active_jobs.len() >= 16 {
+                                            active_jobs.clear();
+                                        }
+                                        active_jobs.insert(job_id.clone(), next_rec);
+                                    }
+                                    let _ = send_stratum_msg(&mut writer, &next_msg).await;
+                                }
                             }
                             Err(e) => {
                                 let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
@@ -692,6 +941,8 @@ async fn handle_worker_conn(
 pub struct StratumClientStats {
     pub shares_submitted: u64,
     pub shares_accepted: u64,
+    pub shares_rejected: u64,
+    pub shares_unresolved: u64,
     pub blocks_found: u64,
     pub jobs_received: u64,
 }
@@ -707,7 +958,7 @@ struct ClientJob {
     expires_at_unix: u64,
 }
 
-/// Runs an encrypted Noise_XX Stratum v2 miner client until `stop` becomes `true`.
+/// Runs a PQ TLS 1.3 Stratum v2 miner client until `stop` becomes `true`.
 pub async fn run_stratum_miner(
     server_addr: SocketAddr,
     payout_owner: Hash384,
@@ -716,14 +967,40 @@ pub async fn run_stratum_miner(
     cpu_duty_pct: u8,
     stop: Arc<AtomicBool>,
 ) -> Result<StratumClientStats, String> {
+    run_stratum_miner_with_policy(
+        server_addr,
+        payout_owner,
+        worker_name,
+        threads,
+        cpu_duty_pct,
+        stop,
+        PeerAuthPolicy::default(),
+    )
+    .await
+}
+
+pub async fn run_stratum_miner_with_policy(
+    server_addr: SocketAddr,
+    payout_owner: Hash384,
+    worker_name: String,
+    threads: usize,
+    cpu_duty_pct: u8,
+    stop: Arc<AtomicBool>,
+    peer_policy: PeerAuthPolicy,
+) -> Result<StratumClientStats, String> {
+    let manifest = ChainManifest::active_network();
     let stream = TcpStream::connect(server_addr)
         .await
         .map_err(|e| format!("connect stratum {server_addr}: {e}"))?;
-    let id =
-        NodeIdentity::generate().map_err(|e| format!("noise identity generate failed: {e}"))?;
-    let transport = NoiseTransport::connect(stream, &id)
+    let id = NodeIdentity::generate().map_err(|e| format!("stratum identity generate failed: {e}"))?;
+    let bind = TransportBindContext::stratum_with_genesis(
+        STRATUM_PROTOCOL_VERSION,
+        manifest.chain_id,
+        manifest.genesis_id,
+    );
+    let transport = PqTlsTransport::connect_with_policy(stream, &id, &bind, peer_policy)
         .await
-        .map_err(|e| format!("noise handshake failed: {e}"))?;
+        .map_err(|e| format!("PQ TLS stratum handshake failed: {e}"))?;
     let (mut reader, mut writer) = transport.into_split();
 
     send_stratum_msg(
@@ -741,8 +1018,17 @@ pub async fn run_stratum_miner(
         .await
         .map_err(|e| e.to_string())?;
     let sub_ack: StratumMsg = serde_json::from_slice(&sub_raw).map_err(|e| e.to_string())?;
-    if !matches!(sub_ack, StratumMsg::Subscribed { .. }) {
-        return Err(format!("expected Subscribed, got {sub_ack:?}"));
+    // O18: verify advertised chain_id matches expected network BEFORE starting any worker.
+    match sub_ack {
+        StratumMsg::Subscribed { chain_id_hex, .. } => {
+            if chain_id_hex != manifest.chain_id.to_hex() {
+                return Err(format!(
+                    "pool chain_id mismatch: got {chain_id_hex}, expected {}",
+                    manifest.chain_id.to_hex()
+                ));
+            }
+        }
+        other => return Err(format!("expected Subscribed, got {other:?}")),
     }
 
     let worker_threads = threads.clamp(1, 64);
@@ -759,7 +1045,7 @@ pub async fn run_stratum_miner(
     let mut stats = StratumClientStats::default();
     let active_job: Arc<Mutex<Option<ClientJob>>> = Arc::new(Mutex::new(None));
     let job_cancel = Arc::new(AtomicBool::new(false));
-    let (share_tx, mut share_rx) = tokio::sync::mpsc::channel::<(String, u64)>(64);
+    let (share_tx, mut share_rx) = mpsc::channel::<(String, u64)>(64);
 
     let reader_stop = Arc::clone(&stop);
     let reader_job = Arc::clone(&active_job);
@@ -825,14 +1111,32 @@ pub async fn run_stratum_miner(
                     }
                 }
                 StratumMsg::ShareAck {
-                    accepted, is_block, ..
+                    accepted,
+                    is_block,
+                    new_share_target_hex,
+                    ..
                 } => {
                     let mut st = reader_stats_c.lock().unwrap_or_else(|e| e.into_inner());
                     if accepted {
                         st.shares_accepted += 1;
+                    } else {
+                        st.shares_rejected += 1;
                     }
                     if is_block {
                         st.blocks_found += 1;
+                    }
+                    drop(st);
+                    // O18: apply updated share target to active job if provided.
+                    if let Some(hex_t) = new_share_target_hex {
+                        if let Ok(b) = hex::decode(&hex_t) {
+                            if let Ok(arr) = <[u8; 32]>::try_from(b) {
+                                if let Some(ref mut job) =
+                                    *reader_job.lock().unwrap_or_else(|e| e.into_inner())
+                                {
+                                    job.share_target = Target256(arr);
+                                }
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -950,8 +1254,11 @@ pub async fn run_stratum_miner(
     reader_task.abort();
     let submitted = writer_task.await.unwrap_or(0);
     let rs = reader_stats.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let resolved = rs.shares_accepted.saturating_add(rs.shares_rejected);
     stats.shares_submitted = submitted;
     stats.shares_accepted = rs.shares_accepted;
+    stats.shares_rejected = rs.shares_rejected;
+    stats.shares_unresolved = submitted.saturating_sub(resolved);
     stats.blocks_found = rs.blocks_found;
     stats.jobs_received = rs.jobs_received;
     Ok(stats)

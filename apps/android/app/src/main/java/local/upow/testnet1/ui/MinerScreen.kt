@@ -2,6 +2,7 @@ package local.upow.testnet1.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import local.upow.testnet1.BuildConfig
@@ -68,6 +70,19 @@ fun MinerScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Flavor gate for Play Store distribution
+        if (!BuildConfig.MINING_ENABLED) {
+            UpowCard {
+                Text("Solo CPU Miner", style = MaterialTheme.typography.titleLarge, color = UpowColors.Text)
+                NoticeBanner(
+                    tone = PillTone.INFO,
+                    title = "Not included in Play Store build",
+                    body = "On-device Argon2d mining is disabled in this distribution flavor.",
+                )
+            }
+            return@Column
+        }
+
         // Stable primary status + Start/Stop card (never shifts when a block arrives)
         UpowCard(containerColor = UpowColors.Surface, borderColor = UpowColors.LineStrong) {
             Row(
@@ -111,12 +126,17 @@ fun MinerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !miner.isRunning) { MinerController.setConsent(!miner.consentGranted) },
+                    .toggleable(
+                        value = miner.consentGranted,
+                        enabled = !miner.isRunning,
+                        role = Role.Checkbox,
+                        onValueChange = MinerController::setConsent,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(
                     checked = miner.consentGranted,
-                    onCheckedChange = if (!miner.isRunning) MinerController::setConsent else null,
+                    onCheckedChange = null,
                 )
                 Text(
                     "I explicitly authorize CPU mining on this phone (stops on low battery, heat, or memory pressure).",
@@ -170,14 +190,14 @@ fun MinerScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MetricBox(
                     label = "Battery",
-                    value = if (miner.safety.batteryPct >= 0) "${miner.safety.batteryPct}%" else "—",
-                    valueColor = if (miner.safety.batteryPct in 0..20) UpowColors.Neg else UpowColors.Text,
+                    value = if (miner.safety.batteryPct >= 0) "${miner.safety.batteryPct}%" else "Unavailable",
+                    valueColor = if (miner.safety.batteryPct in 0..20) UpowColors.Neg else if (miner.safety.batteryPct < 0) UpowColors.Muted else UpowColors.Text,
                     modifier = Modifier.weight(1f),
                 )
                 MetricBox(
                     label = "Temp",
-                    value = if (miner.safety.tempCelsius > 0f) String.format(Locale.US, "%.1f°C", miner.safety.tempCelsius) else "—",
-                    valueColor = if (miner.safety.tempCelsius >= 42f) UpowColors.Neg else if (miner.safety.tempCelsius >= 38f) UpowColors.Warn else UpowColors.Text,
+                    value = if (miner.safety.tempCelsius > 0f) String.format(Locale.US, "%.1f°C", miner.safety.tempCelsius) else "Unavailable",
+                    valueColor = if (miner.safety.tempCelsius >= 42f) UpowColors.Neg else if (miner.safety.tempCelsius >= 38f) UpowColors.Warn else if (miner.safety.tempCelsius <= 0f) UpowColors.Muted else UpowColors.Text,
                     modifier = Modifier.weight(1f),
                 )
                 MetricBox(
@@ -186,6 +206,7 @@ fun MinerScreen(
                     valueColor = when (miner.safety.thermalStatus) {
                         "severe" -> UpowColors.Neg
                         "elevated" -> UpowColors.Warn
+                        "unavailable" -> UpowColors.Muted
                         else -> UpowColors.Green
                     },
                     modifier = Modifier.weight(1f),

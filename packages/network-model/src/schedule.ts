@@ -138,7 +138,7 @@ export function halvingScheduleState(
     reductionDeltaUpow,
     reductionPct,
     explanation:
-      "Block rewards decrease in steps. The first change is from 1,000 to 700 UPOW, a 30% reduction.",
+      "Issuance and reward reductions follow the smooth-6y-annual step schedule: 1,000 → 700 UPOW (−30% first reduction) → 500 → 350 → 240 → 160 → permanent 100 UPOW/block.",
   };
 }
 

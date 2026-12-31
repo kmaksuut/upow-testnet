@@ -28,16 +28,25 @@ export function registerUpowWebMcpTools(): void {
   const tools: ModelContextTool[] = [
     {
       name: "upow_get_network_status",
-      description: "Return live U-PoW UPOW-TESTNET-2 status, block height, peer count, and 12-interval estimated network hashrate.",
+      description: "Return live U-PoW UPOW-TESTNET-2 status, block height, comparison state, peer count, and 12-interval estimated network hashrate.",
       inputSchema: { type: "object", properties: {} },
       execute: async () => {
-        const res = await fetch("/api/dashboard", { cache: "no-store" });
+        const res = await fetch("/api/status", { cache: "no-store" });
+        return await res.json();
+      },
+    },
+    {
+      name: "upow_get_supply",
+      description: "Return exact u128 minted, burned, circulating supply, and smooth-6y-annual reward info.",
+      inputSchema: { type: "object", properties: {} },
+      execute: async () => {
+        const res = await fetch("/api/supply", { cache: "no-store" });
         return await res.json();
       },
     },
     {
       name: "upow_search_chain",
-      description: "Search a U-PoW block height, 96-hex block/transaction ID, or ut21 Bech32m address.",
+      description: "Search a U-PoW block height, 96-hex block/transaction ID, or ut21 Bech32m address (corresponds to /explorer/block/:id, /explorer/tx/:id, /explorer/address/:addr).",
       inputSchema: {
         type: "object",
         properties: { q: { type: "string", description: "Block height, block ID, tx ID, or ut21 address" } },
@@ -51,7 +60,7 @@ export function registerUpowWebMcpTools(): void {
     },
     {
       name: "upow_get_address_rankings",
-      description: "Fetch snapshot-pinned U-PoW address rankings across balances, blocks mined, or outgoing transfers.",
+      description: "Fetch snapshot-pinned U-PoW address rankings across balances, blocks mined, or outgoing transfers (/explorer/addresses).",
       inputSchema: {
         type: "object",
         properties: {
@@ -71,8 +80,8 @@ export function registerUpowWebMcpTools(): void {
       },
     },
     {
-      name: "upow_get_halving_schedule",
-      description: "Compute exact U-PoW smooth-6y-annual halving schedule state for a given block height.",
+      name: "upow_get_reward_schedule",
+      description: "Compute exact U-PoW smooth-6y-annual reward schedule state for a given block height (/explorer/supply).",
       inputSchema: {
         type: "object",
         properties: { height: { type: "integer", minimum: 0 } },
@@ -82,6 +91,7 @@ export function registerUpowWebMcpTools(): void {
         const h = BigInt(Math.max(0, Math.floor(Number(args.height ?? 0))));
         const s = halvingScheduleState(h);
         return {
+          schedule_id: "smooth-6y-annual",
           height: s.height.toString(),
           current_reward_upow: s.currentSubsidyUpow.toString(),
           next_reduction_height: s.nextReductionHeight?.toString() ?? null,

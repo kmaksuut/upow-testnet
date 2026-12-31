@@ -13,20 +13,40 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use upow_api::{start_api_server, ApiConfig};
+use upow_crypto::{
+    agility::PolicyFloorState,
+    auth_message,
+    mldsa87::{MlDsa87KeyPair, MlDsa87PublicKey},
+    release_manifest::{
+        commit_release_floor, reject_duplicate_json_keys, sha384_bytes_hex, sign_manifest_bytes,
+        verify_artifact_file, verify_release_manifest, ReleaseVerifyRequest,
+        MAX_RELEASE_MANIFEST_BYTES,
+    },
+    tx_id, witness_id, InputRecord, MlDsa44PublicKey, MlDsa44Signature,
+};
 use upow_ipc::{
     connect as ipc_connect, read_frame as ipc_read_frame, read_token_file,
     write_frame as ipc_write_frame, IpcEnvelope, MinerCtrlRequest, MinerCtrlResponse, MiningMode,
     CHANNEL_MINER_CTRL, DEFAULT_IPC_TIMEOUT,
 };
 use upow_miner::{MinerConfig, RunningMiner};
-use upow_node::{start_miner_ipc_server, NodeConfig, RunningNode};
-use upow_primitives::{Hash256, Hash384, OutPoint, ACTIVE_CHAIN_ID_BYTES};
+use upow_node::{start_miner_ipc_server, NodeConfig, NodeIdentity, RunningNode};
+use upow_primitives::{
+    ByteReader, Hash256, Hash384, OutPoint, Transaction, TxBody, ACTIVE_CHAIN_ID_BYTES,
+    DEFAULT_P2P_PORT, MAX_TX_ITEMS,
+};
 use upow_storage::StorageProfile;
 use upow_wallet::{
     backup_keystore_noclobber, compute_balance, format_upow_atomic, parse_upow_atomic,
-    prepare_plan_v2, prepare_transfer_plan, restore_keystore_noclobber, sign_transfer_plan,
-    simulate_plan, AddressNetwork, PlanIntent, UnsignedTransferPlan, WalletKeystore,
+    prepare_plan_v2, prepare_transfer_plan,
+    receipt::{classify_submit_response, SubmitOutcome},
+    restore_keystore_noclobber, sign_transfer_plan, simulate_plan_with_context, AddressNetwork,
+    PlanIntent, SignedTransferPacket, SimulationContext, UnsignedTransferPlan, WalletKeystore,
 };
+
+const MAX_SUBMIT_FILE_BYTES: u64 = 512 * 1024;
+const MAX_SUBMIT_RESP_BYTES: u64 = 256 * 1024;
+const MAX_STATUS_RESP_BYTES: u64 = 1024 * 1024;
 
 fn get_flag(args: &[String], name: &str) -> Option<String> {
     let mut i = 0;
@@ -103,14 +123,15 @@ fn read_passphrase(args: &[String]) -> Result<Vec<u8>, String> {
     Ok(trimmed.as_bytes().to_vec())
 }
 
-fn http_request_loopback(
+fn http_request_loopback_full(
     addr: SocketAddr,
     method: &str,
     path: &str,
     bearer: Option<&str>,
     content_type: Option<&str>,
     body: &[u8],
-) -> Result<(u16, String), String> {
+    max_resp_bytes: u64,
+) -> Result<(u16, Option<String>, String), String> {
     if !addr.ip().is_loopback() {
         return Err("API client only connects to loopback addresses".into());
     }
@@ -135,21 +156,98 @@ fn http_request_loopback(
     stream.write_all(body).map_err(|e| e.to_string())?;
     let mut resp = Vec::new();
     stream
-        .take(16 * 1024 * 1024)
+        .take(max_resp_bytes.saturating_add(1))
         .read_to_end(&mut resp)
         .map_err(|e| e.to_string())?;
+    if (resp.len() as u64) > max_resp_bytes {
+        return Err(format!("HTTP response exceeded limit ({max_resp_bytes} bytes)"));
+    }
     let text = String::from_utf8_lossy(&resp).to_string();
-    let code: u16 = text
-        .lines()
+    let (head, body_s) = match text.split_once("\r\n\r\n") {
+        Some((h, b)) => (h, b.to_string()),
+        None => (text.as_str(), String::new()),
+    };
+    let mut lines = head.lines();
+    let code: u16 = lines
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
-    let body_s = text
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b.to_string())
-        .unwrap_or_default();
+    let mut retry_after: Option<String> = None;
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("retry-after") {
+                retry_after = Some(val.trim().to_string());
+            }
+        }
+    }
+    Ok((code, retry_after, body_s))
+}
+
+fn http_request_loopback(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Result<(u16, String), String> {
+    let (code, _ra, body_s) = http_request_loopback_full(
+        addr,
+        method,
+        path,
+        bearer,
+        content_type,
+        body,
+        16 * 1024 * 1024,
+    )?;
     Ok((code, body_s))
+}
+
+fn read_file_bounded_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds max size ({} > {max_bytes} bytes)",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let f = std::fs::File::open(path)
+        .map_err(|e| format!("cannot open '{}': {e}", path.display()))?;
+    let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    f.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed reading '{}': {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds max size (>{max_bytes} bytes)",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+fn decode_key_material(path: &Path, expected_raw_len: usize, label: &str) -> Result<Vec<u8>, String> {
+    let raw = read_file_bounded_bytes(path, (expected_raw_len as u64) * 3 + 256)?;
+    if raw.len() == expected_raw_len {
+        return Ok(raw);
+    }
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| format!("{label} must be {expected_raw_len} raw bytes or hex-encoded text"))?;
+    let decoded = hex::decode(text.trim())
+        .map_err(|_| format!("{label} hex decode failed"))?;
+    if decoded.len() != expected_raw_len {
+        return Err(format!(
+            "{label} length mismatch: expected {expected_raw_len} bytes, got {}",
+            decoded.len()
+        ));
+    }
+    Ok(decoded)
 }
 
 pub fn run_node_cmd(args: &[String], profile: StorageProfile) -> Result<(), String> {
@@ -166,6 +264,63 @@ pub fn run_node_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
             }
             println!("{body}");
             Ok(())
+        }
+        "identity" => {
+            if args.len() < 2 {
+                return Err("expected `node identity show` or `node identity rotate`".into());
+            }
+            let sub = &args[2..];
+            let id_path = match get_flag(sub, "--file") {
+                Some(f) => PathBuf::from(f),
+                None => PathBuf::from(require_flag(sub, "--data-dir")?).join("peer-identity-v2.json"),
+            };
+            match args[1].as_str() {
+                "show" => {
+                    let id = NodeIdentity::load_from_file(&id_path).map_err(|e| e.to_string())?;
+                    let out = serde_json::json!({
+                        "file": id_path.display().to_string(),
+                        "format_version": 2,
+                        "profile_id": upow_crypto::agility::PROFILE_PEER_ID_MLDSA87_V2,
+                        "peer_id_hex": id.peer_id().to_hex(),
+                        "key_id_hex": id.key_id().to_hex(),
+                        "created_unix": id.created_unix(),
+                        "revoked": id.is_revoked(),
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+                    );
+                    Ok(())
+                }
+                "rotate" => {
+                    let backup_dir = match get_flag(sub, "--backup-dir") {
+                        Some(b) => PathBuf::from(b),
+                        None => id_path
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or_else(|| Path::new("."))
+                            .join("identity-backups"),
+                    };
+                    let (old, next) =
+                        NodeIdentity::rotate(&id_path, &backup_dir).map_err(|e| e.to_string())?;
+                    let out = serde_json::json!({
+                        "file": id_path.display().to_string(),
+                        "backup_dir": backup_dir.display().to_string(),
+                        "profile_id": upow_crypto::agility::PROFILE_PEER_ID_MLDSA87_V2,
+                        "previous_peer_id_hex": old.peer_id().to_hex(),
+                        "previous_key_id_hex": old.key_id().to_hex(),
+                        "peer_id_hex": next.peer_id().to_hex(),
+                        "key_id_hex": next.key_id().to_hex(),
+                        "created_unix": next.created_unix(),
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+                    );
+                    Ok(())
+                }
+                other => Err(format!("unknown node identity subcommand '{other}'")),
+            }
         }
         "add-peer" => {
             let sub = &args[1..];
@@ -415,9 +570,190 @@ fn fetch_all_owner_utxos(
     Err("UTXO snapshot changed repeatedly (HTTP 409 stale_cursor after 3 retries)".into())
 }
 
+fn fetch_live_fee_policy(api_addr: SocketAddr) -> (u64, u64, String) {
+    let default_policy = (1u64, upow_primitives::FEE_QUANTUM_BYTES as u64);
+    match http_request_loopback_full(
+        api_addr,
+        "GET",
+        "/v1/mempool/status",
+        None,
+        None,
+        b"",
+        MAX_STATUS_RESP_BYTES,
+    ) {
+        Ok((200, _, body)) => {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                let num = v["min_fee_per_byte_num"].as_u64().unwrap_or(0);
+                let den = v["min_fee_per_byte_den"].as_u64().unwrap_or(1).max(1);
+                if num > 0 {
+                    return (num, den, "node_mempool_policy".into());
+                }
+            }
+            (default_policy.0, default_policy.1, "protocol_minimum".into())
+        }
+        _ => (default_policy.0, default_policy.1, "protocol_minimum".into()),
+    }
+}
+
+/// Validates a `SignedTransferPacket` and its canonical framed `Transaction` locally before any
+/// network I/O (O16). Never prints or logs `raw_tx_hex`.
+fn validate_signed_packet_local(
+    pkt_json: &str,
+    optional_plan: Option<&UnsignedTransferPlan>,
+) -> Result<(Vec<u8>, SignedTransferPacket, String, String), String> {
+    let pkt: SignedTransferPacket =
+        serde_json::from_str(pkt_json).map_err(|_| "invalid signed packet JSON".to_string())?;
+    let tx_bytes =
+        hex::decode(pkt.raw_tx_hex.trim()).map_err(|_| "invalid raw_tx_hex encoding".to_string())?;
+    if tx_bytes.is_empty() {
+        return Err("signed transaction frame is empty".into());
+    }
+    let mut reader = ByteReader::new(&tx_bytes);
+    let tx = Transaction::decode_from_reader(&mut reader)
+        .map_err(|e| format!("invalid transaction encoding: {e}"))?;
+    if reader.remaining() != 0 {
+        return Err("trailing bytes in signed transaction frame".into());
+    }
+    let TxBody::Normal(ref nb) = tx.body else {
+        return Err("coinbase transaction cannot be submitted".into());
+    };
+    if upow_primitives::PUBLIC_TESTNET && nb.chain_id != Hash256(ACTIVE_CHAIN_ID_BYTES) {
+        return Err("wrong chain_id in signed transaction (expected UPOW-TESTNET-2)".into());
+    }
+    if nb.inputs.is_empty() || nb.inputs.len() > MAX_TX_ITEMS {
+        return Err(format!(
+            "transaction input count {} outside 1..={MAX_TX_ITEMS}",
+            nb.inputs.len()
+        ));
+    }
+    if nb.outputs.len() > MAX_TX_ITEMS {
+        return Err(format!(
+            "transaction output count {} exceeds {MAX_TX_ITEMS}",
+            nb.outputs.len()
+        ));
+    }
+    let mut seen_ops = std::collections::HashSet::new();
+    for inp in &nb.inputs {
+        if !seen_ops.insert((inp.outpoint.txid, inp.outpoint.output_index)) {
+            return Err("duplicate input outpoint in signed transaction".into());
+        }
+    }
+    let min_fee = upow_primitives::minimum_fee(tx_bytes.len());
+    if nb.fee < min_fee {
+        return Err(format!(
+            "transaction fee {} uni below protocol minimum {min_fee} uni",
+            nb.fee
+        ));
+    }
+    if pkt.fee != nb.fee || pkt.burn != nb.burn {
+        return Err("signed packet fee/burn metadata mismatches encoded transaction".into());
+    }
+    if tx.witness.groups.is_empty() {
+        return Err("missing ML-DSA-44 authorization group in witness".into());
+    }
+    for (gi, grp) in tx.witness.groups.iter().enumerate() {
+        MlDsa44PublicKey::from_raw(grp.public_key)
+            .map_err(|_| format!("invalid ML-DSA-44 public key in witness group {gi}"))?;
+        if grp.signature.iter().all(|&b| b == 0) {
+            return Err(format!("empty ML-DSA-44 signature in witness group {gi}"));
+        }
+    }
+
+    let body_b = tx.body.encode().map_err(|e| e.to_string())?;
+    let wit_b = tx.witness.encode_for(false).map_err(|e| e.to_string())?;
+    let tid = tx_id(&body_b).to_hex();
+    let wid = witness_id(&body_b, &wit_b).to_hex();
+    if !tid.eq_ignore_ascii_case(&pkt.txid_hex) {
+        return Err("signed packet txid_hex does not match encoded transaction".into());
+    }
+    if !wid.eq_ignore_ascii_case(&pkt.witness_id_hex) {
+        return Err("signed packet witness_id_hex does not match encoded transaction".into());
+    }
+
+    if let Some(plan) = optional_plan {
+        if upow_primitives::PUBLIC_TESTNET
+            && !plan
+                .chain_id_hex
+                .eq_ignore_ascii_case(&Hash256(ACTIVE_CHAIN_ID_BYTES).to_hex())
+        {
+            return Err("plan chain_id does not match UPOW-TESTNET-2".into());
+        }
+        if nb.inputs.len() != plan.inputs.len() {
+            return Err("signed tx input count does not match plan".into());
+        }
+        if nb.fee != plan.fee || nb.burn != plan.burn {
+            return Err("signed tx fee/burn does not match plan".into());
+        }
+        let sender_owner = Hash384::from_hex(&plan.change_owner_hex)
+            .map_err(|e| format!("invalid plan change_owner_hex: {e}"))?;
+        let mut input_records = Vec::with_capacity(plan.inputs.len());
+        for (i, pi) in plan.inputs.iter().enumerate() {
+            let exp_txid = Hash384::from_hex(&pi.txid_hex)
+                .map_err(|e| format!("invalid plan input txid: {e}"))?;
+            let exp_owner = Hash384::from_hex(&pi.owner_hex)
+                .map_err(|e| format!("invalid plan input owner: {e}"))?;
+            if exp_owner != sender_owner {
+                return Err("plan input owner mismatch vs change_owner_hex".into());
+            }
+            if nb.inputs[i].outpoint.txid != exp_txid
+                || nb.inputs[i].outpoint.output_index != pi.output_index
+            {
+                return Err("signed tx inputs do not match plan".into());
+            }
+            input_records.push(InputRecord {
+                amount: pi.amount,
+                owner: exp_owner,
+                created_height: pi.created_height,
+                is_coinbase: pi.is_coinbase,
+            });
+        }
+        let recs = plan.effective_recipients().map_err(|e| e.to_string())?;
+        let mut exp_outs = Vec::with_capacity(recs.len() + usize::from(plan.change_amount > 0));
+        for r in &recs {
+            let ro = Hash384::from_hex(&r.owner_hex)
+                .map_err(|e| format!("invalid plan recipient owner: {e}"))?;
+            exp_outs.push((ro, r.amount));
+        }
+        if plan.change_amount > 0 {
+            exp_outs.push((sender_owner, plan.change_amount));
+        }
+        if nb.outputs.len() != exp_outs.len() {
+            return Err("signed tx output count does not match plan".into());
+        }
+        for (i, (eo, ea)) in exp_outs.iter().enumerate() {
+            if nb.outputs[i].owner != *eo || nb.outputs[i].amount != *ea {
+                return Err("signed tx outputs do not match plan".into());
+            }
+        }
+        for (gi, grp) in tx.witness.groups.iter().enumerate() {
+            if upow_crypto::owner_commitment(&grp.public_key) != sender_owner {
+                return Err("signer public key does not match plan sender".into());
+            }
+            let pk = MlDsa44PublicKey::from_raw(grp.public_key)
+                .map_err(|_| "invalid ML-DSA-44 public key".to_string())?;
+            let msg = auth_message(&body_b, &input_records, gi as u16);
+            if !pk.verify_pure(&msg.0, &MlDsa44Signature(grp.signature)) {
+                return Err(format!("ML-DSA-44 signature verification failed for group {gi}"));
+            }
+        }
+    }
+
+    Ok((tx_bytes, pkt, tid, wid))
+}
+
+#[allow(dead_code)]
 pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
+    let code = run_wallet_cmd_exit(args)?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("wallet command exited with code {code}"))
+    }
+}
+
+pub fn run_wallet_cmd_exit(args: &[String]) -> Result<u8, String> {
     if args.is_empty() {
-        return Err("expected wallet subcommand: new|address|balance|prepare-transfer|sign|submit|backup|restore".into());
+        return Err("expected wallet subcommand: new|address|balance|prepare-transfer|prepare-multi-send|prepare-burn|simulate|sign|submit|backup|restore".into());
     }
     let sub = &args[1..];
     match args[0].as_str() {
@@ -443,7 +779,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
                 ks.address,
                 ks.owner.to_hex()
             );
-            Ok(())
+            Ok(0)
         }
         "address" => {
             let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
@@ -451,7 +787,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
             let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
             println!("address={}", v["address"].as_str().unwrap_or(""));
             println!("owner={}", v["owner_hex"].as_str().unwrap_or(""));
-            Ok(())
+            Ok(0)
         }
         "balance" => {
             let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
@@ -476,7 +812,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
                 format_upow_atomic(bal.immature_coinbase_atomic),
                 bal.utxo_count
             );
-            Ok(())
+            Ok(0)
         }
         "prepare-transfer" => {
             let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
@@ -555,7 +891,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
                 format_upow_atomic(plan.change_amount),
                 plan.inputs.len()
             );
-            Ok(())
+            Ok(0)
         }
         "prepare-multi-send" => {
             let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
@@ -610,7 +946,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
                 format_upow_atomic(plan.change_amount),
                 plan.inputs.len()
             );
-            Ok(())
+            Ok(0)
         }
         "prepare-burn" => {
             let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
@@ -654,23 +990,80 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
                 format_upow_atomic(plan.change_amount),
                 plan.inputs.len()
             );
-            Ok(())
+            Ok(0)
         }
         "simulate" => {
-            let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
-            let api_addr = parse_addr(&require_flag(sub, "--api")?)?;
             let plan_path = PathBuf::from(require_flag(sub, "--plan")?);
-            let raw = std::fs::read_to_string(&wpath).map_err(|e| e.to_string())?;
-            let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
-            let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
-            let plan_bytes = std::fs::read(&plan_path).map_err(|e| e.to_string())?;
+            let offline = has_flag(sub, "--offline");
+            let plan_bytes = read_file_bounded_bytes(&plan_path, MAX_SUBMIT_FILE_BYTES)?;
             let plan: UnsignedTransferPlan =
                 serde_json::from_slice(&plan_bytes).map_err(|e| e.to_string())?;
-            let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner, true)?;
-            let report = simulate_plan(&plan, &snap.utxos, 1, 4096);
-            println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
-            Ok(())
+
+            let (report, policy_num, policy_den, fee_source) = if offline {
+                let mut utxos = Vec::with_capacity(plan.inputs.len());
+                for pi in &plan.inputs {
+                    let txid = Hash384::from_hex(&pi.txid_hex).map_err(|e| e.to_string())?;
+                    let owner = Hash384::from_hex(&pi.owner_hex).map_err(|e| e.to_string())?;
+                    utxos.push((
+                        OutPoint {
+                            txid,
+                            output_index: pi.output_index,
+                        },
+                        upow_consensus::UtxoRecord {
+                            amount: pi.amount,
+                            owner,
+                            created_height: pi.created_height,
+                            is_coinbase: pi.is_coinbase,
+                        },
+                    ));
+                }
+                let ctx = SimulationContext::offline(&plan);
+                let rep = simulate_plan_with_context(
+                    &plan,
+                    &utxos,
+                    1,
+                    upow_primitives::FEE_QUANTUM_BYTES as u64,
+                    &ctx,
+                );
+                (
+                    rep,
+                    1u64,
+                    upow_primitives::FEE_QUANTUM_BYTES as u64,
+                    "offline_protocol_minimum".to_string(),
+                )
+            } else {
+                let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
+                let api_addr = parse_addr(&require_flag(sub, "--api")?)?;
+                let raw = std::fs::read_to_string(&wpath).map_err(|e| e.to_string())?;
+                let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+                let owner_hex = v["owner_hex"].as_str().ok_or("missing owner_hex")?;
+                let owner = Hash384::from_hex(owner_hex).map_err(|e| e.to_string())?;
+                let snap = fetch_all_owner_utxos(api_addr, owner_hex, owner, true)?;
+                let (p_num, p_den, p_src) = fetch_live_fee_policy(api_addr);
+                let ctx = SimulationContext {
+                    expected_network: Some(AddressNetwork::active().hrp_str().to_string()),
+                    expected_chain_id_hex: Some(Hash256(ACTIVE_CHAIN_ID_BYTES).to_hex()),
+                    tip_id_hex: Some(snap.tip_id.to_hex()),
+                    tip_height: Some(snap.tip_height),
+                    state_version: Some(snap.state_version),
+                    live_evidence: true,
+                    reserved_outpoints: Vec::new(),
+                };
+                let rep = simulate_plan_with_context(&plan, &snap.utxos, p_num, p_den, &ctx);
+                (rep, p_num, p_den, p_src)
+            };
+
+            let mut obj = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("fee_policy_num".into(), serde_json::json!(policy_num));
+                map.insert("fee_policy_den".into(), serde_json::json!(policy_den));
+                map.insert("fee_policy_source".into(), serde_json::json!(fee_source));
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?
+            );
+            Ok(0)
         }
         "sign" => {
             let wpath = PathBuf::from(require_flag(sub, "--wallet-file")?);
@@ -693,11 +1086,12 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
                 signed.witness_id_hex,
                 out_path.display()
             );
-            Ok(())
+            Ok(0)
         }
         "submit" => {
             let signed_path = PathBuf::from(require_flag(sub, "--signed")?);
             let api_addr = parse_addr(&require_flag(sub, "--api")?)?;
+            let is_gateway = has_flag(sub, "--gateway");
             let bearer = get_flag(sub, "--bearer-token-file")
                 .map(|p| {
                     std::fs::read_to_string(p)
@@ -705,32 +1099,122 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
                         .map_err(|e| e.to_string())
                 })
                 .transpose()?;
-            verify_api_network(api_addr)?;
-            let raw_json = std::fs::read_to_string(&signed_path).map_err(|e| e.to_string())?;
-            let v: serde_json::Value =
-                serde_json::from_str(&raw_json).map_err(|e| e.to_string())?;
-            let tx_bytes = hex::decode(v["raw_tx_hex"].as_str().ok_or("missing raw_tx_hex")?)
+            let plan_opt = match get_flag(sub, "--plan") {
+                Some(pp) => {
+                    let pbytes = read_file_bounded_bytes(Path::new(&pp), MAX_SUBMIT_FILE_BYTES)?;
+                    Some(
+                        serde_json::from_slice::<UnsignedTransferPlan>(&pbytes)
+                            .map_err(|e| format!("invalid --plan JSON: {e}"))?,
+                    )
+                }
+                None => None,
+            };
+
+            // O16: decode and verify locally BEFORE any network I/O. Never log raw_tx_hex!
+            let raw_bytes = read_file_bounded_bytes(&signed_path, MAX_SUBMIT_FILE_BYTES)?;
+            let raw_json = std::str::from_utf8(&raw_bytes)
+                .map_err(|_| "signed packet file is not valid UTF-8".to_string())?;
+            let (tx_bytes, pkt, tid, wid) = match validate_signed_packet_local(raw_json, plan_opt.as_ref()) {
+                Ok(v) => v,
+                Err(reason) => {
+                    let outcome = SubmitOutcome::ExplicitRejected {
+                        http_status: 0,
+                        code: "local_preflight_rejected".into(),
+                        message: reason,
+                    };
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?
+                    );
+                    return Ok(outcome.cli_exit_code() as u8);
+                }
+            };
+
+            if !is_gateway {
+                if let Err(reason) = verify_api_network(api_addr) {
+                    let outcome = SubmitOutcome::Uncertain {
+                        reason: format!("node status verification failed before submit: {reason}"),
+                        txid: tid,
+                        witness_id: wid,
+                        http_status: None,
+                    };
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?
+                    );
+                    return Ok(outcome.cli_exit_code() as u8);
+                }
+            }
+
+            let gw_body;
+            let (path, content_type, payload_bytes) = if is_gateway {
+                gw_body = serde_json::to_vec(&serde_json::json!({
+                    "raw_tx_hex": pkt.raw_tx_hex,
+                    "txid_hex": tid,
+                    "witness_id_hex": wid,
+                }))
                 .map_err(|e| e.to_string())?;
-            let (code, body) = http_request_loopback(
+                (
+                    "/api/tx/submit-signed",
+                    "application/json",
+                    gw_body.as_slice(),
+                )
+            } else {
+                (
+                    "/v1/tx/submit",
+                    "application/octet-stream",
+                    tx_bytes.as_slice(),
+                )
+            };
+
+            let outcome = match http_request_loopback_full(
                 api_addr,
                 "POST",
-                "/v1/tx/submit",
+                path,
                 bearer.as_deref(),
-                Some("application/octet-stream"),
-                &tx_bytes,
-            )?;
-            if code != 200 {
-                return Err(format!("HTTP {code}: {body}"));
-            }
-            println!("{body}");
-            Ok(())
+                Some(content_type),
+                payload_bytes,
+                MAX_SUBMIT_RESP_BYTES,
+            ) {
+                Ok((code, retry_after, body)) => {
+                    if code == 0 {
+                        SubmitOutcome::Uncertain {
+                            reason: "empty or invalid HTTP status line from server".into(),
+                            txid: tid,
+                            witness_id: wid,
+                            http_status: None,
+                        }
+                    } else {
+                        classify_submit_response(
+                            code,
+                            retry_after.as_deref(),
+                            &body,
+                            &tid,
+                            &wid,
+                            is_gateway,
+                        )
+                    }
+                }
+                Err(e) => SubmitOutcome::Uncertain {
+                    reason: format!("transport error during submit (no auto-retry): {e}"),
+                    txid: tid,
+                    witness_id: wid,
+                    http_status: None,
+                },
+            };
+
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?
+            );
+            Ok(outcome.cli_exit_code() as u8)
         }
         "backup" => {
             let src = PathBuf::from(require_flag(sub, "--wallet-file")?);
             let dst = PathBuf::from(require_flag(sub, "--out")?);
             backup_keystore_noclobber(&src, &dst).map_err(|e| e.to_string())?;
             println!("WALLET_BACKUP_OK out={}", dst.display());
-            Ok(())
+            Ok(0)
         }
         "restore" => {
             let src = PathBuf::from(require_flag(sub, "--in")?);
@@ -742,7 +1226,7 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
                 dst.display(),
                 ks.address
             );
-            Ok(())
+            Ok(0)
         }
         "fee-tiers" => {
             let api_addr = parse_addr(&require_flag(sub, "--api")?)?;
@@ -757,9 +1241,152 @@ pub fn run_wallet_cmd(args: &[String]) -> Result<(), String> {
                 return Err(format!("HTTP {code}: {body}"));
             }
             println!("{body}");
-            Ok(())
+            Ok(0)
         }
         other => Err(format!("unknown wallet subcommand '{other}'")),
+    }
+}
+
+pub fn run_release_cmd(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("expected release subcommand: sign-manifest|verify-manifest".into());
+    }
+    let sub = &args[1..];
+    match args[0].as_str() {
+        "sign-manifest" => {
+            let manifest_path = PathBuf::from(require_flag(sub, "--manifest")?);
+            let pk_path = PathBuf::from(require_flag(sub, "--pk-file")?);
+            let sk_path = PathBuf::from(require_flag(sub, "--sk-file")?);
+            let out_sig = PathBuf::from(require_flag(sub, "--out-sig")?);
+
+            // Fail closed if keys missing; NEVER auto-keygen.
+            if !pk_path.is_file() {
+                return Err(format!("missing ML-DSA-87 public key file: {}", pk_path.display()));
+            }
+            if !sk_path.is_file() {
+                return Err(format!("missing ML-DSA-87 secret key file: {}", sk_path.display()));
+            }
+            let pk_bytes = decode_key_material(
+                &pk_path,
+                upow_crypto::mldsa87::MLDSA87_PUBLIC_KEY_LEN,
+                "ML-DSA-87 public key",
+            )?;
+            let sk_bytes = decode_key_material(
+                &sk_path,
+                upow_crypto::mldsa87::MLDSA87_SECRET_KEY_LEN,
+                "ML-DSA-87 secret key",
+            )?;
+            let kp = MlDsa87KeyPair::from_raw_parts(&pk_bytes, &sk_bytes)
+                .map_err(|e| format!("invalid ML-DSA-87 keypair: {e}"))?;
+            let raw = read_file_bounded_bytes(&manifest_path, MAX_RELEASE_MANIFEST_BYTES as u64)?;
+            reject_duplicate_json_keys(&raw).map_err(|e| e.to_string())?;
+            let sig_hex = sign_manifest_bytes(&raw, &kp).map_err(|e| e.to_string())?;
+            write_noclobber(&out_sig, format!("{sig_hex}\n").as_bytes())?;
+            let out = serde_json::json!({
+                "status": "signed",
+                "key_id_hex": kp.pk.key_id_hex(),
+                "manifest_sha384_hex": sha384_bytes_hex(&raw),
+                "sig_file": out_sig.display().to_string(),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        "verify-manifest" => {
+            let manifest_path = PathBuf::from(require_flag(sub, "--manifest")?);
+            let sig_path = PathBuf::from(require_flag(sub, "--sig")?);
+            let root_pk_path = PathBuf::from(require_flag(sub, "--root-pk-file")?);
+            let network = require_flag(sub, "--network")?;
+            let channel = require_flag(sub, "--channel")?;
+            let platform = require_flag(sub, "--platform")?;
+            let origin = require_flag(sub, "--origin")?;
+            let current_ver = get_flag(sub, "--current-version");
+            let now_unix: u64 = match get_flag(sub, "--now-unix") {
+                Some(s) => s.parse().map_err(|e: std::num::ParseIntError| e.to_string())?,
+                None => std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_secs(),
+            };
+            let floor_path = get_flag(sub, "--floor-file").map(PathBuf::from);
+            let artifact_path = get_flag(sub, "--artifact").map(PathBuf::from);
+            let commit_floor = has_flag(sub, "--commit-floor");
+
+            let pk_bytes = decode_key_material(
+                &root_pk_path,
+                upow_crypto::mldsa87::MLDSA87_PUBLIC_KEY_LEN,
+                "ML-DSA-87 root public key",
+            )?;
+            let pk = MlDsa87PublicKey::from_bytes(&pk_bytes)
+                .map_err(|e| format!("invalid ML-DSA-87 root public key: {e}"))?;
+            let mut pinned = std::collections::BTreeMap::new();
+            pinned.insert(pk.key_id_hex(), pk.as_bytes().to_vec());
+
+            let raw = read_file_bounded_bytes(&manifest_path, MAX_RELEASE_MANIFEST_BYTES as u64)?;
+            let sig_bytes = read_file_bounded_bytes(&sig_path, 32 * 1024)?;
+            let sig_hex = std::str::from_utf8(&sig_bytes)
+                .map_err(|_| "signature file must be UTF-8 hex".to_string())?;
+
+            let mut floor = match floor_path.as_deref() {
+                Some(fp) => PolicyFloorState::load_or_default(fp).map_err(|e| e.to_string())?,
+                None => PolicyFloorState::default(),
+            };
+            let req = ReleaseVerifyRequest {
+                expected_network: &network,
+                expected_channel: &channel,
+                expected_platform: &platform,
+                expected_source_origin: &origin,
+                now_unix,
+                current_version: current_ver.as_deref(),
+            };
+            let verified = verify_release_manifest(&raw, sig_hex, &pinned, &mut floor, &req)
+                .map_err(|e| e.to_string())?;
+
+            if let Some(ap) = artifact_path.as_deref() {
+                let file_name = ap.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let entry = verified
+                    .artifacts
+                    .iter()
+                    .find(|a| a.name == file_name)
+                    .or_else(|| {
+                        if verified.artifacts.len() == 1 {
+                            verified.artifacts.first()
+                        } else {
+                            None
+                        }
+                    })
+                    .ok_or_else(|| {
+                        format!("artifact '{file_name}' not found in verified manifest")
+                    })?;
+                verify_artifact_file(ap, entry).map_err(|e| e.to_string())?;
+            }
+
+            if commit_floor {
+                if let Some(fp) = floor_path.as_deref() {
+                    commit_release_floor(&mut floor, &verified, now_unix);
+                    floor.save_atomic(fp).map_err(|e| e.to_string())?;
+                }
+            }
+
+            let out = serde_json::json!({
+                "verified": true,
+                "network": verified.network,
+                "channel": verified.channel,
+                "platform": verified.platform,
+                "version": verified.version,
+                "release_sequence": verified.release_sequence,
+                "key_id_hex": verified.key_id,
+                "artifact_count": verified.artifacts.len(),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        other => Err(format!("unknown release subcommand '{other}'")),
     }
 }
 
@@ -817,7 +1444,7 @@ pub fn run_pool_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
     let listen: SocketAddr = get_flag(sub, "--listen")
         .map(|s| parse_addr(&s))
         .transpose()?
-        .unwrap_or_else(|| "127.0.0.1:4101".parse().unwrap());
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], DEFAULT_P2P_PORT)));
     let api_addr: Option<SocketAddr> = get_flag(sub, "--api")
         .map(|s| parse_addr(&s))
         .transpose()?;
