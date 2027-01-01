@@ -3,7 +3,7 @@
 ## 1. Network Identity (`UPOW-TESTNET-2`)
 
 - **Network**: `UPOW-TESTNET-2` (Testnet only; no real-money value; **Mainnet is NO-GO / not launched**)
-- **Downloads**: [U-PoW `v1.0.4` · historical testnet prerelease](https://github.com/kmaksuut/upow-testnet/releases/tag/v1.0.4) (always use an explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` are incompatible with `UPOW-TESTNET-2`)
+- **Downloads**: [GitHub Releases · Testnet Prereleases](https://github.com/kmaksuut/upow-testnet/releases) (always use an explicit tag URL rather than `/releases/latest`; `1.0.0` and `1.0.1` are incompatible with `UPOW-TESTNET-2`)
 - **Branch Version**: `1.0.8` (consensus wire protocol version remains `1`; P2P magic `UPT2`; outer transport upgraded to PQ TLS 1.3 `SecP384r1MLKEM1024` + mutual `ML-DSA-87`; consensus compatible with `1.0.2`–`1.0.7`)
 - **AI & Agent Discovery**: `/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/agent-card.json`, `/.well-known/ai-plugin.json`, `/sitemap.xml`, `/robots.txt`, and `Accept: text/markdown` on core routes.
 - **Chain ID**: `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf`

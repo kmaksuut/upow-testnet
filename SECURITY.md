@@ -1,6 +1,12 @@
 # Security Policy & Open-Source Release Verification
 
-U-PoW (`UPOW-TESTNET-2`) is an open-source, dual-licensed (**MIT OR Apache-2.0**) Layer-1 blockchain project. Desktop installers, CLI binaries, and explorer assets are built transparently with **zero UI obfuscation** and **zero telemetry**.
+U-PoW first-party code is released under the [MIT License](LICENSE-MIT). The current UPOW-TESTNET-2 deployment is a closed pilot. Mainnet remains NO-GO.
+
+## Trust boundaries
+
+Verify the chain and genesis before connecting. ML-DSA-44 transaction authorization, ML-DSA-87 release authentication and the TLS transport profiles serve separate purposes. The project does not claim NSA certification. Preserve the pinned publisher identity, update floor and offline signing custody through upgrades. Stop if a signature, origin or digest check fails.
+
+Pool directory badges describe reviewed identity or a disclosed commercial relationship. They cannot guarantee payment. Verify the operator key independently. Never submit a recovery phrase, signing key, bearer token or private worker logs in a support request. Report deployment credential exposure immediately, revoke affected credentials, and review access records.
 
 ## Reporting a Vulnerability
 

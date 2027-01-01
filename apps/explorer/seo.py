@@ -369,7 +369,7 @@ def build_openapi_json(origin: str, version: str, network: str) -> bytes:
                 "Query live block height, 12-interval estimated network hashrate, u128 supply counters, "
                 "3-tab snapshot-pinned address rankings, mempool status, blocks, transactions, safe archive storage metrics, and documentation."
             ),
-            "license": {"name": "Apache-2.0 OR MIT", "url": "https://github.com/kmaksuut/upow-testnet"},
+            "license": {"name": "MIT", "url": "https://github.com/kmaksuut/upow-testnet"},
         },
         "servers": [{"url": origin, "description": f"{network} Public Gateway"}],
         "paths": {

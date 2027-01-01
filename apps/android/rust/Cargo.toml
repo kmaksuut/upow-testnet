@@ -4,7 +4,7 @@
 name = "upow-android"
 version = "1.0.8"
 edition = "2021"
-license = "Apache-2.0 OR MIT"
+license = "MIT"
 
 [lib]
 name = "upow_android"
