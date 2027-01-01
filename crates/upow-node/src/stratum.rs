@@ -18,7 +18,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -272,7 +272,7 @@ struct PoolShared {
     template: Mutex<Option<Arc<SharedEpochTemplate>>>,
     job_watch: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
-    worker_count: AtomicUsize,
+    sessions: Mutex<HashMap<String, [u64; 2]>>,
     share_commit: tokio::sync::Mutex<()>,
     persist_tx: Option<mpsc::Sender<PersistCmd>>,
     pool_ready: AtomicBool,
@@ -372,6 +372,11 @@ impl RunningStratumServer {
     }
 
     pub fn public_sample(&self) -> serde_json::Value {
+        let target = self.shared.template.lock().unwrap_or_else(|e| e.into_inner())
+            .as_ref().map(|t| t.expected_target);
+        let mut sessions: Vec<[u64; 2]> = self.shared.sessions.lock().unwrap_or_else(|e| e.into_inner())
+            .values().copied().collect();
+        sessions.sort_unstable_by(|a,b| b.cmp(a));
         let eng = self.shared.p2pool.lock().unwrap_or_else(|e| e.into_inner());
         let stats = eng.stats();
         let now = unix_now();
@@ -379,7 +384,9 @@ impl RunningStratumServer {
             "network": upow_primitives::NETWORK_NAME,
             "genesis": self.shared.manifest.genesis_id.to_hex(),
             "observed_at": now,
-            "workers": self.active_workers(),
+            "workers": sessions.len(),
+            "session_counts": sessions,
+            "round_effort_pct": target.and_then(|t| eng.current_round_effort_pct(&t)),
             "miners": stats.unique_miners,
             "accepted": stats.total_shares_accepted,
             "window_shares": stats.window_len,
@@ -389,7 +396,7 @@ impl RunningStratumServer {
     }
 
     pub fn active_workers(&self) -> usize {
-        self.shared.worker_count.load(Ordering::Relaxed)
+        self.shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn is_ready(&self) -> bool {
@@ -504,7 +511,7 @@ pub async fn start_stratum_server(
         template: Mutex::new(None),
         job_watch,
         shutdown_tx,
-        worker_count: AtomicUsize::new(0),
+        sessions: Mutex::new(HashMap::new()),
         share_commit: tokio::sync::Mutex::new(()),
         persist_tx,
         pool_ready: AtomicBool::new(true),
@@ -682,13 +689,22 @@ async fn handle_worker_conn(
     if _worker_name.is_empty() || _worker_name.len() > 64 || _worker_name.chars().any(char::is_control) {
         return Err("invalid worker label".into());
     }
-    struct ActiveSession<'a>(&'a AtomicUsize);
-    impl Drop for ActiveSession<'_> {
-        fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Relaxed); }
+    struct ActiveSession<'a>(&'a Mutex<HashMap<String, [u64; 2]>>, &'a str);
+    impl ActiveSession<'_> {
+        fn record(&self, accepted: bool) {
+            let mut sessions = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(counts) = sessions.get_mut(self.1) {
+                let value = &mut counts[usize::from(!accepted)];
+                *value = value.saturating_add(1);
+            }
+        }
     }
-    shared.worker_count.fetch_add(1, Ordering::Relaxed);
-    let _session = ActiveSession(&shared.worker_count);
+    impl Drop for ActiveSession<'_> {
+        fn drop(&mut self) { self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1); }
+    }
     let session_id = random_hex_id();
+    shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(session_id.clone(), [0,0]);
+    let session = ActiveSession(&shared.sessions, &session_id);
     let cur_tpl_opt = shared
         .template
         .lock()
@@ -773,6 +789,7 @@ async fn handle_worker_conn(
                     }
                     StratumMsg::SubmitShare { job_id, nonce } => {
                         if *shut_rx.borrow() || !shared.pool_ready.load(Ordering::SeqCst) {
+                            session.record(false);
                             let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                 job_id,
                                 nonce,
@@ -784,6 +801,7 @@ async fn handle_worker_conn(
                             break;
                         }
                         let Some(issued) = active_jobs.get(&job_id).cloned() else {
+                            session.record(false);
                             let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                 job_id,
                                 nonce,
@@ -796,6 +814,7 @@ async fn handle_worker_conn(
                         };
                         let now_u = unix_now();
                         if now_u > issued.expires_at_unix {
+                            session.record(false);
                             let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                 job_id,
                                 nonce,
@@ -809,6 +828,7 @@ async fn handle_worker_conn(
                         if nonce < issued.nonce_start
                             || nonce >= issued.nonce_start.saturating_add(issued.nonce_count)
                         {
+                            session.record(false);
                             let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                 job_id,
                                 nonce,
@@ -833,6 +853,7 @@ async fn handle_worker_conn(
                             .unwrap_or_else(|e| e.into_inner())
                             .precheck_share(&cand_hdr, st, main_t, pow_limit, &source_key, now_u);
                         if let Err(e) = precheck {
+                            session.record(false);
                             let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                 job_id,
                                 nonce,
@@ -851,6 +872,7 @@ async fn handle_worker_conn(
                         })
                         .await;
                         let Ok(Ok(ev)) = eval_res else {
+                            session.record(false);
                             let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                 job_id,
                                 nonce,
@@ -902,6 +924,7 @@ async fn handle_worker_conn(
                                     main_t,
                                     shared.cfg.p2pool.min_share_target,
                                 );
+                                session.record(true);
                                 let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                     job_id,
                                     nonce,
@@ -928,6 +951,7 @@ async fn handle_worker_conn(
                                 }
                             }
                             Err(e) => {
+                                session.record(false);
                                 let _ = send_stratum_msg(&mut writer, &StratumMsg::ShareAck {
                                     job_id,
                                     nonce,

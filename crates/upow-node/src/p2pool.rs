@@ -239,6 +239,19 @@ impl P2PoolEngine {
         self.deferred_credit_atomic.get(owner).copied().unwrap_or(0)
     }
 
+    /// Estimate work since the last window candidate at the current template target.
+    /// A truncated round cannot be reconstructed from the rolling ledger.
+    pub fn current_round_effort_pct(&self, target: &Target256) -> Option<f64> {
+        let mut work = 0.0;
+        if self.window.is_empty() { return None; }
+        for entry in self.window.iter().rev() {
+            if entry.is_main_block { return Some(work * 100.0 / share_work_u128(target) as f64); }
+            work += entry.work_weight as f64;
+        }
+        if self.total_shares_accepted > self.window.len() as u64 { return None; }
+        Some(work * 100.0 / share_work_u128(target) as f64)
+    }
+
     /// Sum verified work over the retained sample, excluding the partial first interval.
     pub fn sampled_hashrate(&self, now: u64) -> Option<f64> {
         let first = self.window.front()?.timestamp;

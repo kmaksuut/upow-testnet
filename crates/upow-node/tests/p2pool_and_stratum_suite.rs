@@ -196,6 +196,10 @@ async fn o18_o19_stratum_pq_loopback_and_graceful_shutdown() {
 
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(server.active_workers(), 1);
+    let sample = server.public_sample();
+    assert_eq!(sample["session_counts"].as_array().unwrap().len(), 1);
+    assert!(!sample.to_string().contains("test-worker"));
+    assert!(!sample.to_string().contains(&owner.to_hex()));
 
     // Wrong peer pin must be rejected.
     let stop_bad = Arc::new(AtomicBool::new(false));
@@ -251,6 +255,7 @@ fn pilot_rejects_unpayable_owner_and_retains_prior_credits() {
     assert_eq!(paid.len(), 2);
     assert!(paid.iter().all(|p| p.amount == 500));
     assert_eq!(pool.sampled_hashrate(105), Some(4.0));
+    assert_eq!(pool.current_round_effort_pct(&Target256::POW_LIMIT), Some(200.0));
 }
 
 #[test]

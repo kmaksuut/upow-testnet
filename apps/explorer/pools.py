@@ -52,12 +52,12 @@ def directory():
     return rows
 
 
-def sample(row, now):
+def sample(row, now, detail=False):
     folder = os.environ.get("UPOW_POOL_SAMPLES")
     if not row["pin"] or not folder:
         return {"status": "unavailable"}
     try:
-        data = load_file(Path(folder) / (row["slug"] + ".json"), 8192)
+        data = load_file(Path(folder) / (row["slug"] + ".json"), 98304)
         if data["network"] != NETWORK or data["genesis"] != GENESIS or data["pool_id"] != row["pin"]:
             raise ValueError("unbound sample")
         at = data["observed_at"]
@@ -74,6 +74,19 @@ def sample(row, now):
                     raise ValueError("invalid hashrate")
             elif type(value) is not int or not 0 <= value <= 2**53 - 1:
                 raise ValueError("invalid counter")
+        effort = data.get("round_effort_pct")
+        if effort is not None:
+            if type(effort) not in (float, int) or not math.isfinite(effort) or not 0 <= effort <= 1e50:
+                raise ValueError("invalid effort")
+            public["round_effort_pct"] = effort
+        if detail and "session_counts" in data:
+            pairs = data["session_counts"]
+            if (not isinstance(pairs, list) or len(pairs) != public["workers"] or len(pairs) > 2048
+                    or any(not isinstance(pair, list) or len(pair) != 2
+                           or any(type(v) is not int or not 0 <= v <= 2**53 - 1 for v in pair)
+                           for pair in pairs)):
+                raise ValueError("invalid session counts")
+            public["session_counts"] = sorted(pairs, reverse=True)
         return {"status": "reported", "observed_at": at, **public}
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
         return {"status": "unavailable"}
@@ -90,4 +103,4 @@ def response(slug=None):
     mail = os.environ.get("UPOW_POOL_CONTACT", "")
     return 200, {"schema": "upow-pools-v1", "network": NETWORK, "as_of": now,
                  "contact": mail if MAIL.fullmatch(mail) else None,
-                 "pools": [{**row, **sample(row, now)} for row in rows]}
+                 "pools": [{**row, **sample(row, now, detail=slug is not None)} for row in rows]}

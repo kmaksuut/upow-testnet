@@ -17,6 +17,8 @@ interface Pool {
   workers?: number;
   accepted?: number;
   candidates?: number;
+  round_effort_pct?: number;
+  session_counts?: [number, number][];
   window_shares?: number;
 }
 
@@ -55,10 +57,15 @@ function metrics(p: Pool) {
   ];
 }
 function Detail({ pool }: { pool: Pool }) {
+  const [page, setPage] = useState(0);
+  const sessions = pool.session_counts ?? [];
+  const pages = Math.max(1, Math.ceil(sessions.length / 20));
+  const index = Math.min(page, pages - 1);
   const values = metrics(pool);
   const rows = [
     ...labels.map((label, i) => [label, values[i]]),
     ["Accepted shares", fmt(pool.accepted)], ["Shares in window", fmt(pool.window_shares)],
+    ["Round effort", pool.round_effort_pct == null ? "-" : fmt(pool.round_effort_pct) + "%"],
     ["Block candidates", fmt(pool.candidates)], ["Reward maturity", "100 blocks"],
     ["Last sample (UTC)", pool.observed_at ? new Date(pool.observed_at * 1000).toISOString() : "No sample"],
     ["Pool identity", pool.pin ?? "Awaiting configuration"]
@@ -69,7 +76,26 @@ function Detail({ pool }: { pool: Pool }) {
     <div className="pool-marks">{[pool.trust, ...pool.badges].map(kind => <Emblem kind={kind} key={kind} />)}</div>
     <dl className="pool-insights">{rows.map(([label, value]) =>
       <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    <h2>Active workers</h2>
+    {!pool.session_counts ? <p>Session reports unavailable.</p> : !sessions.length ?
+      <p>No subscribed workers at the last observation.</p> : <>
+      <p>Each row shows one session. Ranks change with each sample. Names and addresses stay private.</p>
+      <table className="upow-table">
+        <caption className="sr-only">Current sessions ranked by accepted shares</caption>
+        <thead><tr><th scope="col">Rank</th><th scope="col">Accepted</th><th scope="col">Rejected</th></tr></thead>
+        <tbody>{sessions.slice(index * 20, index * 20 + 20).map(([accepted, rejected], i) =>
+          <tr key={i}><th scope="row">#{index * 20 + i + 1}</th>
+            <td data-label="Accepted">{fmt(accepted)}</td><td data-label="Rejected">{fmt(rejected)}</td></tr>)}</tbody>
+      </table>
+      {pages > 1 && <nav aria-label="Worker pages">
+        <button className="upow-btn" disabled={!index} onClick={() => setPage(index - 1)}>Previous</button>
+        <span aria-live="polite"> {index + 1} / {pages} </span>
+        <button className="upow-btn" disabled={index + 1 >= pages} onClick={() => setPage(index + 1)}>Next</button>
+      </nav>}
+    </>}
     <h2>How to read these figures</h2>
+    <p>Round effort compares estimated work since the previous candidate with expected work at the current
+      block target. It can exceed 100%. It cannot predict the next block. Incomplete rounds show a dash.</p>
     <p>Miners are distinct payout addresses in the current work window. Workers are subscribed sessions.
       Hashrate is estimated from accepted work. A candidate can still be rejected or orphaned.</p>
     <p>Shares measure contributions. Only payments included in the canonical chain count toward reward maturity.
@@ -82,6 +108,8 @@ export default function PoolsPage({ slug }: { slug?: string }) {
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
   useEffect(() => {
+    setData(undefined);
+    setError("");
     const ctl = new AbortController();
     let timer: number;
     async function load() {
@@ -104,7 +132,7 @@ export default function PoolsPage({ slug }: { slug?: string }) {
   return <section className="pool-view">
     {error ? <p role="alert">{error} <a href="/pools">Open directory</a></p> :
     !data ? <p role="status">Loading mining pools…</p> :
-    slug ? <Detail pool={data.pools[0]} /> : <>
+    slug ? <Detail key={slug} pool={data.pools[0]} /> : <>
       <h1 tabIndex={-1}>Mining pools</h1>
       <p>Closed testnet · Operator reports expire after 60 seconds. A dash means no current data.</p>
       <label>Find a pool

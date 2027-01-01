@@ -2,6 +2,8 @@
 canonical hashrate normalization, 12-interval short-window rate, 3-tab snapshot-pinned
 address rankings, docs endpoints, relative difficulty, and reward countdown."""
 
+import http.client
+import socket
 import importlib.util
 import json
 import pathlib
@@ -345,15 +347,24 @@ class TestGatewayAndExplorer103(unittest.TestCase):
                     self.assertEqual(ptb["rows"][0]["height"], 1)
 
                 # Browser work POST hardening: cross-origin 403, empty 400, >8192 413
-                req_cors = urllib.request.Request(
-                    base + "/api/browser-work/lease",
-                    data=b"{}",
-                    method="POST",
-                    headers={"Origin": "https://evil.example", "Content-Type": "application/json"},
-                )
-                with self.assertRaises(urllib.error.HTTPError) as c403:
-                    urllib.request.urlopen(req_cors, timeout=5)
-                self.assertEqual(c403.exception.code, 403)
+                # These responses intentionally reject a request before reading its body.
+                # Send each loopback fixture as a single buffer. urllib's separate header
+                # and body writes race the server closing the socket on Linux.
+                def rejected_status(payload, headers):
+                    host, port = srv.server_address[:2]
+                    lines = ["POST /api/browser-work/lease HTTP/1.1", f"Host: {host}:{port}",
+                             "Connection: close", f"Content-Length: {len(payload)}"]
+                    lines.extend(f"{key}: {value}" for key, value in headers.items())
+                    raw = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + payload
+                    with socket.create_connection((host, port), timeout=5) as sock:
+                        sock.sendall(raw)
+                        with http.client.HTTPResponse(sock) as response:
+                            response.begin()
+                            return response.status
+
+                self.assertEqual(rejected_status(b"{}", {
+                    "Origin": "https://evil.example", "Content-Type": "application/json"
+                }), 403)
 
                 # When gateway_port is set to unreachable loopback, test empty 400 / >8192 413 / TE 400
                 explorer.gateway_port = 1
@@ -362,10 +373,7 @@ class TestGatewayAndExplorer103(unittest.TestCase):
                     (b"x" * 8193, 413, {"Origin": base, "Content-Type": "application/json"}),
                     (b"{}", 400, {"Origin": base, "Content-Type": "application/json", "Transfer-Encoding": "chunked"}),
                 ]:
-                    rq = urllib.request.Request(base + "/api/browser-work/lease", data=data_b, method="POST", headers=hdrs)
-                    with self.assertRaises(urllib.error.HTTPError) as cex:
-                        urllib.request.urlopen(rq, timeout=5)
-                    self.assertEqual(cex.exception.code, expected_code)
+                    self.assertEqual(rejected_status(data_b, hdrs), expected_code)
             finally:
                 srv.shutdown()
                 srv.server_close()

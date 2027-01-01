@@ -47,6 +47,8 @@ ROUTES = [
     ("supply", "/explorer/supply"),
     ("status", "/explorer/status"),
     ("mine", "/mine/"),
+    ("pools", "/pools"),
+    ("pool_detail", "/pools/upow"),
     ("guide", "/guide"),
     ("whitepaper", "/whitepaper"),
 ]

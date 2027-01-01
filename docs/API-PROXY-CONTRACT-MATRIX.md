@@ -41,4 +41,4 @@
 
 ## Closed pilot additions for the 1.0.9 candidate
 
-Explorer handles GET /api/pools and GET /api/pools/{slug} under the existing fallback path. The node admin API is never a public pool backend. The response is bounded to 128 operators, with 128 KiB of local metadata and 8 KiB per observation. A missing slug returns 404. Invalid registry configuration returns 503. Serve uncached, preserve upstream refusal codes and verify both edge examples before activation. See [operator controls](POOL-PILOT.md).
+Explorer handles GET /api/pools and GET /api/pools/{slug} under the existing fallback path. The node admin API is never a public pool backend. The response is bounded to 128 operators, with 128 KiB of local metadata and 96 KiB per observation. A missing slug returns 404. Invalid registry configuration returns 503. Serve uncached, preserve upstream refusal codes and verify both edge examples before activation. See [operator controls](POOL-PILOT.md).

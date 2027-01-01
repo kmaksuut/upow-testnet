@@ -59,6 +59,18 @@ class DirectoryTests(unittest.TestCase):
                 self.save()
                 self.assertEqual(pools.sample(self.row, 1000), {"status": "unavailable"})
 
+    def test_session_rows_only_on_detail(self):
+        self.data.update(session_counts=[[5, 2]], round_effort_pct=126.2)
+        self.save()
+        with patch.object(pools.time, "time", return_value=1010):
+            self.assertNotIn("session_counts", pools.response()[1]["pools"][1])
+            row = pools.response("lab")[1]["pools"][0]
+            self.assertEqual(row["session_counts"], [[5, 2]])
+            self.assertEqual(row["round_effort_pct"], 126.2)
+            self.data.update(session_counts=[["worker", 5, 2]])
+            self.save()
+            self.assertEqual(pools.response("lab")[1]["pools"][0]["status"], "unavailable")
+
     def test_stale_is_not_zero(self):
         self.assertEqual(pools.sample(self.row, 1061), {"status": "stale", "observed_at": 1000})
 
