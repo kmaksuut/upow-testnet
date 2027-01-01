@@ -155,6 +155,57 @@ fn verify_raw_receipt(
     })
 }
 
+/// Parses HTTP `Retry-After` (delta-seconds or RFC 7231 HTTP-date) with safe bounds (`1..=300` secs).
+pub fn parse_retry_after_secs(header: Option<&str>, now_unix: u64) -> Option<u64> {
+    let raw = header?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(secs.clamp(1, 300));
+    }
+    // Parse RFC 7231 IMF-fixdate: e.g. "Wed, 21 Oct 2015 07:28:00 GMT"
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() == 6 && parts[5].eq_ignore_ascii_case("GMT") {
+        let day: i64 = parts[1].parse().ok()?;
+        let month: i64 = match parts[2] {
+            "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4,
+            "May" => 5, "Jun" => 6, "Jul" => 7, "Aug" => 8,
+            "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+            _ => return None,
+        };
+        let year: i64 = parts[3].parse().ok()?;
+        let hms: Vec<&str> = parts[4].split(':').collect();
+        if hms.len() != 3 {
+            return None;
+        }
+        let hour: i64 = hms[0].parse().ok()?;
+        let min: i64 = hms[1].parse().ok()?;
+        let sec: i64 = hms[2].parse().ok()?;
+        if !(1..=31).contains(&day) || !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=60).contains(&sec) || year < 1970 {
+            return None;
+        }
+        // Howard Hinnant civil-from-date inverse (days since 1970-01-01)
+        let y = year - if month <= 2 { 1 } else { 0 };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = month + if month > 2 { -3 } else { 9 };
+        let doy = (153 * mp + 2) / 5 + day - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        let target_unix = days.checked_mul(86_400)? + hour * 3600 + min * 60 + sec;
+        if target_unix <= 0 {
+            return None;
+        }
+        let target = target_unix as u64;
+        if target <= now_unix {
+            return Some(1);
+        }
+        return Some((target - now_unix).clamp(1, 300));
+    }
+    None
+}
+
 /// Parses an HTTP `POST /v1/tx/submit` or gateway `/api/tx/submit-signed` response strictly.
 pub fn classify_submit_response(
     http_status: u16,
@@ -163,6 +214,31 @@ pub fn classify_submit_response(
     expected_txid: &str,
     expected_witness_id: &str,
     is_gateway_wrapper: bool,
+) -> SubmitOutcome {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    classify_submit_response_at(
+        http_status,
+        retry_after_header,
+        body,
+        expected_txid,
+        expected_witness_id,
+        is_gateway_wrapper,
+        now_unix,
+    )
+}
+
+/// Clock-injectable variant of `classify_submit_response` for deterministic Retry-After tests (R09).
+pub fn classify_submit_response_at(
+    http_status: u16,
+    retry_after_header: Option<&str>,
+    body: &str,
+    expected_txid: &str,
+    expected_witness_id: &str,
+    is_gateway_wrapper: bool,
+    now_unix: u64,
 ) -> SubmitOutcome {
     let trimmed = body.trim();
     match http_status {
@@ -218,7 +294,8 @@ pub fn classify_submit_response(
             }
         }
         429 => {
-            let retry_after_secs = retry_after_header.and_then(|v| v.trim().parse::<u64>().ok());
+            let retry_after_secs = parse_retry_after_secs(retry_after_header, now_unix)
+                .or(Some(5));
             SubmitOutcome::RateLimited {
                 retry_after_secs,
                 message: if trimmed.is_empty() {
@@ -236,10 +313,17 @@ pub fn classify_submit_response(
         },
         400 | 409 | 422 => {
             let lower = trimmed.to_ascii_lowercase();
+            // Do NOT classify "duplicate input" / "duplicate outpoint" rejections as AlreadyKnown (R09)!
+            let is_duplicate_tx = (lower.contains("duplicate_tx")
+                || lower.contains("duplicate transaction"))
+                && !lower.contains("duplicate input")
+                && !lower.contains("duplicate_input")
+                && !lower.contains("duplicate outpoint");
             if lower.contains("already_known")
                 || lower.contains("already known")
                 || lower.contains("already_in_mempool")
-                || lower.contains("duplicate")
+                || lower.contains("already in mempool")
+                || is_duplicate_tx
             {
                 return SubmitOutcome::AlreadyKnown {
                     txid: expected_txid.to_string(),

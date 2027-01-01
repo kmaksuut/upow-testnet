@@ -17,16 +17,42 @@ Do **not** disclose consensus bugs, key-handling issues, or exploitable vulnerab
 
 ## Verifying Official Downloads
 
-Every release published at https://github.com/kmaksuut/upow-testnet/releases includes:
+Require both of the following before installing any release from https://github.com/kmaksuut/upow-testnet/releases. Treat missing verification material as a failed check.
 
-1. **`SHA256SUMS.txt`** — SHA-256 digests for every release asset (informational; NOT sufficient alone without a detached `ML-DSA-87` signature):
-   ```powershell
-   Get-FileHash -Algorithm SHA256 .\upow-desktop-1.0.8-x64-setup.exe
-   # Verify detached ML-DSA-87 release manifest (primary root of trust):
-   upow-cli release verify-manifest --manifest release-manifest-1.0.8.json --pubkey <pinned-mldsa87-pubkey-hex>
+1. **`SHA256SUMS.txt`** — SHA-256 digests for every release payload (informational convenience check; NOT sufficient alone without a detached `ML-DSA-87` signature).
+
+2. **Detached Post-Quantum Release Manifest (`ML-DSA-87`, FIPS 204)** — Platform update manifests (`release-manifest-beta-windows-x86_64.json` for Desktop and `release-manifest.json` for Android) use detached `ML-DSA-87` signatures with context `UPOW-RELEASE-MANIFEST-v1`, **FIPS 180-4 `SHA-384`** artifact digests (`"digest_algorithm": "sha-384"`), optional SHA-256 cross-check digests, and persistent anti-rollback floors. Release **key IDs** are derived via `SHA3-256("UPOW-KEY-ID-v1" || pubkey)`, while consensus/protocol hashing uses `SHA3-384`.
+
+   Assume a previously authenticated `upow-cli`, an independently approved `approved-release-root.hex` public key file, and the exact locally staged assets. Verifying a manifest, verifying a payload (`--artifact`), and persisting a rollback floor (`--floor-file` + `--commit-floor`) are distinct actions. Read-only checks without `--commit-floor` do **not** write any persistent state; passing `--commit-floor` without `--floor-file` is rejected.
+
+   ```sh
+   upow-cli release verify-manifest \
+     --manifest release-manifest-beta-windows-x86_64.json \
+     --sig release-manifest-beta-windows-x86_64.json.sig \
+     --root-pk-file approved-release-root.hex \
+     --network UPOW-TESTNET-2 --channel beta --platform windows-x86_64 \
+     --origin https://github.com/kmaksuut/upow-testnet \
+     --artifact upow-desktop-1.0.8-x64-setup.exe
+
+   upow-cli release verify-manifest \
+     --manifest release-manifest.json --sig release-manifest.json.sig \
+     --root-pk-file approved-release-root.hex \
+     --network UPOW-TESTNET-2 --channel beta --platform android-arm64 \
+     --origin https://github.com/kmaksuut/upow-testnet \
+     --artifact upow-android-1.0.8-arm64-v8a.apk
    ```
 
-2. **Detached Post-Quantum Release Manifest (`ML-DSA-87`, FIPS 204)** — All Desktop, CLI, and Android self-update clients verify the detached `ML-DSA-87` manifest signature, exact `SHA3-384` artifact digest, version/channel, and persistent anti-rollback floor before launching or installing any update.
+   For new releases, `release-inventory-v1.json` + `.sig` (context `UPOW-RELEASE-INVENTORY-v1`) enumerates all distributable payloads, checksums, documents (such as the whitepaper PDF), and platform manifests/signatures without circular self-hashing. Verify a directory with:
+
+   ```sh
+   upow-cli release verify-inventory \
+     --inventory release-inventory-v1.json --sig release-inventory-v1.json.sig \
+     --root-pk-file approved-release-root.hex \
+     --network UPOW-TESTNET-2 --channel beta \
+     --dir ./staged-release
+   ```
+
+   Pass `--current-version <ver> --floor-file <path> --commit-floor` only when intentionally recording an accepted release as the local anti-rollback floor. See [docs/RELEASE-VERIFICATION-AND-MIGRATION.md](docs/RELEASE-VERIFICATION-AND-MIGRATION.md) for the client migration and inventory compatibility matrix.
 
 3. **Hybrid Post-Quantum Installer Signature (`SFX V4`: Ed25519 + FIPS 204 ML-DSA-65)** — The Windows installer is built with open-source [`tauri-custom-installer`](https://github.com/kmaksuut/tauri-custom-installer) and pins both classical Ed25519 and post-quantum ML-DSA-65 publisher keys inside the runtime stub:
    - Pinned Ed25519 Public Key: `adb48adaf29cbbefd0b9f75e574419a7efa507c79934786ef0d969d9f686729b`

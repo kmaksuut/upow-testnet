@@ -3,11 +3,19 @@ canonical hashrate normalization, 12-interval short-window rate, 3-tab snapshot-
 address rankings, docs endpoints, relative difficulty, and reward countdown."""
 
 import importlib.util
+import json
 import pathlib
 import sqlite3
 import tempfile
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 import sys
-import tomllib
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 compatibility
+    tomllib = None
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -225,6 +233,142 @@ class TestGatewayAndExplorer103(unittest.TestCase):
         self.assertTrue(seo.wants_markdown({"Accept": "text/markdown"}, {}))
         self.assertFalse(seo.wants_markdown({"Accept": "text/html,application/xhtml+xml"}, {}))
         self.assertTrue(seo.wants_markdown({"Accept": "text/html"}, {"format": ["md"]}))
+
+    def test_ard_manifest_and_tomllib_fallback_and_xss_jsonld(self):
+        seo = self.exp.seo
+        origin = "https://explorer.example.org"
+        ard_raw = seo.build_ard_json(origin, seo.APP_VERSION, "UPOW-TESTNET-2")
+        ard = json.loads(ard_raw.decode("utf-8"))
+        self.assertEqual(ard["specVersion"], "0.9")
+        self.assertEqual(len(ard["entries"]), 2)
+        for entry in ard["entries"]:
+            self.assertTrue(entry["identifier"].startswith("urn:air:explorer.example.org:"))
+            self.assertIn("url", entry)
+            self.assertNotIn("data", entry)
+            self.assertTrue(2 <= len(entry["representativeQueries"]) <= 5)
+
+        # Verify tomllib=None fallback still reads authoritative version from Cargo.toml
+        orig_tomllib = seo.tomllib
+        try:
+            seo.tomllib = None
+            self.assertEqual(seo.load_workspace_version(), seo.APP_VERSION)
+        finally:
+            seo.tomllib = orig_tomllib
+
+        # Verify JSON-LD escapes </script> inside route strings
+        rendered = seo.render_ssr_html(
+            '<html><head></head><body><div id="root"></div></body></html>',
+            "/explorer/tx/" + ("a" * 96),
+            origin,
+            seo.APP_VERSION,
+            "UPOW-TESTNET-2",
+            42,
+        ).decode("utf-8")
+        self.assertIn('rel="ard"', rendered)
+        self.assertIn('rel="ai-catalog"', rendered)
+        self.assertEqual(rendered.count('<script type="application/ld+json">'), 1)
+
+    def test_http_endpoints_ard_pagination_head_and_work_limits(self):
+        with tempfile.TemporaryDirectory() as td:
+            dbp = pathlib.Path(td) / "chain.db"
+            owner_a, owner_b, owner_c, _tip_ts = make_synthetic_chain_db(dbp)
+            explorer = self.exp.Explorer(dbp)
+            explorer.gateway_port = None
+            idx = explorer.indexes["pilot"]
+            idx.blocks = [(bytes.fromhex("286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6"), [], [])]
+            for h in range(1, 15):
+                idx.blocks.append((h.to_bytes(48, "big"), [], []))
+            tx_counter = 0
+            for h in range(1, 15):
+                cb_id = f"{tx_counter:096x}"
+                tx_counter += 1
+                cb = (cb_id, h, h.to_bytes(48, "big").hex(), 0, [], [(owner_a, 1000)], 0, 0, 1, 100, 100)
+                idx.txs[cb_id] = cb
+                t_list = [cb]
+                for _k in range(2):
+                    tx_id = f"{tx_counter:096x}"
+                    tx_counter += 1
+                    burn = 50 if (h == 1 and _k == 1) else 0
+                    tx = (tx_id, h, h.to_bytes(48, "big").hex(), _k + 1, [(cb_id, 0)], [(owner_b, 900 - burn)], 10, burn, 1, 200, 200)
+                    idx.txs[tx_id] = tx
+                    t_list.append(tx)
+                idx.blocks[h] = (idx.blocks[h][0], t_list, [owner_a, owner_b])
+            idx.history[owner_a] = [(tid, 1000) for tid in list(idx.txs.keys())[:26]]
+            idx.history[owner_b] = [(tid, 900) for tid in list(idx.txs.keys())[:26]]
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), self.exp.make_handler(explorer))
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                # ARD + AI Catalog byte equality, GET & HEAD, exact media type
+                with urllib.request.urlopen(base + "/.well-known/ard.json", timeout=5) as r1:
+                    ard_bytes = r1.read()
+                    self.assertEqual(r1.status, 200)
+                    self.assertTrue(r1.headers.get("Content-Type", "").startswith("application/ai-catalog+json"))
+                with urllib.request.urlopen(base + "/.well-known/ai-catalog.json", timeout=5) as r2:
+                    cat_bytes = r2.read()
+                    self.assertEqual(r2.status, 200)
+                    self.assertTrue(r2.headers.get("Content-Type", "").startswith("application/ai-catalog+json"))
+                self.assertEqual(ard_bytes, cat_bytes)
+                req_head = urllib.request.Request(base + "/.well-known/ard.json", method="HEAD")
+                with urllib.request.urlopen(req_head, timeout=5) as rh:
+                    self.assertEqual(rh.status, 200)
+
+                # HEAD /api/events must return headers without hanging stream; HEAD /api/live -> 405
+                with urllib.request.urlopen(urllib.request.Request(base + "/api/events", method="HEAD"), timeout=5) as rev:
+                    self.assertEqual(rev.status, 200)
+                    self.assertEqual(rev.headers.get("X-Accel-Buffering"), "no")
+                with self.assertRaises(urllib.error.HTTPError) as ctx_live:
+                    urllib.request.urlopen(urllib.request.Request(base + "/api/live", method="HEAD"), timeout=5)
+                self.assertEqual(ctx_live.exception.code, 405)
+
+                # /api/blocks legacy vs paged=1
+                with urllib.request.urlopen(base + "/api/blocks", timeout=5) as rb:
+                    self.assertIsInstance(json.loads(rb.read()), list)
+                with urllib.request.urlopen(base + "/api/blocks?paged=1&offset=0&limit=5", timeout=5) as rbp:
+                    pb = json.loads(rbp.read())
+                    self.assertEqual(pb["total_blocks"], 15)
+                    self.assertEqual(len(pb["rows"]), 5)
+                    self.assertEqual(pb["next_offset"], 5)
+
+                # /api/transactions pagination & kind=burn (only match sits at oldest block h=1!)
+                with urllib.request.urlopen(base + "/api/transactions?offset=0&limit=10", timeout=5) as rt1:
+                    pt1 = json.loads(rt1.read())
+                    self.assertEqual(pt1["total_transactions"], 42)
+                    self.assertEqual(len(pt1["rows"]), 10)
+                    self.assertEqual(pt1["next_offset"], 10)
+                with urllib.request.urlopen(base + "/api/transactions?kind=burn&offset=0&limit=10", timeout=5) as rtb:
+                    ptb = json.loads(rtb.read())
+                    self.assertEqual(ptb["total_transactions"], 1)
+                    self.assertEqual(ptb["rows"][0]["height"], 1)
+
+                # Browser work POST hardening: cross-origin 403, empty 400, >8192 413
+                req_cors = urllib.request.Request(
+                    base + "/api/browser-work/lease",
+                    data=b"{}",
+                    method="POST",
+                    headers={"Origin": "https://evil.example", "Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as c403:
+                    urllib.request.urlopen(req_cors, timeout=5)
+                self.assertEqual(c403.exception.code, 403)
+
+                # When gateway_port is set to unreachable loopback, test empty 400 / >8192 413 / TE 400
+                explorer.gateway_port = 1
+                for data_b, expected_code, hdrs in [
+                    (b"", 400, {"Origin": base, "Content-Type": "application/json"}),
+                    (b"x" * 8193, 413, {"Origin": base, "Content-Type": "application/json"}),
+                    (b"{}", 400, {"Origin": base, "Content-Type": "application/json", "Transfer-Encoding": "chunked"}),
+                ]:
+                    rq = urllib.request.Request(base + "/api/browser-work/lease", data=data_b, method="POST", headers=hdrs)
+                    with self.assertRaises(urllib.error.HTTPError) as cex:
+                        urllib.request.urlopen(rq, timeout=5)
+                    self.assertEqual(cex.exception.code, expected_code)
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
 
 def run():

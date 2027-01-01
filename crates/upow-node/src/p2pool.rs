@@ -88,6 +88,8 @@ pub enum P2PoolError {
     InvalidShareTarget,
     #[error("invalid share PoW: {0}")]
     InvalidPow(String),
+    #[error("reward window has reached its payout address limit")]
+    PayoutCapacity,
     #[error("duplicate share")]
     DuplicateShare,
     #[error("invalid share timestamp")]
@@ -184,6 +186,7 @@ pub enum LoadOutcome {
 const MAX_RATE_SOURCES: usize = 4_096;
 
 /// Bounded PPLNS sharechain engine with deterministic threshold payouts and atomic persistence.
+#[derive(Clone)]
 pub struct P2PoolEngine {
     cfg: P2PoolConfig,
     window: VecDeque<ShareRecord>,
@@ -221,12 +224,27 @@ impl P2PoolEngine {
         &self.cfg
     }
 
+    pub(crate) fn publish_accounting(&mut self, mut committed: Self) {
+        // Session rate accounting may have advanced during the disk write.
+        std::mem::swap(&mut committed.source_hits, &mut self.source_hits);
+        committed.rejected_rate_limited = self.rejected_rate_limited;
+        *self = committed;
+    }
+
     pub fn sequence(&self) -> u64 {
         self.sequence
     }
 
     pub fn deferred_credit(&self, owner: &Hash384) -> u64 {
         self.deferred_credit_atomic.get(owner).copied().unwrap_or(0)
+    }
+
+    /// Sum verified work over the retained sample, excluding the partial first interval.
+    pub fn sampled_hashrate(&self, now: u64) -> Option<f64> {
+        let first = self.window.front()?.timestamp;
+        if self.window.len() < 2 || first >= now { return None; }
+        let work: f64 = self.window.iter().skip(1).map(|s| s.work_weight as f64).sum();
+        Some(work / (now - first) as f64)
     }
 
     pub fn stats(&self) -> P2PoolStats {
@@ -467,6 +485,12 @@ impl P2PoolEngine {
             return Err(P2PoolError::InvalidPow("digest exceeds share_target".into()));
         }
 
+        // Never accept work for a new beneficiary whose output would be truncated.
+        if self.owner_weights.len() >= self.cfg.max_payout_outputs
+            && !self.owner_weights.contains_key(&miner_owner)
+        {
+            return Err(P2PoolError::PayoutCapacity);
+        }
         let work_weight = share_work_u128(&share_target);
         let rec = ShareRecord {
             share_id,
@@ -744,8 +768,8 @@ impl P2PoolEngine {
             .saturating_mul((recent_count as u64).saturating_sub(1).max(1));
         let raw = last.share_target.to_u512();
         let scaled = raw
-            .checked_mul_u64(ideal)
-            .map(|v| div_u512_by_u64(v, elapsed))
+            .checked_mul_u64(elapsed)
+            .map(|v| div_u512_by_u64(v, ideal))
             .unwrap_or_else(|| max_t.to_u512());
         clamp_target_between(scaled, min_t, max_t)
     }

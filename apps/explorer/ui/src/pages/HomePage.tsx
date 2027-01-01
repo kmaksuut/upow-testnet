@@ -22,6 +22,8 @@ function BlockEnteringChainSvg() {
   return (
     <svg
       viewBox="0 0 380 180"
+      width={380}
+      height={180}
       role="img"
       aria-label="Illustration of a verified block entering the U-PoW chain"
     >
@@ -130,8 +132,8 @@ export default function HomePage({ dash, dashError, onNavigate }: HomePageProps)
           <article className="upow-card">
             <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>Verifiable supply</h3>
             <p style={{ margin: 0, color: "var(--muted)", fontSize: 13.5, lineHeight: 1.55 }}>
-              Zero premine and no fixed maximum supply. Block rewards follow the <code className="mono">smooth-6y-annual</code>{" "}
-              reward schedule, stepping from 1,000 to a permanent 100 UPOW/block at height 1,577,881.
+              Zero premine. Block rewards follow the <code className="mono">smooth-6y-annual</code>{" "}
+              reward schedule, stepping from 1,000 to a permanent 100 UPOW/block tail at height 1,577,881.
             </p>
           </article>
         </div>

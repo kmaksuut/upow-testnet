@@ -105,7 +105,7 @@ export default function DocsPage({ kind }: DocsPageProps) {
           {isWp ? " The current edition PDF may still be available via the Download PDF link above." : ""}
         </div>
       ) : !doc ? (
-        <div className="upow-card loading-fallback" role="status">
+        <div className="upow-card loading-fallback" role="status" style={{ minHeight: 600 }}>
           Loading {isWp ? "whitepaper" : "guide"}…
         </div>
       ) : (

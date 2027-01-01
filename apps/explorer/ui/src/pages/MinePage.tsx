@@ -81,153 +81,156 @@ export default function MinePage({
         battery drain, and heat. Testnet units carry zero monetary value.
       </p>
 
-      <div style={{ marginBottom: 20 }}>
-        <MiningCalculator
-          networkHashrateHps={
-            shortHr.display_state === "stale" ? null : (shortHr.estimated_hps ?? diagHr.estimatedHps)
-          }
-          networkState={
-            shortHr.display_state === "stale"
-              ? "stale"
-              : shortHr.estimated_hps !== null
-                ? "live"
-                : diagHr.displayState
-          }
-          currentHeight={activeHeight}
-          localMinerHps={minerActive && minerStats.hps > 0 ? minerStats.hps : null}
-        />
-        <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 6 }}>
-          Estimate window: 12 completed intervals
-          {shortHr.tip_age_secs !== null ? ` · Last block ${formatBlockAge(shortHr.tip_age_secs)}` : ""}.{" "}
-          <a
-            href="/explorer/supply"
-            style={{ color: "var(--accent-strong)" }}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate("/explorer/supply");
-            }}
-          >
-            View full Reward Schedule →
-          </a>
+      <div className="mine-workspace-grid">
+        <div style={{ minWidth: 0, display: "grid", gap: 8, alignContent: "start" }}>
+          <h2 style={{ fontSize: 18, margin: 0 }}>Mining Calculator</h2>
+          <MiningCalculator
+            networkHashrateHps={
+              shortHr.display_state === "stale" ? null : (shortHr.estimated_hps ?? diagHr.estimatedHps)
+            }
+            networkState={
+              shortHr.display_state === "stale"
+                ? "stale"
+                : shortHr.estimated_hps !== null
+                  ? "live"
+                  : diagHr.displayState
+            }
+            currentHeight={activeHeight}
+            localMinerHps={minerActive && minerStats.hps > 0 ? minerStats.hps : null}
+          />
+          <div style={{ fontSize: 12, color: "var(--muted)" }}>
+            Estimate window: 12 completed intervals
+            {shortHr.tip_age_secs !== null ? ` · Last block ${formatBlockAge(shortHr.tip_age_secs)}` : ""}.{" "}
+            <a
+              href="/explorer/supply"
+              style={{ color: "var(--accent-strong)" }}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate("/explorer/supply");
+              }}
+            >
+              View full Reward Schedule →
+            </a>
+          </div>
+        </div>
+
+        <div className="mine-panel" style={{ display: "grid", gap: 8, alignContent: "start" }}>
+          <h2 style={{ fontSize: 18, margin: 0 }}>Browser Solo Miner (Opt-In)</h2>
+          <div className="upow-card mine-grid">
+            <div>
+              <label className="upow-label" htmlFor="web-miner-addr">
+                Public Testnet Payout Address (ut21…)
+              </label>
+              <input
+                id="web-miner-addr"
+                className="upow-input mono"
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                maxLength={89}
+                placeholder="ut21… (never enter a private key)"
+                value={minerAddr}
+                onChange={(e) => {
+                  setMinerAddr(e.target.value);
+                  setAddrCheckMsg(e.target.value.trim() ? isValidUt21Fallback(e.target.value).msg : "");
+                }}
+              />
+              {addrCheckMsg && (
+                <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>{addrCheckMsg}</div>
+              )}
+            </div>
+
+            <div>
+              <label className="upow-label" htmlFor="web-miner-duty">
+                Work / Rest Duty Ratio ({minerDuty}%)
+              </label>
+              <select
+                id="web-miner-duty"
+                className="upow-select"
+                value={minerDuty}
+                onChange={(e) => setMinerDuty(Number(e.target.value))}
+              >
+                <option value={25}>Light · 25%</option>
+                <option value={50}>Balanced · 50%</option>
+                <option value={75}>High · 75%</option>
+              </select>
+            </div>
+
+            <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 13, color: "var(--muted)" }}>
+              <input
+                type="checkbox"
+                checked={minerConsent}
+                onChange={(e) => setMinerConsent(e.target.checked)}
+                style={{ marginTop: 3, accentColor: "var(--accent-strong)", flex: "none" }}
+              />
+              <span>{t("miningConsent")}</span>
+            </label>
+
+            <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "var(--muted)" }}>
+              <input
+                type="checkbox"
+                checked={pauseWhenHidden}
+                onChange={(e) => setPauseWhenHidden(e.target.checked)}
+                style={{ accentColor: "var(--accent-strong)", flex: "none" }}
+              />
+              <span>{t("hiddenPauseLabel")} (recommended default: on)</span>
+            </label>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              <button
+                type="button"
+                className="upow-btn primary"
+                disabled={minerActive}
+                onClick={onStart}
+              >
+                {t("startMining")}
+              </button>
+              <button type="button" className="upow-btn danger" disabled={!minerActive} onClick={onStop}>
+                {t("stopMining")}
+              </button>
+            </div>
+
+            <div className="upow-metric-grid">
+              <MetricCard label="Status" value={minerState} tone={minerActive ? "ok" : undefined} />
+              <MetricCard label="Hashrate" value={`${minerStats.hps.toFixed(2)} H/s`} />
+              <MetricCard label="Attempts" value={minerStats.attempts.toLocaleString("en-US")} />
+              <MetricCard label="Accepted" value={minerStats.wins.toLocaleString("en-US")} />
+            </div>
+
+            {minerStats.lastError && (
+              <div role="alert" style={{ fontSize: 12, color: "var(--bad)" }}>
+                {minerStats.lastError}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="mine-panel">
-        <h2 style={{ fontSize: 18, margin: "0 0 10px" }}>Browser Solo Miner (Opt-In)</h2>
-        <div className="upow-card mine-grid">
-          <div>
-            <label className="upow-label" htmlFor="web-miner-addr">
-              Public Testnet Payout Address (ut21…)
-            </label>
-            <input
-              id="web-miner-addr"
-              className="upow-input mono"
-              autoComplete="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              maxLength={89}
-              placeholder="ut21… (never enter a private key)"
-              value={minerAddr}
-              onChange={(e) => {
-                setMinerAddr(e.target.value);
-                setAddrCheckMsg(e.target.value.trim() ? isValidUt21Fallback(e.target.value).msg : "");
-              }}
-            />
-            {addrCheckMsg && (
-              <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>{addrCheckMsg}</div>
-            )}
-          </div>
-
-          <div>
-            <label className="upow-label" htmlFor="web-miner-duty">
-              Work / Rest Duty Ratio ({minerDuty}%)
-            </label>
-            <select
-              id="web-miner-duty"
-              className="upow-select"
-              value={minerDuty}
-              onChange={(e) => setMinerDuty(Number(e.target.value))}
-            >
-              <option value={25}>Light · 25%</option>
-              <option value={50}>Balanced · 50%</option>
-              <option value={75}>High · 75%</option>
-            </select>
-          </div>
-
-          <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 13, color: "var(--muted)" }}>
-            <input
-              type="checkbox"
-              checked={minerConsent}
-              onChange={(e) => setMinerConsent(e.target.checked)}
-              style={{ marginTop: 3, accentColor: "var(--accent-strong)", flex: "none" }}
-            />
-            <span>{t("miningConsent")}</span>
-          </label>
-
-          <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "var(--muted)" }}>
-            <input
-              type="checkbox"
-              checked={pauseWhenHidden}
-              onChange={(e) => setPauseWhenHidden(e.target.checked)}
-              style={{ accentColor: "var(--accent-strong)", flex: "none" }}
-            />
-            <span>{t("hiddenPauseLabel")} (recommended default: on)</span>
-          </label>
-
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <button
-              type="button"
-              className="upow-btn primary"
-              disabled={minerActive}
-              onClick={onStart}
-            >
-              {t("startMining")}
-            </button>
-            <button type="button" className="upow-btn danger" disabled={!minerActive} onClick={onStop}>
-              {t("stopMining")}
-            </button>
-          </div>
-
-          <div className="upow-metric-grid">
-            <MetricCard label="Status" value={minerState} tone={minerActive ? "ok" : undefined} />
-            <MetricCard label="Hashrate" value={`${minerStats.hps.toFixed(2)} H/s`} />
-            <MetricCard label="Attempts" value={minerStats.attempts.toLocaleString("en-US")} />
-            <MetricCard label="Accepted" value={minerStats.wins.toLocaleString("en-US")} />
-          </div>
-
-          {minerStats.lastError && (
-            <div role="alert" style={{ fontSize: 12, color: "var(--bad)" }}>
-              {minerStats.lastError}
-            </div>
-          )}
-        </div>
-
-        <div className="upow-card" style={{ marginTop: 16, fontSize: 13, color: "var(--muted)" }}>
-          <strong style={{ color: "var(--ink)" }}>Desktop &amp; CLI mining:</strong>{" "}
-          For higher sustained performance or offline solo nodes, use U-PoW Desktop or the CLI solo miner documented in the{" "}
-          <a
-            href="/guide"
-            style={{ color: "var(--accent-strong)" }}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate("/guide");
-            }}
-          >
-            Integration Guide
-          </a>
-          . Verify any mined reward directly in the{" "}
-          <a
-            href="/explorer"
-            style={{ color: "var(--accent-strong)" }}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate("/explorer");
-            }}
-          >
-            Explorer
-          </a>
-          .
-        </div>
+      <div className="upow-card" style={{ marginTop: 16, fontSize: 13, color: "var(--muted)" }}>
+        <strong style={{ color: "var(--ink)" }}>Desktop &amp; CLI mining:</strong>{" "}
+        For higher sustained performance or offline solo nodes, use U-PoW Desktop or the CLI solo miner documented in the{" "}
+        <a
+          href="/guide"
+          style={{ color: "var(--accent-strong)" }}
+          onClick={(e) => {
+            e.preventDefault();
+            onNavigate("/guide");
+          }}
+        >
+          Integration Guide
+        </a>
+        . Verify any mined reward directly in the{" "}
+        <a
+          href="/explorer"
+          style={{ color: "var(--accent-strong)" }}
+          onClick={(e) => {
+            e.preventDefault();
+            onNavigate("/explorer");
+          }}
+        >
+          Explorer
+        </a>
+        .
       </div>
     </section>
   );

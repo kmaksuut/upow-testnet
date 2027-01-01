@@ -14,7 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import local.upow.testnet1.MainActivity
 import local.upow.testnet1.R
-import local.upow.testnet1.miner.MinerForegroundService
+import local.upow.testnet1.miner.MinerServiceBridge
 import java.util.Locale
 
 /**
@@ -84,13 +84,8 @@ object UpowNotifier {
         return PendingIntent.getActivity(context, requestCode, intent, flags)
     }
 
-    private fun stopMinerIntent(context: Context): PendingIntent {
-        val intent = Intent(context, MinerForegroundService::class.java).apply {
-            action = MinerForegroundService.ACTION_STOP
-        }
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        return PendingIntent.getService(context, 902, intent, flags)
-    }
+    private fun stopMinerIntent(context: Context): PendingIntent? =
+        MinerServiceBridge.stopMinerPendingIntent(context)
 
     fun buildMiningNotification(
         context: Context,
@@ -102,7 +97,7 @@ object UpowNotifier {
         ensureChannels(context)
         val hpsStr = String.format(Locale.US, "%.2f H/s", hps)
         val tempStr = if (tempC > 0f) String.format(Locale.US, " · %.1f°C", tempC) else ""
-        return NotificationCompat.Builder(context, CHANNEL_MINING)
+        val builder = NotificationCompat.Builder(context, CHANNEL_MINING)
             .setSmallIcon(R.drawable.upow_mark)
             .setContentTitle("U-PoW Miner · $statusLabel")
             .setContentText("$hpsStr · CPU $dutyPct%$tempStr")
@@ -112,8 +107,8 @@ object UpowNotifier {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openAppIntent(context, "miner", 901))
-            .addAction(0, "Stop", stopMinerIntent(context))
-            .build()
+        stopMinerIntent(context)?.let { builder.addAction(0, "Stop", it) }
+        return builder.build()
     }
 
     private fun safeNotify(context: Context, notificationId: Int, notification: Notification) {

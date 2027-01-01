@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -131,10 +132,12 @@ class MainActivity : ComponentActivity() {
         override fun run() {
             if (!pollActive || isFinishing || isDestroyed) return
             MinerController.refreshSafety(applicationContext)
-            if (appState.ui.value.activeAccountId.isNotEmpty() && !appState.ui.value.walletBusy) {
+            val secs = appState.ui.value.settings.autoRefreshIntervalSecs
+            if (secs > 0 && appState.ui.value.activeAccountId.isNotEmpty() && !appState.ui.value.walletBusy) {
                 appState.refreshActiveAccount()
             }
-            pollHandler.postDelayed(this, 6000L)
+            val delayMs = if (secs > 0) (secs * 1000L).coerceAtLeast(6000L) else 6000L
+            pollHandler.postDelayed(this, delayMs)
         }
     }
 
@@ -158,6 +161,14 @@ class MainActivity : ComponentActivity() {
                 val miner by MinerController.state.collectAsStateWithLifecycle()
                 val showQr by openQrCue
                 val pendingFile by importedFileContent
+
+                LaunchedEffect(ui.settings.keepScreenAwakeWhileMining, miner.isRunning) {
+                    if (ui.settings.keepScreenAwakeWhileMining && miner.isRunning) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
 
                 UpowRootApp(
                     ui = ui,
@@ -273,14 +284,8 @@ private fun UpowRootApp(
         appState.consumeSnackbar()
     }
 
-    if (ui.showSettings) {
-        SettingsScreen(
-            ui = ui,
-            appState = appState,
-            onRequestNotificationPermission = onRequestNotificationPermission,
-            onClose = { appState.openSettings(false) },
-        )
-        return
+    BackHandler(enabled = ui.activeDest != AppDest.OVERVIEW) {
+        appState.navigate(AppDest.OVERVIEW)
     }
 
     val navIcon = { dest: AppDest ->
@@ -289,6 +294,7 @@ private fun UpowRootApp(
             AppDest.WALLET -> UpowIcons.Wallet
             AppDest.MINER -> UpowIcons.Miner
             AppDest.ACTIVITY -> UpowIcons.Activity
+            AppDest.SETTINGS -> UpowIcons.Settings
         }
     }
 
@@ -356,6 +362,12 @@ private fun UpowRootApp(
                         appState = appState,
                         modifier = inner,
                     )
+                    AppDest.SETTINGS -> SettingsScreen(
+                        ui = ui,
+                        appState = appState,
+                        onRequestNotificationPermission = onRequestNotificationPermission,
+                        modifier = inner,
+                    )
                 }
             }
         }
@@ -365,7 +377,6 @@ private fun UpowRootApp(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = UpowColors.Bar),
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -380,18 +391,12 @@ private fun UpowRootApp(
                             StatusPill("testnet", PillTone.ACCENT)
                         }
                     },
-                    actions = {
-                        IconButton(onClick = { appState.openSettings(true) }) {
-                            Icon(UpowIcons.Settings, contentDescription = "Settings", tint = UpowColors.Muted)
-                        }
-                    },
                 )
             },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar(
                         containerColor = UpowColors.Bar,
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
                     ) {
                         AppDest.entries.forEach { dest ->
                             val selected = ui.activeDest == dest

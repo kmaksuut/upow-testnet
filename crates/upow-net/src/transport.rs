@@ -108,7 +108,8 @@ impl TransportBindContext {
     }
 
     /// ALPN token binding version, service, chain ID, and genesis ID (<= 255 bytes).
-    /// Format: `upow/v<ver>/<svc>/<chain16>/<gen16>` (fits cleanly with strong domain separation).
+    /// Format: `upow/v<ver>/<svc>/<sha3_256_hex>` where the digest is computed over
+    /// `b"UPOW-ALPN-BIND-v2" || version_le || service || chain_id(32B) || genesis_id(48B)`.
     /// Uses full SHA3-256 commitment over the exact tuple so all 32+48 bytes contribute!
     pub fn alpn_bytes(&self) -> Vec<u8> {
         let mut mat = Vec::with_capacity(96);

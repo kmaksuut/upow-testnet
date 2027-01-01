@@ -304,6 +304,7 @@ data class TransferReceiptState(
     val accountId: String = "",
     val witnessId: String = "",
     val retryAfterSecs: Long? = null,
+    val retryNotBeforeMs: Long = 0L,
 )
 
 data class DeviceSafetySnapshot(
@@ -312,6 +313,10 @@ data class DeviceSafetySnapshot(
     val thermalStatus: String = "unavailable", // normal | elevated | severe | unavailable
     val lowMemory: Boolean = false,
     val isInteractive: Boolean = true,
+    val isCharging: Boolean = false,
+    val isPluggedIn: Boolean = false,
+    val pluggedSource: String = "Battery", // AC | USB | Wireless | Dock | Battery
+    val batteryStatus: Int = -1,
 )
 
 data class MinerLogEvent(
@@ -325,6 +330,10 @@ data class MinerUiState(
     val stateLabel: String = "idle",
     val payoutAddress: String = "",
     val dutyPct: Int = 50,
+    val threadCount: Int = 1,
+    val maxAllowedDuty: Int = 85,
+    val maxAllowedThreads: Int = 1,
+    val pausedForPower: Boolean = false,
     val consentGranted: Boolean = false,
     val backgroundOptIn: Boolean = false,
     val attempts: Long = 0L,
@@ -440,6 +449,8 @@ fun filterActivity(
             ActivityFilter.BURNS -> item.kind == ActivityKind.BURN || item.burnAtomic > BigInteger.ZERO
             ActivityFilter.PENDING -> item.status.equals("Pending", ignoreCase = true) ||
                 item.status.equals("Queued", ignoreCase = true) ||
+                item.status.equals("Rate_limited", ignoreCase = true) ||
+                item.status.equals("Rate limited", ignoreCase = true) ||
                 item.status.equals("Unknown", ignoreCase = true) ||
                 item.kind == ActivityKind.PENDING
         }
@@ -464,6 +475,8 @@ fun groupActivitiesByDate(
         val label = when {
             item.status.equals("Pending", ignoreCase = true) ||
                 item.status.equals("Queued", ignoreCase = true) ||
+                item.status.equals("Rate_limited", ignoreCase = true) ||
+                item.status.equals("Rate limited", ignoreCase = true) ||
                 item.status.equals("Unknown", ignoreCase = true) -> "Pending"
             item.timestampUnix <= 0L -> if (item.blockHeight != null) "Confirmed" else "Unscheduled"
             else -> {

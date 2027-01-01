@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use upow_crypto::agility::PolicyFloorState;
 use upow_crypto::release_manifest::{
-    commit_release_floor, sha384_file_hex, verify_artifact_file, verify_release_manifest,
+    commit_release_floor_with_digest, parse_semver as strict_parse_semver, sha384_bytes_hex,
+    sha384_file_hex, strip_release_tag_prefix, verify_artifact_file, verify_release_manifest,
     ReleaseArtifactEntry, ReleaseArtifactRole, ReleaseManifestV1, ReleaseVerifyRequest,
 };
 use upow_crypto::sha3_384;
@@ -65,12 +66,49 @@ pub fn has_sfx_v4_footer(path: &Path) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct VerifiedUpdateSession {
+    pub session_id: u64,
     pub manifest: ReleaseManifestV1,
     pub artifact: ReleaseArtifactEntry,
     pub manifest_raw_bytes: Vec<u8>,
     pub signature_hex: String,
     pub staged_path: Option<PathBuf>,
     pub verified_sha384_hex: Option<String>,
+}
+
+/// Separate pending-handoff record written before launching the external installer (never equated with installed!).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingUpdateHandoff {
+    pub session_id: u64,
+    pub version: String,
+    pub release_sequence: u64,
+    pub asset_name: String,
+    pub sha384_hex: String,
+    pub launched_at_unix: u64,
+    pub status: String, // "launched_pending_confirmation"
+}
+
+pub fn pending_handoff_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("pending_update_handoff.json")
+}
+
+pub fn write_pending_handoff(data_dir: &Path, rec: &PendingUpdateHandoff) -> Result<(), String> {
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
+    let p = pending_handoff_path(data_dir);
+    let json = serde_json::to_vec_pretty(rec).map_err(|e| e.to_string())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(data_dir).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut tmp, &json).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(&p).map_err(|e| e.error.to_string())?;
+    Ok(())
+}
+
+/// Typed discovery outcome distinguishing missing metadata from empty/incomplete feeds (R05).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiscoveryResult {
+    Found(ParsedManifestRelease),
+    UpToDate,
+    MissingMetadataPair { tag_name: String, version: String },
+    IncompleteSearch,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -132,6 +170,31 @@ pub fn verify_manifest_for_desktop(
     now_unix: u64,
     active_operations_busy: bool,
 ) -> Result<(VerifiedUpdateSession, UpdateCheckOutcome), String> {
+    verify_manifest_for_desktop_with_session(
+        1,
+        manifest_raw,
+        signature_hex,
+        pinned_roots,
+        floor_path,
+        channel,
+        current_version,
+        now_unix,
+        active_operations_busy,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_manifest_for_desktop_with_session(
+    session_id: u64,
+    manifest_raw: &[u8],
+    signature_hex: &str,
+    pinned_roots: &BTreeMap<String, Vec<u8>>,
+    floor_path: &Path,
+    channel: UpdateChannel,
+    current_version: &str,
+    now_unix: u64,
+    active_operations_busy: bool,
+) -> Result<(VerifiedUpdateSession, UpdateCheckOutcome), String> {
     if active_operations_busy {
         return Err("active_operations_must_finish_first".into());
     }
@@ -181,6 +244,7 @@ pub fn verify_manifest_for_desktop(
     };
     Ok((
         VerifiedUpdateSession {
+            session_id,
             manifest,
             artifact,
             manifest_raw_bytes: manifest_raw.to_vec(),
@@ -208,13 +272,20 @@ pub fn verify_staged_installer_file(
     Ok(())
 }
 
-/// Pre-handoff re-hash + rollback floor commit right before stopping node and launching installer.
-pub fn pre_handoff_reverify_and_commit_floor(
+/// Pre-handoff re-validation of staged file, clock, policy floor, and SFX V4 marker (R07).
+/// Does NOT commit the floor prematurely — floor is committed ONLY after installer handoff succeeds!
+pub fn pre_handoff_reverify_file(
     session: &VerifiedUpdateSession,
     floor_path: &Path,
     now_unix: u64,
     require_sfx_v4: bool,
 ) -> Result<PathBuf, String> {
+    if session.manifest.issued_at_unix > now_unix
+        || session.manifest.expires_at_unix <= now_unix
+        || session.manifest.expires_at_unix <= session.manifest.issued_at_unix
+    {
+        return Err("manifest_expired_before_handoff".into());
+    }
     let path = session
         .staged_path
         .as_ref()
@@ -236,20 +307,60 @@ pub fn pre_handoff_reverify_and_commit_floor(
     if require_sfx_v4 && !has_sfx_v4_footer(path) {
         return Err("installer_missing_sfx_v4_footer".into());
     }
-    let mut floor = PolicyFloorState::load_or_default(floor_path)
+    // Validate durable policy floor is readable & does not forbid this release before stopping node.
+    let floor = PolicyFloorState::load_or_default(floor_path)
         .map_err(|e| format!("policy_floor_corrupt: {e}"))?;
-    commit_release_floor(&mut floor, &session.manifest, now_unix);
-    floor.save_atomic(floor_path).map_err(|e| format!("policy_floor_save: {e}"))?;
+    let fk = upow_crypto::release_manifest::floor_key(
+        &session.manifest.network,
+        &session.manifest.platform,
+        &session.manifest.channel,
+    );
+    if let Some(entry) = floor.release_floors.get(&fk) {
+        if session.manifest.release_sequence < entry.release_sequence {
+            return Err("rollback_rejected_at_handoff".into());
+        }
+    }
     Ok(path.clone())
 }
 
-/// Trait hooks for unit-testing zero launches/stops on verification failures (K04, PQ03).
+/// Legacy wrapper kept for callers/tests; commits floor explicitly only after verification succeeds.
+pub fn pre_handoff_reverify_and_commit_floor(
+    session: &VerifiedUpdateSession,
+    floor_path: &Path,
+    now_unix: u64,
+    require_sfx_v4: bool,
+) -> Result<PathBuf, String> {
+    let path = pre_handoff_reverify_file(session, floor_path, now_unix, require_sfx_v4)?;
+    let mut floor = PolicyFloorState::load_or_default(floor_path)
+        .map_err(|e| format!("policy_floor_corrupt: {e}"))?;
+    commit_release_floor_with_digest(
+        &mut floor,
+        &session.manifest,
+        now_unix,
+        Some(sha384_bytes_hex(&session.manifest_raw_bytes)),
+    );
+    floor
+        .save_atomic(floor_path)
+        .map_err(|e| format!("policy_floor_save: {e}"))?;
+    Ok(path)
+}
+
+/// Trait hooks for unified production & unit-test update orchestration (R07).
 pub trait UpdateLifecycleHooks {
-    fn stop_node(&mut self) -> Result<(), String>;
+    fn stop_node(&mut self) -> crate::launcher::NodeStopOutcome;
+    fn record_pending_handoff(&mut self, _rec: &PendingUpdateHandoff) -> Result<(), String> {
+        Ok(())
+    }
     fn launch_installer(&mut self, path: &Path) -> Result<(), String>;
 }
 
-/// Executes Install ONLY after pre-handoff re-hash, SFX V4 check, and durable floor commit succeed.
+/// Unified production & test orchestrator (R07):
+/// 1. Blocks if wallet signing or mining is active/unavailable.
+/// 2. Re-verifies manifest expiry, durable floor, regular file, SHA-384, and SFX V4 marker.
+/// 3. Stops managed node via typed hook (NEVER kills external attached nodes; aborts on Failed/Unknown).
+/// 4. Writes pending handoff record separately from confirmed installation.
+/// 5. Launches installer.
+/// 6. Commits anti-rollback floor ONLY after successful launch (preserving floor on any failure!).
 pub fn install_verified_session_with_hooks(
     session: &VerifiedUpdateSession,
     floor_path: &Path,
@@ -261,10 +372,47 @@ pub fn install_verified_session_with_hooks(
     if active_operations_busy {
         return Err("active_operations_must_finish_first".into());
     }
-    let verified_path =
-        pre_handoff_reverify_and_commit_floor(session, floor_path, now_unix, require_sfx_v4)?;
-    hooks.stop_node()?;
+    let verified_path = pre_handoff_reverify_file(session, floor_path, now_unix, require_sfx_v4)?;
+    match hooks.stop_node() {
+        crate::launcher::NodeStopOutcome::AlreadyStopped
+        | crate::launcher::NodeStopOutcome::Stopped => {}
+        crate::launcher::NodeStopOutcome::ExternalAttached => {
+            return Err("external_node_attached_stop_manually_before_update".into());
+        }
+        crate::launcher::NodeStopOutcome::Failed(e) => {
+            return Err(format!("managed_node_stop_failed: {e}"));
+        }
+        crate::launcher::NodeStopOutcome::Unknown(e) => {
+            return Err(format!("managed_node_state_unknown: {e}"));
+        }
+    }
+    let handoff = PendingUpdateHandoff {
+        session_id: session.session_id,
+        version: session.manifest.version.clone(),
+        release_sequence: session.manifest.release_sequence,
+        asset_name: session.artifact.name.clone(),
+        sha384_hex: session
+            .verified_sha384_hex
+            .clone()
+            .unwrap_or_else(|| session.artifact.sha384_hex.clone()),
+        launched_at_unix: now_unix,
+        status: "launched_pending_confirmation".into(),
+    };
+    hooks.record_pending_handoff(&handoff)?;
     hooks.launch_installer(&verified_path)?;
+
+    // Commit durable floor ONLY after successful installer handoff launch.
+    let mut floor = PolicyFloorState::load_or_default(floor_path)
+        .map_err(|e| format!("policy_floor_corrupt: {e}"))?;
+    commit_release_floor_with_digest(
+        &mut floor,
+        &session.manifest,
+        now_unix,
+        Some(sha384_bytes_hex(&session.manifest_raw_bytes)),
+    );
+    floor
+        .save_atomic(floor_path)
+        .map_err(|e| format!("policy_floor_save: {e}"))?;
     Ok(verified_path)
 }
 
@@ -400,50 +548,35 @@ pub fn apply_update_decision(
     }
 }
 
+/// Delegates to shared strict SemVer 2.0.0 parser in `upow-crypto` (R06).
 pub fn parse_semver(s: &str) -> Result<(u64, u64, u64, Option<String>), String> {
-    let trimmed = s
-        .trim()
-        .trim_start_matches("desktop-v")
-        .trim_start_matches('v');
-    let (core, pre) = match trimmed.split_once('-') {
-        Some((c, p)) => (c, Some(p.to_string())),
-        None => (trimmed, None),
+    let (_, ver_part) = strip_release_tag_prefix(s);
+    let sv = strict_parse_semver(ver_part)?;
+    let pre = if sv.prerelease.is_empty() {
+        None
+    } else {
+        let joined = sv
+            .prerelease
+            .iter()
+            .map(|id| match id {
+                upow_crypto::release_manifest::PrereleaseIdent::Numeric(n) => n.to_string(),
+                upow_crypto::release_manifest::PrereleaseIdent::AlphaNum(a) => a.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(".");
+        Some(joined)
     };
-    let mut parts = core.split('.');
-    let maj = parts
-        .next()
-        .ok_or("missing major")?
-        .parse::<u64>()
-        .map_err(|_| "bad major")?;
-    let min = parts
-        .next()
-        .ok_or("missing minor")?
-        .parse::<u64>()
-        .map_err(|_| "bad minor")?;
-    let pat = parts
-        .next()
-        .ok_or("missing patch")?
-        .parse::<u64>()
-        .map_err(|_| "bad patch")?;
-    if parts.next().is_some() {
-        return Err("too many version components".into());
-    }
-    Ok((maj, min, pat, pre))
+    Ok((sv.major, sv.minor, sv.patch, pre))
 }
 
+/// Strict SemVer 2.0.0 precedence comparison (R06: `beta.2 < beta.10 < rc.1 < release`,
+/// build metadata ignored so `+build.1 == +build.2` returns `Ok(false)`).
 pub fn is_newer_version(current: &str, candidate: &str) -> Result<bool, String> {
-    let (cmaj, cmin, cpat, cpre) = parse_semver(current)?;
-    let (nmaj, nmin, npat, npre) = parse_semver(candidate)?;
-    match (nmaj, nmin, npat).cmp(&(cmaj, cmin, cpat)) {
-        std::cmp::Ordering::Greater => Ok(true),
-        std::cmp::Ordering::Less => Ok(false),
-        std::cmp::Ordering::Equal => match (cpre, npre) {
-            (Some(_), None) => Ok(true),
-            (None, Some(_)) => Ok(false),
-            (Some(a), Some(b)) => Ok(b > a),
-            (None, None) => Ok(false),
-        },
-    }
+    let (_, cur_part) = strip_release_tag_prefix(current);
+    let (_, cand_part) = strip_release_tag_prefix(candidate);
+    let cur = strict_parse_semver(cur_part)?;
+    let cand = strict_parse_semver(cand_part)?;
+    Ok(cand > cur)
 }
 
 /// Pure Rust FIPS 180-4 SHA-256 (zero external crate dependency).
@@ -593,50 +726,61 @@ pub struct ParsedManifestRelease {
     pub sig_url: Option<String>,
 }
 
-/// Selects the highest-SemVer published GitHub release matching `channel` newer than
-/// `current_version`, locating detached ML-DSA-87 manifest (`release-manifest-{ch}-windows-x86_64.json`
-/// or `release-manifest-windows-x86_64.json`) and `.sig` assets.
-pub fn select_manifest_release_from_github_json(
+/// Selects the highest-SemVer eligible GitHub release matching `channel` newer than
+/// `current_version`, requiring a COMPLETE manifest + `.sig` pair for the same release and
+/// basename BEFORE ranking candidates (R05).
+pub fn discover_manifest_release_from_github_json(
     releases_json: &str,
     current_version: &str,
     channel: UpdateChannel,
-) -> Result<Option<ParsedManifestRelease>, String> {
+) -> Result<DiscoveryResult, String> {
     let arr: Vec<serde_json::Value> =
         serde_json::from_str(releases_json).map_err(|e| format!("invalid releases json: {e}"))?;
     let ch_str = channel.as_str();
     let preferred_name = format!("release-manifest-{ch_str}-windows-x86_64.json");
     let preferred_sig = format!("{preferred_name}.sig");
-    let mut best: Option<ParsedManifestRelease> = None;
+    let legacy_name = "release-manifest-windows-x86_64.json";
+    let legacy_sig = "release-manifest-windows-x86_64.json.sig";
+
+    let mut best_complete: Option<ParsedManifestRelease> = None;
+    let mut best_incomplete: Option<(String, String)> = None;
 
     for rel in arr {
         let is_draft = rel["draft"].as_bool().unwrap_or(true);
         let is_pre = rel["prerelease"].as_bool().unwrap_or(false);
         let tag = rel["tag_name"].as_str().unwrap_or("").trim();
-        let lower_tag = tag.to_ascii_lowercase();
-        let is_nightly_tag = lower_tag.contains("-nightly");
         if is_draft {
             continue;
         }
+        // Only allow `desktop-v*` or combined `v*` tag families (reject android-v*, node-v*, arbitrary tags).
+        let (prefix, ver_str) = strip_release_tag_prefix(tag);
+        if prefix != "desktop-v" && prefix != "v" {
+            continue;
+        }
+        let Ok(cand_sv) = strict_parse_semver(ver_str) else {
+            continue;
+        };
+        let is_nightly_tag = cand_sv.prerelease.iter().any(|id| match id {
+            upow_crypto::release_manifest::PrereleaseIdent::AlphaNum(a) => {
+                a.eq_ignore_ascii_case("nightly")
+            }
+            _ => false,
+        });
         let channel_match = match channel {
-            UpdateChannel::Stable => !is_pre,
+            UpdateChannel::Stable => !is_pre && cand_sv.prerelease.is_empty(),
             UpdateChannel::Beta => is_pre && !is_nightly_tag,
-            UpdateChannel::Nightly => is_pre,
+            UpdateChannel::Nightly => is_pre && is_nightly_tag,
         };
         if !channel_match {
             continue;
         }
-        let ver = tag
-            .trim_start_matches("desktop-v")
-            .trim_start_matches('v')
-            .to_string();
-        if parse_semver(&ver).is_err() {
+        if !matches!(is_newer_version(current_version, ver_str), Ok(true)) {
             continue;
         }
-        if !matches!(is_newer_version(current_version, &ver), Ok(true)) {
-            continue;
-        }
-        let mut manifest_url: Option<String> = None;
-        let mut sig_url: Option<String> = None;
+        let mut pref_mf: Option<String> = None;
+        let mut pref_sig: Option<String> = None;
+        let mut leg_mf: Option<String> = None;
+        let mut leg_sig: Option<String> = None;
         if let Some(assets) = rel["assets"].as_array() {
             for a in assets {
                 let name = a["name"].as_str().unwrap_or("").trim();
@@ -645,35 +789,69 @@ pub fn select_manifest_release_from_github_json(
                     continue;
                 }
                 if name.eq_ignore_ascii_case(&preferred_name) {
-                    manifest_url = Some(url.to_string());
+                    pref_mf = Some(url.to_string());
                 } else if name.eq_ignore_ascii_case(&preferred_sig) {
-                    sig_url = Some(url.to_string());
-                } else if manifest_url.is_none()
-                    && name.eq_ignore_ascii_case("release-manifest-windows-x86_64.json")
-                {
-                    manifest_url = Some(url.to_string());
-                } else if sig_url.is_none()
-                    && name.eq_ignore_ascii_case("release-manifest-windows-x86_64.json.sig")
-                {
-                    sig_url = Some(url.to_string());
+                    pref_sig = Some(url.to_string());
+                } else if name.eq_ignore_ascii_case(legacy_name) {
+                    leg_mf = Some(url.to_string());
+                } else if name.eq_ignore_ascii_case(legacy_sig) {
+                    leg_sig = Some(url.to_string());
                 }
             }
         }
-        let candidate = ParsedManifestRelease {
-            tag_name: tag.to_string(),
-            version: ver,
-            manifest_url,
-            sig_url,
+        // Require a COMPLETE pair for the SAME basename before considering candidate eligible!
+        let pair = if let (Some(m), Some(s)) = (pref_mf.clone(), pref_sig.clone()) {
+            Some((m, s))
+        } else if let (Some(m), Some(s)) = (leg_mf.clone(), leg_sig.clone()) {
+            Some((m, s))
+        } else {
+            None
         };
-        let replace = match &best {
-            None => true,
-            Some(prev) => matches!(is_newer_version(&prev.version, &candidate.version), Ok(true)),
-        };
-        if replace {
-            best = Some(candidate);
+        if let Some((manifest_url, sig_url)) = pair {
+            let candidate = ParsedManifestRelease {
+                tag_name: tag.to_string(),
+                version: ver_str.to_string(),
+                manifest_url: Some(manifest_url),
+                sig_url: Some(sig_url),
+            };
+            let replace = match &best_complete {
+                None => true,
+                Some(prev) => matches!(is_newer_version(&prev.version, &candidate.version), Ok(true)),
+            };
+            if replace {
+                best_complete = Some(candidate);
+            }
+        } else if pref_mf.is_some() || pref_sig.is_some() || leg_mf.is_some() || leg_sig.is_some() {
+            let replace_inc = match &best_incomplete {
+                None => true,
+                Some((_, pv)) => matches!(is_newer_version(pv, ver_str), Ok(true)),
+            };
+            if replace_inc {
+                best_incomplete = Some((tag.to_string(), ver_str.to_string()));
+            }
         }
     }
-    Ok(best)
+    if let Some(best) = best_complete {
+        Ok(DiscoveryResult::Found(best))
+    } else if let Some((tag_name, version)) = best_incomplete {
+        Ok(DiscoveryResult::MissingMetadataPair { tag_name, version })
+    } else {
+        Ok(DiscoveryResult::UpToDate)
+    }
+}
+
+/// Convenience wrapper preserving the Option return type for existing callers/tests.
+pub fn select_manifest_release_from_github_json(
+    releases_json: &str,
+    current_version: &str,
+    channel: UpdateChannel,
+) -> Result<Option<ParsedManifestRelease>, String> {
+    match discover_manifest_release_from_github_json(releases_json, current_version, channel)? {
+        DiscoveryResult::Found(r) => Ok(Some(r)),
+        DiscoveryResult::UpToDate
+        | DiscoveryResult::MissingMetadataPair { .. }
+        | DiscoveryResult::IncompleteSearch => Ok(None),
+    }
 }
 
 /// Strictly selects the highest-SemVer published GitHub pre-release newer than `current_version`.
@@ -938,15 +1116,26 @@ mod tests {
     struct RecordingHooks {
         stops: usize,
         launches: usize,
+        handoffs: usize,
+        stop_result: crate::launcher::NodeStopOutcome,
+        fail_launch: bool,
     }
     impl UpdateLifecycleHooks for RecordingHooks {
-        fn stop_node(&mut self) -> Result<(), String> {
+        fn stop_node(&mut self) -> crate::launcher::NodeStopOutcome {
             self.stops += 1;
+            self.stop_result.clone()
+        }
+        fn record_pending_handoff(&mut self, _rec: &PendingUpdateHandoff) -> Result<(), String> {
+            self.handoffs += 1;
             Ok(())
         }
         fn launch_installer(&mut self, _path: &Path) -> Result<(), String> {
             self.launches += 1;
-            Ok(())
+            if self.fail_launch {
+                Err("simulated_launch_failure".into())
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -1008,7 +1197,13 @@ mod tests {
         pinned.insert(kp.pk.key_id_hex(), kp.pk.as_bytes().to_vec());
 
         let (raw, sig) = make_signed_fixture(&kp, &payload, "1.0.8", 10, "beta");
-        let mut hooks = RecordingHooks { stops: 0, launches: 0 };
+        let mut hooks = RecordingHooks {
+            stops: 0,
+            launches: 0,
+            handoffs: 0,
+            stop_result: crate::launcher::NodeStopOutcome::Stopped,
+            fail_launch: false,
+        };
 
         // 1. Missing manifest -> Err, 0 stops/launches
         assert!(verify_manifest_for_desktop(b"", &sig, &pinned, &floor_path, UpdateChannel::Beta, "1.0.7", 2000, false).is_err());
@@ -1039,17 +1234,103 @@ mod tests {
         assert_eq!(hooks.stops, 0);
         assert_eq!(hooks.launches, 0);
 
-        // 5. Restore valid file -> install succeeds, commits rollback floor = 10
+        // 4b. External attached node -> NEVER launch, floor NOT committed!
         std::fs::write(&setup_path, &payload).unwrap();
+        hooks.stop_result = crate::launcher::NodeStopOutcome::ExternalAttached;
+        assert!(install_verified_session_with_hooks(&session, &floor_path, 2000, false, true, &mut hooks).is_err());
+        assert_eq!(hooks.launches, 0);
+        assert!(PolicyFloorState::load_or_default(&floor_path).unwrap().release_floors.is_empty());
+
+        // 4c. Stop failure -> NEVER launch, floor NOT committed!
+        hooks.stop_result = crate::launcher::NodeStopOutcome::Failed("refused".into());
+        assert!(install_verified_session_with_hooks(&session, &floor_path, 2000, false, true, &mut hooks).is_err());
+        assert_eq!(hooks.launches, 0);
+        assert!(PolicyFloorState::load_or_default(&floor_path).unwrap().release_floors.is_empty());
+
+        // 4d. Launch failure -> floor NOT committed so retry succeeds!
+        hooks.stop_result = crate::launcher::NodeStopOutcome::Stopped;
+        hooks.fail_launch = true;
+        assert!(install_verified_session_with_hooks(&session, &floor_path, 2000, false, true, &mut hooks).is_err());
+        assert!(PolicyFloorState::load_or_default(&floor_path).unwrap().release_floors.is_empty());
+
+        // 5. Restore valid file & launch ok -> install succeeds, commits rollback floor = 10
+        hooks.fail_launch = false;
+        let prev_stops = hooks.stops;
+        let prev_launches = hooks.launches;
         install_verified_session_with_hooks(&session, &floor_path, 2000, false, true, &mut hooks).unwrap();
-        assert_eq!(hooks.stops, 1);
-        assert_eq!(hooks.launches, 1);
+        assert_eq!(hooks.stops, prev_stops + 1);
+        assert_eq!(hooks.launches, prev_launches + 1);
+        assert_eq!(hooks.handoffs, 2);
 
         // 6. Rollback attempt (seq 9 < persisted floor 10) -> Err, 0 additional stops/launches
         let (rb_raw, rb_sig) = make_signed_fixture(&kp, &payload, "1.0.8", 9, "beta");
         assert!(verify_manifest_for_desktop(&rb_raw, &rb_sig, &pinned, &floor_path, UpdateChannel::Beta, "1.0.7", 2100, false).is_err());
-        assert_eq!(hooks.stops, 1);
-        assert_eq!(hooks.launches, 1);
+        assert_eq!(hooks.stops, prev_stops + 1);
+        assert_eq!(hooks.launches, prev_launches + 1);
+    }
+
+    #[test]
+    fn r05_mixed_feed_discovery_and_r06_semver_vectors() {
+        // SemVer 2.0.0 shared vectors
+        assert!(matches!(is_newer_version("1.0.9-beta.2", "1.0.9-beta.10"), Ok(true)));
+        assert!(matches!(is_newer_version("1.0.9-beta.10", "1.0.9-rc.1"), Ok(true)));
+        assert!(matches!(is_newer_version("1.0.9-rc.1", "1.0.9"), Ok(true)));
+        assert!(matches!(is_newer_version("1.0.9+build.1", "1.0.9+build.2"), Ok(false)));
+        assert!(is_newer_version("1.0.9-", "1.0.10").is_err());
+
+        // Mixed feed: newer incomplete release must NOT shadow complete older eligible release;
+        // node-only release & android-v* must be ignored; nightly must NOT match beta.
+        let mixed = serde_json::json!([
+            {
+                "tag_name": "v1.0.11",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {"name": "release-manifest-beta-windows-x86_64.json", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.11/release-manifest-beta-windows-x86_64.json"}
+                ]
+            },
+            {
+                "tag_name": "v1.0.12-nightly.1",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {"name": "release-manifest-nightly-windows-x86_64.json", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.12-nightly.1/release-manifest-nightly-windows-x86_64.json"},
+                    {"name": "release-manifest-nightly-windows-x86_64.json.sig", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/v1.0.12-nightly.1/release-manifest-nightly-windows-x86_64.json.sig"}
+                ]
+            },
+            {
+                "tag_name": "android-v1.0.15",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {"name": "release-manifest-beta-windows-x86_64.json", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/android-v1.0.15/release-manifest-beta-windows-x86_64.json"},
+                    {"name": "release-manifest-beta-windows-x86_64.json.sig", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/android-v1.0.15/release-manifest-beta-windows-x86_64.json.sig"}
+                ]
+            },
+            {
+                "tag_name": "desktop-v1.0.9-beta.2",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {"name": "release-manifest-beta-windows-x86_64.json", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/desktop-v1.0.9-beta.2/release-manifest-beta-windows-x86_64.json"},
+                    {"name": "release-manifest-beta-windows-x86_64.json.sig", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/desktop-v1.0.9-beta.2/release-manifest-beta-windows-x86_64.json.sig"}
+                ]
+            },
+            {
+                "tag_name": "desktop-v1.0.9-beta.10",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {"name": "release-manifest-beta-windows-x86_64.json", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/desktop-v1.0.9-beta.10/release-manifest-beta-windows-x86_64.json"},
+                    {"name": "release-manifest-beta-windows-x86_64.json.sig", "browser_download_url": "https://github.com/kmaksuut/upow-testnet/releases/download/desktop-v1.0.9-beta.10/release-manifest-beta-windows-x86_64.json.sig"}
+                ]
+            }
+        ]).to_string();
+
+        let beta = select_manifest_release_from_github_json(&mixed, "1.0.8", UpdateChannel::Beta).unwrap().unwrap();
+        assert_eq!(beta.version, "1.0.9-beta.10");
+        let nightly = select_manifest_release_from_github_json(&mixed, "1.0.8", UpdateChannel::Nightly).unwrap().unwrap();
+        assert_eq!(nightly.version, "1.0.12-nightly.1");
     }
 
     #[test]

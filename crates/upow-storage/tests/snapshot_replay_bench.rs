@@ -96,11 +96,23 @@ fn replay_live_snapshot_read_only_if_configured() {
         );
     }
 
-    let (utxo_cnt_db, utxo_sum_db): (i64, i64) = conn
-        .query_row("SELECT count(*), sum(amount) FROM utxo", [], |r| Ok((r.get(0)?, r.get(1)?)))
-        .expect("query db utxo totals");
-    assert_eq!(state.utxo_count() as i64, utxo_cnt_db);
-    assert_eq!(state.circulating() as i64, utxo_sum_db);
+    let (utxo_cnt_db, utxo_sum_db): (u64, u128) = {
+        let cnt: i64 = conn
+            .query_row("SELECT count(*) FROM utxo", [], |r| r.get(0))
+            .expect("query db utxo count");
+        let mut s_stmt = conn.prepare("SELECT amount FROM utxo").expect("prepare utxo sum");
+        let mut sum: u128 = 0;
+        let amounts = s_stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .expect("query utxo amounts");
+        for a in amounts {
+            let v = a.expect("read utxo amount");
+            sum = sum.saturating_add(u128::from(v as u64));
+        }
+        (cnt as u64, sum)
+    };
+    assert_eq!(state.utxo_count() as u64, utxo_cnt_db);
+    assert_eq!(state.circulating(), utxo_sum_db);
 
     println!(
         "SNAPSHOT_REPLAY_OK height={} replayed={} elapsed_s={:.2} blocks_per_sec={:.2} utxos={} issued_uni={} burned_uni={} tip_fp={}",
@@ -113,4 +125,40 @@ fn replay_live_snapshot_read_only_if_configured() {
         state.total_burned(),
         tip_fp
     );
+}
+
+/// Deterministic offline read-only SQLite snapshot replay regression test (R11).
+#[test]
+fn replay_synthetic_readonly_snapshot_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("synthetic_snapshot.db");
+    let conn = Connection::open(&db_path).expect("create synthetic db");
+    let genesis_state = RefChainState::new_pilot_genesis();
+    let tip = genesis_state.tip();
+    conn.execute_batch(
+        "CREATE TABLE meta (id INTEGER PRIMARY KEY, active_height INTEGER NOT NULL, active_tip_id BLOB NOT NULL);
+         CREATE TABLE active_chain (height INTEGER PRIMARY KEY, block_id BLOB NOT NULL);
+         CREATE TABLE blocks (block_id BLOB PRIMARY KEY, raw_block BLOB);
+         CREATE TABLE utxo (outpoint BLOB PRIMARY KEY, amount INTEGER NOT NULL);",
+    )
+    .expect("create schema");
+    conn.execute(
+        "INSERT INTO meta (id, active_height, active_tip_id) VALUES (1, 0, ?1)",
+        [tip.block_id.0.as_slice()],
+    )
+    .expect("insert meta");
+    drop(conn);
+
+    // Reopen strictly read-only and verify tip + u128 circulating reconciliation.
+    let ro = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("reopen read-only");
+    let h: i64 = ro
+        .query_row("SELECT active_height FROM meta WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    let bid: Vec<u8> = ro
+        .query_row("SELECT active_tip_id FROM meta WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(h, 0);
+    assert_eq!(bid.as_slice(), tip.block_id.0.as_slice());
+    assert_eq!(genesis_state.circulating(), 0u128);
 }

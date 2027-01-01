@@ -25,16 +25,6 @@
             </intent-filter>
         </activity>
 
-        <service
-            android:name=".miner.MinerForegroundService"
-            android:exported="false"
-            android:stopWithTask="true"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-initiated explicit Argon2d proof-of-work mining session with live status and Stop controls" />
-        </service>
-
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

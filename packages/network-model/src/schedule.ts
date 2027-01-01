@@ -58,7 +58,7 @@ export function buildHalvingEras(): HalvingEra[] {
     const prev = i > 0 ? ERA_RATES_UPOW[i - 1] : null;
     const reductionFromPrevUpow = prev === null ? null : prev - rate;
     const reductionPct =
-      prev === null ? null : Number((((prev - rate) * 10_000n) / prev)) / 100;
+      prev === null ? null : Number((((prev - rate) * 1000n + prev / 2n) / prev)) / 10;
     return {
       eraIndex: i,
       label: isPermanent ? "Permanent" : `Step ${i + 1}`,
@@ -126,7 +126,7 @@ export function halvingScheduleState(
   const reductionPct =
     nextRate === null || height === 0n || base.currentSubsidyUpow === 0n
       ? null
-      : Number((((base.currentSubsidyUpow - nextRate) * 10_000n) / base.currentSubsidyUpow)) / 100;
+      : Number((((base.currentSubsidyUpow - nextRate) * 1000n + base.currentSubsidyUpow / 2n) / base.currentSubsidyUpow)) / 10;
 
   return {
     ...base,
@@ -146,7 +146,7 @@ export function formatCountdown(
   remainingBlocks: bigint | null,
   avgBlockSecs = TARGET_BLOCK_SECONDS
 ): string {
-  if (remainingBlocks === null) return "Permanent block reward active · No further change scheduled";
+  if (remainingBlocks === null) return "No further scheduled reductions";
   const secs = Number(remainingBlocks) * avgBlockSecs;
   if (secs < 3600) return `${Math.max(1, Math.round(secs / 60))} min`;
   if (secs < 86_400) return `${(secs / 3600).toFixed(1)} h`;

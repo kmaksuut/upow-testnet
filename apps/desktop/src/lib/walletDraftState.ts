@@ -106,3 +106,44 @@ export function atomicDecimalToUpowInput(atomic: string | null | undefined): str
   const frac = (n % 100_000_000n).toString().padStart(8, "0");
   return `${whole}.${frac}`;
 }
+
+/**
+ * Pure R09 helper determining whether a durable journal entry can be manually retried at `nowUnix`.
+ */
+export function canRetryJournalEntry(
+  entry: {
+    state: string;
+    retry_after_unix?: number | null;
+    raw_tx_hex?: string | null;
+  },
+  nowUnix: number
+): { allowed: boolean; waitSecs: number; reason: string } {
+  if (entry.state !== "uncertain_broadcast" && entry.state !== "signed") {
+    return { allowed: false, waitSecs: 0, reason: `Not retryable in state ${entry.state}` };
+  }
+  if (!entry.raw_tx_hex) {
+    return { allowed: false, waitSecs: 0, reason: "Exact signed bytes unavailable" };
+  }
+  const until = typeof entry.retry_after_unix === "number" ? entry.retry_after_unix : 0;
+  if (until > nowUnix) {
+    const waitSecs = Math.ceil(until - nowUnix);
+    return { allowed: false, waitSecs, reason: `Wait ${waitSecs}s (Retry-After)` };
+  }
+  return { allowed: true, waitSecs: 0, reason: "Ready to retry exact signed tx" };
+}
+
+/**
+ * Validates desktop account label matching Rust `validate_account_label` (1..=48 Unicode codepoints,
+ * no control or BiDi override/isolate chars) (R19).
+ */
+export function validateAccountLabel(label: string): { ok: true; value: string } | { ok: false; error: string } {
+  const clean = label.trim();
+  const len = Array.from(clean).length;
+  if (len === 0 || len > 48) {
+    return { ok: false, error: "Label must be 1–48 characters." };
+  }
+  if (/[\u0000-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069]/.test(clean)) {
+    return { ok: false, error: "Label cannot contain control or BiDi override characters." };
+  }
+  return { ok: true, value: clean };
+}

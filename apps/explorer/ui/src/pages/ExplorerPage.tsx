@@ -15,17 +15,20 @@ import {
   Download,
   HalvingScheduleChart,
   MetricCard,
+  PaginationBar,
   Search,
   StatusBadge,
   type ToastTone,
 } from "@upow/ui";
 import type {
   AddressesRankingResponse,
+  BlocksPagedResponse,
   ChartsResponse,
   DashboardResponse,
   MempoolResponse,
   StatusResponse,
   SupplyResponse,
+  TransactionsPagedResponse,
 } from "../types";
 import {
   downloadCsv,
@@ -88,6 +91,41 @@ function sumBigIntStrings(values: Array<string | null | undefined>): string {
   return total.toString();
 }
 
+function useIsCompactViewport(maxWidthPx = 720): boolean {
+  const [compact, setCompact] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(`(max-width: ${maxWidthPx}px)`).matches
+      : false
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(`(max-width: ${maxWidthPx}px)`);
+    const onChange = () => setCompact(mq.matches);
+    setCompact(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [maxWidthPx]);
+  return compact;
+}
+
+function readUrlInt(key: string, fallback: number, min: number, max: number): number {
+  if (typeof window === "undefined") return fallback;
+  const raw = new URLSearchParams(window.location.search).get(key);
+  if (!raw || !/^\d+$/.test(raw)) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.floor(n))) : fallback;
+}
+
+function syncUrlPaging(offset: number, limit: number): void {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (offset > 0) url.searchParams.set("offset", String(offset));
+  else url.searchParams.delete("offset");
+  if (limit !== 25) url.searchParams.set("limit", String(limit));
+  else url.searchParams.delete("limit");
+  window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 export default function ExplorerPage({
   tab,
   entityKind,
@@ -98,6 +136,7 @@ export default function ExplorerPage({
   onNavigate,
   onToast,
 }: ExplorerPageProps) {
+  const isCompact = useIsCompactViewport(720);
   const [timeMode, setTimeMode] = useState<"utc" | "relative">("utc");
   const [searchQ, setSearchQ] = useState(entityId || "");
   const [searchFilter, setSearchFilter] = useState<"all" | "block" | "tx" | "address">("all");
@@ -105,18 +144,44 @@ export default function ExplorerPage({
   const [searchErr, setSearchErr] = useState("");
   const [searchLoading, setSearchLoading] = useState(false);
 
+  // Detail paging state (block txs & address activity)
+  const [detailOffset, setDetailOffset] = useState(0);
+  const [detailLimit, setDetailLimit] = useState(25);
+  const [detailDirection, setDetailDirection] = useState<"all" | "incoming" | "outgoing" | "reward">("all");
+
+  // Blocks paged state (R13)
+  const [blocksOffset, setBlocksOffset] = useState(() => readUrlInt("offset", 0, 0, 1_000_000));
+  const [blocksLimit, setBlocksLimit] = useState(() => readUrlInt("limit", 25, 10, 100));
+  const [blocksSnapHeight, setBlocksSnapHeight] = useState<number | null>(null);
+  const [blocksPage, setBlocksPage] = useState<BlocksPagedResponse | null>(null);
+  const [blocksLoading, setBlocksLoading] = useState(false);
+  const [blocksErr, setBlocksErr] = useState("");
+
+  // Transactions paged state (R13)
+  const [txsOffset, setTxsOffset] = useState(() => readUrlInt("offset", 0, 0, 1_000_000));
+  const [txsLimit, setTxsLimit] = useState(() => readUrlInt("limit", 25, 10, 100));
+  const [txsKind, setTxsKind] = useState<"all" | "transfer" | "burn" | "reward">("all");
+  const [txsSnapHeight, setTxsSnapHeight] = useState<number | null>(null);
+  const [txsPage, setTxsPage] = useState<TransactionsPagedResponse | null>(null);
+  const [txsLoading, setTxsLoading] = useState(false);
+  const [txsErr, setTxsErr] = useState("");
+
   // Addresses state
   const [addrTab, setAddrTab] = useState<"balances" | "blocks" | "transfers">("balances");
   const [addrWindow, setAddrWindow] = useState<"24h" | "7d" | "30d" | "all">("all");
   const [addrSort, setAddrSort] = useState<string>("balance");
   const [addrDir, setAddrDir] = useState<"asc" | "desc">("desc");
   const [addrFilter, setAddrFilter] = useState("");
-  const [addrOffset, setAddrOffset] = useState(0);
+  const [addrOffset, setAddrOffset] = useState(() => readUrlInt("offset", 0, 0, 1_000_000));
+  const [addrLimit, setAddrLimit] = useState(() => readUrlInt("limit", 25, 10, 100));
   const [addrPage, setAddrPage] = useState<AddressesRankingResponse | null>(null);
+  const [addrLoading, setAddrLoading] = useState(false);
   const [addrErr, setAddrErr] = useState("");
 
   // Mempool state
   const [mempoolData, setMempoolData] = useState<MempoolResponse | null>(null);
+  const [mempoolOffset, setMempoolOffset] = useState(0);
+  const [mempoolLimit, setMempoolLimit] = useState(25);
   const [mempoolUpdatedAt, setMempoolUpdatedAt] = useState<number | null>(null);
   const [mempoolLoading, setMempoolLoading] = useState(false);
   const [mempoolErr, setMempoolErr] = useState("");
@@ -139,38 +204,59 @@ export default function ExplorerPage({
     [onToast]
   );
 
-  const runSearch = useCallback(async (queryText: string) => {
-    const clean = queryText.trim();
-    if (!clean) return;
-    setSearchLoading(true);
-    setSearchErr("");
-    setSearchRes(null);
-    setShowAllSenders(false);
-    setShowAllRecipients(false);
-    try {
-      const r = await fetch(`/api/search?q=${encodeURIComponent(clean)}`, { cache: "no-store" });
-      const data = (await r.json()) as Record<string, unknown>;
-      if (!r.ok) {
-        setSearchErr(String(data.error || `No matching record found (HTTP ${r.status}).`));
-        return;
+  const runSearch = useCallback(
+    async (
+      queryText: string,
+      offset = 0,
+      limit = 25,
+      direction: "all" | "incoming" | "outgoing" | "reward" = "all",
+      signal?: AbortSignal
+    ) => {
+      const clean = queryText.trim();
+      if (!clean) return;
+      setSearchLoading(true);
+      setSearchErr("");
+      setShowAllSenders(false);
+      setShowAllRecipients(false);
+      try {
+        const qs = new URLSearchParams({
+          q: clean,
+          offset: String(offset),
+          limit: String(limit),
+          direction,
+        });
+        const r = await fetch(`/api/search?${qs.toString()}`, { cache: "no-store", signal });
+        const data = (await r.json()) as Record<string, unknown>;
+        if (!r.ok) {
+          setSearchRes(null);
+          setSearchErr(String(data.error || `No matching record found (HTTP ${r.status}).`));
+          return;
+        }
+        setSearchRes(data);
+      } catch (e) {
+        if ((e as { name?: string })?.name === "AbortError") return;
+        setSearchErr(`Search failed: ${String(e)}`);
+      } finally {
+        if (!signal?.aborted) setSearchLoading(false);
       }
-      setSearchRes(data);
-    } catch (e) {
-      setSearchErr(`Search failed: ${String(e)}`);
-    } finally {
-      setSearchLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     if (tab === "detail" && entityId) {
       setSearchQ(entityId);
-      void runSearch(entityId);
+      setDetailOffset(0);
+      setDetailDirection("all");
+      const ctrl = new AbortController();
+      void runSearch(entityId, 0, detailLimit, "all", ctrl.signal);
+      return () => ctrl.abort();
     } else if (tab !== "detail") {
       setSearchRes(null);
       setSearchErr("");
     }
-  }, [tab, entityId, runSearch]);
+    return undefined;
+  }, [tab, entityId, detailLimit, runSearch]);
 
   const openEntity = useCallback(
     (ref: string, hint?: "block" | "tx" | "address") => {
@@ -209,8 +295,91 @@ export default function ExplorerPage({
     return "";
   }, [searchRes, searchFilter]);
 
+  // Blocks paged loader (R13)
+  const loadBlocksPage = useCallback(
+    async (offset: number, limit: number, atHeight: number | null, signal?: AbortSignal) => {
+      setBlocksLoading(true);
+      setBlocksErr("");
+      try {
+        const qs = new URLSearchParams({
+          paged: "1",
+          offset: String(offset),
+          limit: String(limit),
+        });
+        if (atHeight !== null) qs.set("at_height", String(atHeight));
+        const r = await fetch(`/api/blocks?${qs.toString()}`, { cache: "no-store", signal });
+        const data = (await r.json()) as BlocksPagedResponse & { error?: string };
+        if (!r.ok) {
+          setBlocksErr(data.error || `HTTP ${r.status}`);
+          return;
+        }
+        setBlocksPage(data);
+        if (atHeight === null) setBlocksSnapHeight(data.snapshot_height);
+        syncUrlPaging(offset, limit);
+      } catch (e) {
+        if ((e as { name?: string })?.name === "AbortError") return;
+        setBlocksErr(String(e));
+      } finally {
+        if (!signal?.aborted) setBlocksLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (tab !== "blocks") return;
+    const ctrl = new AbortController();
+    void loadBlocksPage(blocksOffset, blocksLimit, blocksSnapHeight, ctrl.signal);
+    return () => ctrl.abort();
+  }, [tab, blocksOffset, blocksLimit, blocksSnapHeight, loadBlocksPage]);
+
+  // Transactions paged loader (R13)
+  const loadTxsPage = useCallback(
+    async (
+      offset: number,
+      limit: number,
+      kind: "all" | "transfer" | "burn" | "reward",
+      atHeight: number | null,
+      signal?: AbortSignal
+    ) => {
+      setTxsLoading(true);
+      setTxsErr("");
+      try {
+        const qs = new URLSearchParams({
+          offset: String(offset),
+          limit: String(limit),
+          kind,
+        });
+        if (atHeight !== null) qs.set("at_height", String(atHeight));
+        const r = await fetch(`/api/transactions?${qs.toString()}`, { cache: "no-store", signal });
+        const data = (await r.json()) as TransactionsPagedResponse & { error?: string };
+        if (!r.ok) {
+          setTxsErr(data.error || `HTTP ${r.status}`);
+          return;
+        }
+        setTxsPage(data);
+        if (atHeight === null) setTxsSnapHeight(data.snapshot_height);
+        syncUrlPaging(offset, limit);
+      } catch (e) {
+        if ((e as { name?: string })?.name === "AbortError") return;
+        setTxsErr(String(e));
+      } finally {
+        if (!signal?.aborted) setTxsLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (tab !== "transactions") return;
+    const ctrl = new AbortController();
+    void loadTxsPage(txsOffset, txsLimit, txsKind, txsSnapHeight, ctrl.signal);
+    return () => ctrl.abort();
+  }, [tab, txsOffset, txsLimit, txsKind, txsSnapHeight, loadTxsPage]);
+
   // Addresses loader
-  const loadAddresses = useCallback(async () => {
+  const loadAddresses = useCallback(async (signal?: AbortSignal) => {
+    setAddrLoading(true);
     setAddrErr("");
     try {
       const qs = new URLSearchParams({
@@ -219,31 +388,39 @@ export default function ExplorerPage({
         sort: addrSort,
         dir: addrDir,
         offset: String(addrOffset),
-        limit: "25",
+        limit: String(addrLimit),
       });
       if (addrFilter.trim()) qs.set("q", addrFilter.trim());
-      const r = await fetch(`/api/addresses?${qs.toString()}`, { cache: "no-store" });
+      const r = await fetch(`/api/addresses?${qs.toString()}`, { cache: "no-store", signal });
       const data = (await r.json()) as AddressesRankingResponse & { error?: string };
       if (!r.ok) {
         setAddrErr(data.error || `HTTP ${r.status}`);
         return;
       }
       setAddrPage(data);
+      syncUrlPaging(addrOffset, addrLimit);
     } catch (e) {
+      if ((e as { name?: string })?.name === "AbortError") return;
       setAddrErr(String(e));
+    } finally {
+      if (!signal?.aborted) setAddrLoading(false);
     }
-  }, [addrTab, addrWindow, addrSort, addrDir, addrOffset, addrFilter]);
+  }, [addrTab, addrWindow, addrSort, addrDir, addrOffset, addrLimit, addrFilter]);
 
   useEffect(() => {
-    if (tab === "addresses") void loadAddresses();
+    if (tab !== "addresses") return;
+    const ctrl = new AbortController();
+    void loadAddresses(ctrl.signal);
+    return () => ctrl.abort();
   }, [tab, loadAddresses]);
 
   // Mempool loader with bounded polling refresh
-  const loadMempool = useCallback(async () => {
+  const loadMempool = useCallback(async (offset = mempoolOffset, limit = mempoolLimit) => {
     setMempoolLoading(true);
     setMempoolErr("");
     try {
-      const r = await fetch("/api/mempool", { cache: "no-store" });
+      const qs = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+      const r = await fetch(`/api/mempool?${qs.toString()}`, { cache: "no-store" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = (await r.json()) as MempoolResponse;
       setMempoolData(d);
@@ -253,16 +430,16 @@ export default function ExplorerPage({
     } finally {
       setMempoolLoading(false);
     }
-  }, []);
+  }, [mempoolOffset, mempoolLimit]);
 
   useEffect(() => {
     if (tab !== "mempool") return;
-    void loadMempool();
+    void loadMempool(mempoolOffset, mempoolLimit);
     const id = window.setInterval(() => {
-      if (!document.hidden) void loadMempool();
+      if (!document.hidden) void loadMempool(mempoolOffset, mempoolLimit);
     }, 10_000);
     return () => window.clearInterval(id);
-  }, [tab, loadMempool, dash?.active?.height]);
+  }, [tab, mempoolOffset, mempoolLimit, loadMempool, dash?.active?.height]);
 
   // Supply loader
   useEffect(() => {
@@ -433,14 +610,26 @@ export default function ExplorerPage({
         ))}
       </nav>
 
-      {/* Labelled Universal Search */}
-      <form className="search-bar no-print" onSubmit={handleSearchSubmit} role="search" aria-label="Universal blockchain search">
+      {/* Labelled Universal Search (WebMCP declarative form annotation, R15) */}
+      <form
+        className="search-bar no-print"
+        onSubmit={handleSearchSubmit}
+        role="search"
+        aria-label="Universal blockchain search"
+        {...({
+          toolname: "upow_explorer_search",
+          tooldescription: "Search U-PoW blocks by height, 96-hex block or transaction ID, or ut21 Bech32m address",
+        } as React.HTMLAttributes<HTMLFormElement>)}
+      >
         <div className="field-grow">
           <label className="upow-label" htmlFor="explorer-search-input">
             Search height, block ID, transaction ID, or ut21 address
           </label>
           <input
             id="explorer-search-input"
+            name="q"
+            title="Block height, 96-hex ID, or ut21 address"
+            required
             className="upow-input mono"
             placeholder="e.g. 1127, 96-hex ID, or ut21…"
             value={searchQ}
@@ -453,6 +642,8 @@ export default function ExplorerPage({
           </label>
           <select
             id="explorer-search-filter"
+            name="record_type"
+            title="Filter result by record type"
             className="upow-select"
             value={searchFilter}
             onChange={(e) => setSearchFilter(e.target.value as "all" | "block" | "tx" | "address")}
@@ -531,68 +722,71 @@ export default function ExplorerPage({
                   View all
                 </a>
               </div>
-              <div className="upow-table-wrap desktop-table" role="region" aria-label="Latest blocks table" tabIndex={0}>
-                <table className="upow-table">
-                  <thead>
-                    <tr>
-                      <th>Height</th>
-                      <th>Txs</th>
-                      <th>Size</th>
-                      <th>Time</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(dash?.blocks ?? []).slice(0, 8).map((b) => (
-                      <tr key={b.block_id}>
-                        <td className="tabular">
-                          <a
-                            href={`/explorer/block/${b.height}`}
-                            style={{ color: "var(--accent-strong)" }}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              openEntity(String(b.height), "block");
-                            }}
-                          >
-                            #{b.height.toLocaleString("en-US")}
-                          </a>
-                        </td>
-                        <td className="tabular">{b.tx_count ?? "—"}</td>
-                        <td className="tabular">{formatBytes(b.bytes)}</td>
-                        <td className="tabular" style={{ whiteSpace: "nowrap" }}>
-                          {formatTimestamp(b.time, timeMode)}
-                        </td>
+              {isCompact ? (
+                <div className="mobile-records" style={{ display: "grid" }}>
+                  {(dash?.blocks ?? []).slice(0, 6).map((b) => (
+                    <div className="mobile-record-card" key={b.block_id}>
+                      <div className="mobile-record-row">
+                        <span>Block</span>
+                        <a
+                          href={`/explorer/block/${b.height}`}
+                          style={{ color: "var(--accent-strong)", fontWeight: 600 }}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openEntity(String(b.height), "block");
+                          }}
+                        >
+                          #{b.height.toLocaleString("en-US")}
+                        </a>
+                      </div>
+                      <div className="mobile-record-row">
+                        <span>Txs / Size</span>
+                        <span className="tabular">{b.tx_count ?? "—"} / {formatBytes(b.bytes)}</span>
+                      </div>
+                      <div className="mobile-record-row">
+                        <span>Time</span>
+                        <span className="tabular">{formatTimestamp(b.time, timeMode)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="upow-table-wrap" role="region" aria-label="Latest blocks table" tabIndex={0}>
+                  <table className="upow-table">
+                    <thead>
+                      <tr>
+                        <th>Height</th>
+                        <th>Txs</th>
+                        <th>Size</th>
+                        <th>Time</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="mobile-records">
-                {(dash?.blocks ?? []).slice(0, 6).map((b) => (
-                  <div className="mobile-record-card" key={b.block_id}>
-                    <div className="mobile-record-row">
-                      <span>Block</span>
-                      <a
-                        href={`/explorer/block/${b.height}`}
-                        style={{ color: "var(--accent-strong)", fontWeight: 600 }}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          openEntity(String(b.height), "block");
-                        }}
-                      >
-                        #{b.height.toLocaleString("en-US")}
-                      </a>
-                    </div>
-                    <div className="mobile-record-row">
-                      <span>Txs / Size</span>
-                      <span className="tabular">{b.tx_count ?? "—"} / {formatBytes(b.bytes)}</span>
-                    </div>
-                    <div className="mobile-record-row">
-                      <span>Time</span>
-                      <span className="tabular">{formatTimestamp(b.time, timeMode)}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                    </thead>
+                    <tbody>
+                      {(dash?.blocks ?? []).slice(0, 8).map((b) => (
+                        <tr key={b.block_id}>
+                          <td className="tabular">
+                            <a
+                              href={`/explorer/block/${b.height}`}
+                              style={{ color: "var(--accent-strong)" }}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                openEntity(String(b.height), "block");
+                              }}
+                            >
+                              #{b.height.toLocaleString("en-US")}
+                            </a>
+                          </td>
+                          <td className="tabular">{b.tx_count ?? "—"}</td>
+                          <td className="tabular">{formatBytes(b.bytes)}</td>
+                          <td className="tabular" style={{ whiteSpace: "nowrap" }}>
+                            {formatTimestamp(b.time, timeMode)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             <div className="upow-card">
@@ -613,99 +807,118 @@ export default function ExplorerPage({
                 <div style={{ color: "var(--muted)", fontSize: 13, padding: "12px 0" }}>
                   No ordinary transfers recorded in recent blocks yet. The network is currently quiet or carrying coinbase rewards only.
                 </div>
-              ) : (
-                <>
-                  <div className="upow-table-wrap desktop-table" role="region" aria-label="Latest transfers table" tabIndex={0}>
-                    <table className="upow-table">
-                      <thead>
-                        <tr>
-                          <th>Tx ID</th>
-                          <th>Block</th>
-                          <th>External</th>
-                          <th>Fee</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(dash?.transactions ?? []).slice(0, 8).map((tx) => (
-                          <tr key={tx.txid}>
-                            <td className="mono">
-                              <a
-                                href={`/explorer/tx/${tx.txid}`}
-                                style={{ color: "var(--accent-strong)" }}
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  openEntity(tx.txid, "tx");
-                                }}
-                              >
-                                {shortId(tx.txid, 8, 6)}
-                              </a>
-                            </td>
-                            <td className="tabular">#{tx.height.toLocaleString("en-US")}</td>
-                            <td className="tabular">
-                              {tx.transferred_atomic ? `${formatAtomic(tx.transferred_atomic, 4)} UPOW` : "—"}
-                            </td>
-                            <td className="tabular">{formatAtomic(tx.fee_atomic, 8)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <div className="mobile-records">
-                    {(dash?.transactions ?? []).slice(0, 6).map((tx) => (
-                      <div className="mobile-record-card" key={tx.txid}>
-                        <div className="mobile-record-row">
-                          <span>Tx ID</span>
-                          <a
-                            href={`/explorer/tx/${tx.txid}`}
-                            className="mono"
-                            style={{ color: "var(--accent-strong)" }}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              openEntity(tx.txid, "tx");
-                            }}
-                          >
-                            {shortId(tx.txid, 8, 6)}
-                          </a>
-                        </div>
-                        <div className="mobile-record-row">
-                          <span>Block / Fee</span>
-                          <span className="tabular">#{tx.height} / {formatAtomic(tx.fee_atomic, 8)}</span>
-                        </div>
+              ) : isCompact ? (
+                <div className="mobile-records" style={{ display: "grid" }}>
+                  {(dash?.transactions ?? []).slice(0, 6).map((tx) => (
+                    <div className="mobile-record-card" key={tx.txid}>
+                      <div className="mobile-record-row">
+                        <span>Tx ID</span>
+                        <a
+                          href={`/explorer/tx/${tx.txid}`}
+                          className="mono"
+                          style={{ color: "var(--accent-strong)" }}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openEntity(tx.txid, "tx");
+                          }}
+                        >
+                          {shortId(tx.txid, 8, 6)}
+                        </a>
                       </div>
-                    ))}
-                  </div>
-                </>
+                      <div className="mobile-record-row">
+                        <span>Block / Fee</span>
+                        <span className="tabular">#{tx.height} / {formatAtomic(tx.fee_atomic, 8)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="upow-table-wrap" role="region" aria-label="Latest transfers table" tabIndex={0}>
+                  <table className="upow-table">
+                    <thead>
+                      <tr>
+                        <th>Tx ID</th>
+                        <th>Block</th>
+                        <th>External</th>
+                        <th>Fee</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(dash?.transactions ?? []).slice(0, 8).map((tx) => (
+                        <tr key={tx.txid}>
+                          <td className="mono">
+                            <a
+                              href={`/explorer/tx/${tx.txid}`}
+                              style={{ color: "var(--accent-strong)" }}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                openEntity(tx.txid, "tx");
+                              }}
+                            >
+                              {shortId(tx.txid, 8, 6)}
+                            </a>
+                          </td>
+                          <td className="tabular">#{tx.height.toLocaleString("en-US")}</td>
+                          <td className="tabular">
+                            {tx.transferred_atomic ? `${formatAtomic(tx.transferred_atomic, 4)} UPOW` : "—"}
+                          </td>
+                          <td className="tabular">{formatAtomic(tx.fee_atomic, 8)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           </div>
         </>
       )}
 
-      {/* BLOCKS */}
+      {/* BLOCKS (R13 snapshot-pinned pagination) */}
       {tab === "blocks" && (
         <div className="upow-card">
-          <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 10 }}>
-            Showing latest {(dash?.blocks ?? []).length} canonical blocks on {NETWORK_NAME}
-            {lastDashOkAt ? ` · Updated ${formatTimestamp(lastDashOkAt, timeMode)}` : ""}
+          <div className="new-entries-slot">
+            {dash && blocksSnapHeight !== null && dash.active.height > blocksSnapHeight ? (
+              <button
+                type="button"
+                className="upow-btn sm primary"
+                onClick={() => {
+                  setBlocksOffset(0);
+                  setBlocksSnapHeight(dash.active.height);
+                }}
+              >
+                New blocks available (#{dash.active.height.toLocaleString("en-US")}) · Refresh snapshot
+              </button>
+            ) : (
+              <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                {blocksPage
+                  ? `Snapshot pinned at #${blocksPage.snapshot_height.toLocaleString("en-US")} · ${blocksPage.total_blocks.toLocaleString("en-US")} canonical blocks`
+                  : blocksLoading
+                    ? "Loading canonical blocks…"
+                    : `Latest canonical blocks on ${NETWORK_NAME}`}
+                {lastDashOkAt ? ` · Updated ${formatTimestamp(lastDashOkAt, timeMode)}` : ""}
+              </span>
+            )}
           </div>
-          <div className="upow-table-wrap desktop-table" role="region" aria-label="Canonical blocks table" tabIndex={0}>
-            <table className="upow-table">
-              <thead>
-                <tr>
-                  <th>Height</th>
-                  <th>Txs</th>
-                  <th>Size</th>
-                  <th>Time</th>
-                  <th>Block ID</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(dash?.blocks ?? []).map((b) => (
-                  <tr key={b.block_id}>
-                    <td className="tabular">
+          {blocksErr && (
+            <div role="alert" style={{ color: "var(--bad)", fontSize: 13, marginBottom: 10 }}>
+              {blocksErr}{" "}
+              <button type="button" className="upow-btn sm" onClick={() => void loadBlocksPage(blocksOffset, blocksLimit, blocksSnapHeight)}>
+                Retry
+              </button>
+            </div>
+          )}
+          {(() => {
+            const rows = blocksPage?.rows ?? dash?.blocks ?? [];
+            return isCompact ? (
+              <div className="mobile-records" style={{ display: "grid" }}>
+                {rows.map((b) => (
+                  <div className="mobile-record-card" key={b.block_id}>
+                    <div className="mobile-record-row">
+                      <span>Height</span>
                       <a
                         href={`/explorer/block/${b.height}`}
-                        style={{ color: "var(--accent-strong)" }}
+                        style={{ color: "var(--accent-strong)", fontWeight: 600 }}
                         onClick={(e) => {
                           e.preventDefault();
                           openEntity(String(b.height), "block");
@@ -713,106 +926,246 @@ export default function ExplorerPage({
                       >
                         #{b.height.toLocaleString("en-US")}
                       </a>
-                    </td>
-                    <td className="tabular">{b.tx_count ?? "—"}</td>
-                    <td className="tabular">{formatBytes(b.bytes)}</td>
-                    <td className="tabular">{formatTimestamp(b.time, timeMode)}</td>
-                    <td className="mono">{shortId(b.block_id, 10, 8)}</td>
-                  </tr>
+                    </div>
+                    <div className="mobile-record-row">
+                      <span>Txs / Size</span>
+                      <span className="tabular">{b.tx_count ?? "—"} / {formatBytes(b.bytes)}</span>
+                    </div>
+                    <div className="mobile-record-row">
+                      <span>Time</span>
+                      <span className="tabular">{formatTimestamp(b.time, timeMode)}</span>
+                    </div>
+                    <div className="mobile-record-row">
+                      <span>ID</span>
+                      <span className="mono">{shortId(b.block_id, 10, 8)}</span>
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="mobile-records">
-            {(dash?.blocks ?? []).map((b) => (
-              <div className="mobile-record-card" key={b.block_id}>
-                <div className="mobile-record-row">
-                  <span>Height</span>
-                  <a
-                    href={`/explorer/block/${b.height}`}
-                    style={{ color: "var(--accent-strong)", fontWeight: 600 }}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      openEntity(String(b.height), "block");
-                    }}
-                  >
-                    #{b.height.toLocaleString("en-US")}
-                  </a>
-                </div>
-                <div className="mobile-record-row">
-                  <span>Txs / Size</span>
-                  <span className="tabular">{b.tx_count ?? "—"} / {formatBytes(b.bytes)}</span>
-                </div>
-                <div className="mobile-record-row">
-                  <span>Time</span>
-                  <span className="tabular">{formatTimestamp(b.time, timeMode)}</span>
-                </div>
-                <div className="mobile-record-row">
-                  <span>ID</span>
-                  <span className="mono">{shortId(b.block_id, 10, 8)}</span>
-                </div>
               </div>
-            ))}
-          </div>
+            ) : (
+              <div className="upow-table-wrap" role="region" aria-label="Canonical blocks table" tabIndex={0}>
+                <table className="upow-table">
+                  <thead>
+                    <tr>
+                      <th>Height</th>
+                      <th>Txs</th>
+                      <th>Size</th>
+                      <th>Time</th>
+                      <th>Block ID</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((b) => (
+                      <tr key={b.block_id}>
+                        <td className="tabular">
+                          <a
+                            href={`/explorer/block/${b.height}`}
+                            style={{ color: "var(--accent-strong)" }}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              openEntity(String(b.height), "block");
+                            }}
+                          >
+                            #{b.height.toLocaleString("en-US")}
+                          </a>
+                        </td>
+                        <td className="tabular">{b.tx_count ?? "—"}</td>
+                        <td className="tabular">{formatBytes(b.bytes)}</td>
+                        <td className="tabular">{formatTimestamp(b.time, timeMode)}</td>
+                        <td className="mono">{shortId(b.block_id, 10, 8)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+          {blocksPage && (
+            <PaginationBar
+              label="Canonical blocks"
+              offset={blocksPage.offset}
+              limit={blocksPage.limit}
+              itemCount={blocksPage.rows.length}
+              total={blocksPage.total_blocks}
+              hasPrev={blocksPage.previous_offset !== null}
+              hasNext={blocksPage.next_offset !== null}
+              pageSizeOptions={[10, 25, 50, 100]}
+              busy={blocksLoading}
+              compact={isCompact}
+              onPageChange={setBlocksOffset}
+              onPageSizeChange={(nextLimit) => {
+                setBlocksOffset(Math.floor(blocksOffset / nextLimit) * nextLimit);
+                setBlocksLimit(nextLimit);
+              }}
+            />
+          )}
         </div>
       )}
 
-      {/* TRANSACTIONS */}
+      {/* TRANSACTIONS (R13 snapshot-pinned pagination) */}
       {tab === "transactions" && (
         <div className="upow-card">
-          {(dash?.transactions ?? []).length === 0 ? (
-            <div style={{ color: "var(--muted)", fontSize: 13 }}>
-              No ordinary transfers in recent retained blocks. Check{" "}
-              <a
-                href="/explorer/blocks"
-                style={{ color: "var(--accent-strong)" }}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigate("/explorer/blocks");
-                }}
-              >
-                Blocks
-              </a>{" "}
-              to inspect coinbase rewards.
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+            <div className="upow-tab-strip" role="tablist" aria-label="Transaction type filter" style={{ borderBottom: "none" }}>
+              {(
+                [
+                  ["all", "All"],
+                  ["transfer", "Transfers"],
+                  ["burn", "Burns"],
+                  ["reward", "Rewards"],
+                ] as const
+              ).map(([kid, klabel]) => (
+                <button
+                  key={kid}
+                  type="button"
+                  role="tab"
+                  aria-selected={txsKind === kid}
+                  className="upow-tab"
+                  onClick={() => {
+                    setTxsKind(kid);
+                    setTxsOffset(0);
+                  }}
+                >
+                  {klabel}
+                </button>
+              ))}
             </div>
-          ) : (
-            <div className="upow-table-wrap" role="region" aria-label="Recent transfers table" tabIndex={0}>
-              <table className="upow-table">
-                <thead>
-                  <tr>
-                    <th>Tx ID</th>
-                    <th>Height</th>
-                    <th>External Transfer</th>
-                    <th>Fee (UPOW)</th>
-                    <th>Burn (UPOW)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(dash?.transactions ?? []).map((tx) => (
-                    <tr key={tx.txid}>
-                      <td className="mono">
-                        <a
-                          href={`/explorer/tx/${tx.txid}`}
-                          style={{ color: "var(--accent-strong)" }}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            openEntity(tx.txid, "tx");
-                          }}
-                        >
-                          {shortId(tx.txid, 10, 8)}
-                        </a>
-                      </td>
-                      <td className="tabular">#{tx.height.toLocaleString("en-US")}</td>
-                      <td className="tabular">
-                        {tx.transferred_atomic ? `${formatAtomic(tx.transferred_atomic, 8)} UPOW` : "—"}
-                      </td>
-                      <td className="tabular">{formatAtomic(tx.fee_atomic, 8)}</td>
-                      <td className="tabular">{formatAtomic(tx.burn_atomic, 8)}</td>
+            <div className="new-entries-slot" style={{ marginBottom: 0 }}>
+              {dash && txsSnapHeight !== null && dash.active.height > txsSnapHeight ? (
+                <button
+                  type="button"
+                  className="upow-btn sm primary"
+                  onClick={() => {
+                    setTxsOffset(0);
+                    setTxsSnapHeight(dash.active.height);
+                  }}
+                >
+                  New entries · Refresh snapshot
+                </button>
+              ) : (
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                  {txsPage
+                    ? `Snapshot #${txsPage.snapshot_height.toLocaleString("en-US")} · ${txsPage.history_complete ? "complete history" : "partial history"}`
+                    : txsLoading
+                      ? "Loading transactions…"
+                      : ""}
+                </span>
+              )}
+            </div>
+          </div>
+          {txsErr && (
+            <div role="alert" style={{ color: "var(--bad)", fontSize: 13, marginBottom: 10 }}>
+              {txsErr}{" "}
+              <button type="button" className="upow-btn sm" onClick={() => void loadTxsPage(txsOffset, txsLimit, txsKind, txsSnapHeight)}>
+                Retry
+              </button>
+            </div>
+          )}
+          {(() => {
+            const rows = txsPage?.rows ?? (txsKind === "all" ? (dash?.transactions ?? []) : []);
+            if (rows.length === 0) {
+              return (
+                <div style={{ color: "var(--muted)", fontSize: 13 }}>
+                  {txsLoading ? "Loading transactions…" : "No matching transactions in retained canonical blocks."}
+                </div>
+              );
+            }
+            return isCompact ? (
+              <div className="mobile-records" style={{ display: "grid" }}>
+                {rows.map((tx) => (
+                  <div className="mobile-record-card" key={tx.txid}>
+                    <div className="mobile-record-row">
+                      <span>Tx ID</span>
+                      <a
+                        href={`/explorer/tx/${tx.txid}`}
+                        className="mono"
+                        style={{ color: "var(--accent-strong)" }}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          openEntity(tx.txid, "tx");
+                        }}
+                      >
+                        {shortId(tx.txid, 10, 6)}
+                      </a>
+                    </div>
+                    <div className="mobile-record-row">
+                      <span>Block / Type</span>
+                      <span className="tabular">#{tx.height.toLocaleString("en-US")} · {tx.kind}</span>
+                    </div>
+                    <div className="mobile-record-row">
+                      <span>Fee / Burn</span>
+                      <span className="tabular">{formatAtomic(tx.fee_atomic, 8)} / {formatAtomic(tx.burn_atomic, 4)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="upow-table-wrap" role="region" aria-label="Canonical transactions table" tabIndex={0}>
+                <table className="upow-table">
+                  <thead>
+                    <tr>
+                      <th>Tx ID</th>
+                      <th>Type</th>
+                      <th>Height</th>
+                      <th>Amount (UPOW)</th>
+                      <th>Fee (UPOW)</th>
+                      <th>Burn (UPOW)</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {rows.map((tx) => (
+                      <tr key={tx.txid}>
+                        <td className="mono">
+                          <a
+                            href={`/explorer/tx/${tx.txid}`}
+                            style={{ color: "var(--accent-strong)" }}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              openEntity(tx.txid, "tx");
+                            }}
+                          >
+                            {shortId(tx.txid, 10, 8)}
+                          </a>
+                        </td>
+                        <td>
+                          <StatusBadge tone={tx.kind === "reward" ? "ok" : tx.burn_atomic !== "0" ? "warn" : "default"}>
+                            {tx.kind}
+                          </StatusBadge>
+                        </td>
+                        <td className="tabular">#{tx.height.toLocaleString("en-US")}</td>
+                        <td className="tabular">
+                          {tx.transferred_atomic
+                            ? `${formatAtomic(tx.transferred_atomic, 8)}`
+                            : formatAtomic(tx.output_atomic, 8)}
+                        </td>
+                        <td className="tabular">{formatAtomic(tx.fee_atomic, 8)}</td>
+                        <td className="tabular">{formatAtomic(tx.burn_atomic, 8)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+          {txsPage && (
+            <PaginationBar
+              label="Canonical transactions"
+              offset={txsPage.offset}
+              limit={txsPage.limit}
+              itemCount={txsPage.rows.length}
+              total={txsPage.total_transactions}
+              hasPrev={txsPage.previous_offset !== null}
+              hasNext={txsPage.next_offset !== null}
+              pageSizeOptions={[10, 25, 50, 100]}
+              busy={txsLoading}
+              compact={isCompact}
+              partialNote={txsPage.history_complete ? undefined : "Some older block bodies are pruned."}
+              onPageChange={setTxsOffset}
+              onPageSizeChange={(nextLimit) => {
+                setTxsOffset(Math.floor(txsOffset / nextLimit) * nextLimit);
+                setTxsLimit(nextLimit);
+              }}
+            />
           )}
         </div>
       )}
@@ -876,141 +1229,153 @@ export default function ExplorerPage({
             </div>
           )}
           <div className="upow-card">
-            <div className="upow-table-wrap desktop-table" role="region" aria-label="Address rankings table" tabIndex={0}>
-              <table className="upow-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>
-                      <button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("address")}>
-                        Address
-                      </button>
-                    </th>
-                    {addrTab === "balances" && (
-                      <>
-                        <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("balance")}>Total (UPOW)</button></th>
-                        <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("spendable")}>Available</button></th>
-                        <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("utxos")}>UTXOs</button></th>
-                      </>
-                    )}
-                    {addrTab === "blocks" && (
-                      <>
-                        <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("blocks")}>Blocks Mined</button></th>
-                        <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("rewards")}>Rewards (UPOW)</button></th>
-                        <th>Last Block</th>
-                      </>
-                    )}
-                    {addrTab === "transfers" && (
-                      <>
-                        <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("tx_count")}>Outgoing Txs</button></th>
-                        <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("transferred")}>External Sent</button></th>
-                        <th>Last Block</th>
-                      </>
-                    )}
-                  </tr>
-                </thead>
-                <tbody>
-                  {(addrPage?.rows ?? []).length === 0 ? (
-                    <tr>
-                      <td colSpan={5} style={{ color: "var(--muted)", padding: "18px 8px" }}>
-                        No addresses match this tab and window.
-                      </td>
-                    </tr>
-                  ) : (
-                    (addrPage?.rows ?? []).map((row) => (
-                      <tr key={String(row.address)}>
-                        <td className="tabular">{String(row.rank)}</td>
-                        <td className="mono">
-                          <a
-                            href={`/explorer/address/${String(row.address)}`}
-                            style={{ color: "var(--accent-strong)" }}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              openEntity(String(row.address), "address");
-                            }}
-                          >
-                            {shortId(String(row.address), 12, 8)}
-                          </a>
-                        </td>
-                        {addrTab === "balances" && (
-                          <>
-                            <td className="tabular">{formatAtomic(String(row.total_atomic ?? "0"), 4)}</td>
-                            <td className="tabular">{formatAtomic(String(row.spendable_atomic ?? "0"), 4)}</td>
-                            <td className="tabular">{String(row.utxos ?? 0)}</td>
-                          </>
-                        )}
-                        {addrTab === "blocks" && (
-                          <>
-                            <td className="tabular">{String(row.blocks_mined ?? 0)}</td>
-                            <td className="tabular">{formatAtomic(String(row.rewards_atomic ?? "0"), 2)}</td>
-                            <td className="tabular">#{String(row.last_block_height ?? 0)}</td>
-                          </>
-                        )}
-                        {addrTab === "transfers" && (
-                          <>
-                            <td className="tabular">{String(row.tx_count ?? 0)}</td>
-                            <td className="tabular">{formatAtomic(String(row.transferred_atomic ?? "0"), 4)}</td>
-                            <td className="tabular">#{String(row.last_block_height ?? 0)}</td>
-                          </>
-                        )}
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-            <div className="mobile-records">
-              {(addrPage?.rows ?? []).map((row) => (
-                <div className="mobile-record-card" key={String(row.address)}>
-                  <div className="mobile-record-row">
-                    <span>#{String(row.rank)}</span>
-                    <a
-                      href={`/explorer/address/${String(row.address)}`}
-                      className="mono"
-                      style={{ color: "var(--accent-strong)" }}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        openEntity(String(row.address), "address");
-                      }}
-                    >
-                      {shortId(String(row.address), 10, 6)}
-                    </a>
-                  </div>
-                  {addrTab === "balances" && (
-                    <div className="mobile-record-row">
-                      <span>Total / UTXOs</span>
-                      <span className="tabular">{formatAtomic(String(row.total_atomic ?? "0"), 4)} / {String(row.utxos ?? 0)}</span>
+            {isCompact ? (
+              <div className="mobile-records" style={{ display: "grid" }}>
+                {(addrPage?.rows ?? []).length === 0 ? (
+                  <div style={{ color: "var(--muted)", fontSize: 13 }}>No addresses match this tab and window.</div>
+                ) : (
+                  (addrPage?.rows ?? []).map((row) => (
+                    <div className="mobile-record-card" key={String(row.address)}>
+                      <div className="mobile-record-row">
+                        <span>#{String(row.rank)}</span>
+                        <a
+                          href={`/explorer/address/${String(row.address)}`}
+                          className="mono"
+                          style={{ color: "var(--accent-strong)" }}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openEntity(String(row.address), "address");
+                          }}
+                        >
+                          {shortId(String(row.address), 10, 6)}
+                        </a>
+                      </div>
+                      {addrTab === "balances" && (
+                        <div className="mobile-record-row">
+                          <span>Total / UTXOs</span>
+                          <span className="tabular">{formatAtomic(String(row.total_atomic ?? "0"), 4)} / {String(row.utxos ?? 0)}</span>
+                        </div>
+                      )}
+                      {addrTab === "blocks" && (
+                        <div className="mobile-record-row">
+                          <span>Mined / Rewards</span>
+                          <span className="tabular">{String(row.blocks_mined ?? 0)} / {formatAtomic(String(row.rewards_atomic ?? "0"), 2)}</span>
+                        </div>
+                      )}
+                      {addrTab === "transfers" && (
+                        <div className="mobile-record-row">
+                          <span>Txs / Sent</span>
+                          <span className="tabular">{String(row.tx_count ?? 0)} / {formatAtomic(String(row.transferred_atomic ?? "0"), 4)}</span>
+                        </div>
+                      )}
                     </div>
-                  )}
-                  {addrTab === "blocks" && (
-                    <div className="mobile-record-row">
-                      <span>Mined / Rewards</span>
-                      <span className="tabular">{String(row.blocks_mined ?? 0)} / {formatAtomic(String(row.rewards_atomic ?? "0"), 2)}</span>
-                    </div>
-                  )}
-                  {addrTab === "transfers" && (
-                    <div className="mobile-record-row">
-                      <span>Txs / Sent</span>
-                      <span className="tabular">{String(row.tx_count ?? 0)} / {formatAtomic(String(row.transferred_atomic ?? "0"), 4)}</span>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-            {addrPage && (
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, fontSize: 12 }}>
-                <span style={{ color: "var(--muted)" }}>
-                  Showing {addrPage.rows.length ? addrPage.offset + 1 : 0}–{addrPage.offset + addrPage.rows.length} of {addrPage.matched_addresses}
-                </span>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button type="button" className="upow-btn sm" disabled={addrPage.previous_offset === null} onClick={() => setAddrOffset(addrPage.previous_offset ?? 0)}>
-                    Previous
-                  </button>
-                  <button type="button" className="upow-btn sm" disabled={addrPage.next_offset === null} onClick={() => setAddrOffset(addrPage.next_offset ?? 0)}>
-                    Next
-                  </button>
-                </div>
+                  ))
+                )}
               </div>
+            ) : (
+              <div className="upow-table-wrap" role="region" aria-label="Address rankings table" tabIndex={0}>
+                <table className="upow-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>
+                        <button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("address")}>
+                          Address
+                        </button>
+                      </th>
+                      {addrTab === "balances" && (
+                        <>
+                          <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("balance")}>Total (UPOW)</button></th>
+                          <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("spendable")}>Available</button></th>
+                          <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("utxos")}>UTXOs</button></th>
+                        </>
+                      )}
+                      {addrTab === "blocks" && (
+                        <>
+                          <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("blocks")}>Blocks Mined</button></th>
+                          <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("rewards")}>Rewards (UPOW)</button></th>
+                          <th>Last Block</th>
+                        </>
+                      )}
+                      {addrTab === "transfers" && (
+                        <>
+                          <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("tx_count")}>Outgoing Txs</button></th>
+                          <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("transferred")}>External Sent</button></th>
+                          <th>Last Block</th>
+                        </>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(addrPage?.rows ?? []).length === 0 ? (
+                      <tr>
+                        <td colSpan={5} style={{ color: "var(--muted)", padding: "18px 8px" }}>
+                          No addresses match this tab and window.
+                        </td>
+                      </tr>
+                    ) : (
+                      (addrPage?.rows ?? []).map((row) => (
+                        <tr key={String(row.address)}>
+                          <td className="tabular">{String(row.rank)}</td>
+                          <td className="mono">
+                            <a
+                              href={`/explorer/address/${String(row.address)}`}
+                              style={{ color: "var(--accent-strong)" }}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                openEntity(String(row.address), "address");
+                              }}
+                            >
+                              {shortId(String(row.address), 12, 8)}
+                            </a>
+                          </td>
+                          {addrTab === "balances" && (
+                            <>
+                              <td className="tabular">{formatAtomic(String(row.total_atomic ?? "0"), 4)}</td>
+                              <td className="tabular">{formatAtomic(String(row.spendable_atomic ?? "0"), 4)}</td>
+                              <td className="tabular">{String(row.utxos ?? 0)}</td>
+                            </>
+                          )}
+                          {addrTab === "blocks" && (
+                            <>
+                              <td className="tabular">{String(row.blocks_mined ?? 0)}</td>
+                              <td className="tabular">{formatAtomic(String(row.rewards_atomic ?? "0"), 2)}</td>
+                              <td className="tabular">#{String(row.last_block_height ?? 0)}</td>
+                            </>
+                          )}
+                          {addrTab === "transfers" && (
+                            <>
+                              <td className="tabular">{String(row.tx_count ?? 0)}</td>
+                              <td className="tabular">{formatAtomic(String(row.transferred_atomic ?? "0"), 4)}</td>
+                              <td className="tabular">#{String(row.last_block_height ?? 0)}</td>
+                            </>
+                          )}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {addrPage && (
+              <PaginationBar
+                label="Address rankings"
+                offset={addrPage.offset}
+                limit={addrPage.limit}
+                itemCount={addrPage.rows.length}
+                total={addrPage.matched_addresses}
+                hasPrev={addrPage.previous_offset !== null}
+                hasNext={addrPage.next_offset !== null}
+                pageSizeOptions={[10, 25, 50, 100]}
+                busy={addrLoading}
+                compact={isCompact}
+                partialNote={addrPage.history_complete ? undefined : "Partial chain history (older bodies pruned)."}
+                onPageChange={setAddrOffset}
+                onPageSizeChange={(nextLimit) => {
+                  setAddrOffset(Math.floor(addrOffset / nextLimit) * nextLimit);
+                  setAddrLimit(nextLimit);
+                }}
+              />
             )}
           </div>
         </>
@@ -1100,11 +1465,31 @@ export default function ExplorerPage({
                 </table>
               </div>
             )}
+            {mempoolData?.available && (
+              <PaginationBar
+                label="Mempool transactions"
+                offset={mempoolData.offset ?? mempoolOffset}
+                limit={mempoolData.limit ?? mempoolLimit}
+                itemCount={mempoolData.rows.length}
+                total={typeof mempoolData.total === "number" ? mempoolData.total : null}
+                hasPrev={mempoolData.previous_offset !== null && mempoolData.previous_offset !== undefined}
+                hasNext={mempoolData.next_offset !== null && mempoolData.next_offset !== undefined}
+                pageSizeOptions={[10, 25, 50]}
+                busy={mempoolLoading}
+                compact={isCompact}
+                partialNote={mempoolData.complete === false ? "Partial mempool snapshot." : undefined}
+                onPageChange={setMempoolOffset}
+                onPageSizeChange={(nextLimit) => {
+                  setMempoolOffset(Math.floor(mempoolOffset / nextLimit) * nextLimit);
+                  setMempoolLimit(nextLimit);
+                }}
+              />
+            )}
           </div>
         </>
       )}
 
-      {/* SUPPLY (WEB04) */}
+      {/* SUPPLY (WEB04 / R16) */}
       {tab === "supply" && (
         <>
           {supplyErr && (
@@ -1146,11 +1531,6 @@ export default function ExplorerPage({
               }
               sub="Minted minus burned (incl. immature)"
             />
-            <MetricCard
-              label="Maximum Supply"
-              value="No fixed maximum"
-              sub="Current subsidy: smooth-6y-annual"
-            />
           </div>
           <HalvingScheduleChart
             currentHeight={activeHeight}
@@ -1188,14 +1568,33 @@ export default function ExplorerPage({
               label="Pending Transactions"
               value={dash?.mempool !== null && dash?.mempool !== undefined ? plural(dash.mempool, "pending transaction") : "Unavailable"}
             />
-            <MetricCard label="Node Mode" value={storage.owner_index_enabled ? "Archive + Owner Index" : "Full Node"} />
             <MetricCard
-              label="Archive Storage"
-              value={storage.archive_storage_bytes !== undefined && storage.archive_storage_bytes !== null ? formatBytes(storage.archive_storage_bytes) : "Unavailable"}
+              label="Node Mode"
+              value={
+                storage.effective_retention_mode === "archive"
+                  ? "Archive Node"
+                  : storage.effective_retention_mode === "archive_with_prior_pruning"
+                    ? "Archive (prior pruning)"
+                    : storage.effective_retention_mode === "pruned"
+                      ? "Pruned Node"
+                      : "Unavailable"
+              }
+            />
+            <MetricCard
+              label="SQLite Files + Spool"
+              value={
+                storage.total_storage_bytes !== undefined && storage.total_storage_bytes !== null
+                  ? formatBytes(storage.total_storage_bytes)
+                  : storage.archive_storage_bytes !== undefined && storage.archive_storage_bytes !== null
+                    ? formatBytes(storage.archive_storage_bytes)
+                    : "Unavailable"
+              }
               sub={
-                storage.archive_storage_bytes !== undefined && storage.archive_storage_bytes !== null
-                  ? "DB + WAL + SHM (spool listed separately)"
-                  : undefined
+                storage.sqlite_files_bytes !== undefined && storage.sqlite_files_bytes !== null
+                  ? `SQLite files: ${formatBytes(storage.sqlite_files_bytes)}`
+                  : storage.archive_storage_bytes !== undefined && storage.archive_storage_bytes !== null
+                    ? "DB + WAL + SHM + spool (single count)"
+                    : undefined
               }
             />
           </div>
@@ -1217,8 +1616,16 @@ export default function ExplorerPage({
               <dd>{formatExactBytes(storage.wal_file_bytes)}</dd>
               <dt>Shared memory (SHM)</dt>
               <dd>{formatExactBytes(storage.shm_file_bytes)}</dd>
-              <dt>Spool (separate)</dt>
-              <dd>{formatExactBytes(storage.spool_bytes ?? dash?.spool_bytes)}</dd>
+              <dt>SQLite files (DB + WAL + SHM)</dt>
+              <dd>{formatExactBytes(storage.sqlite_files_bytes)}</dd>
+              <dt>Spool (measured separately)</dt>
+              <dd>{formatExactBytes(storage.spool_bytes_measured ?? storage.spool_bytes ?? dash?.spool_bytes)}</dd>
+              <dt>SQLite files + spool</dt>
+              <dd>{formatExactBytes(storage.total_storage_bytes)}</dd>
+              <dt>Effective retention mode</dt>
+              <dd>{storage.effective_retention_mode ?? "Unavailable"}</dd>
+              <dt>Measured at</dt>
+              <dd>{storage.measured_at_unix ? formatTimestamp(storage.measured_at_unix, timeMode) : "Unavailable"}</dd>
               <dt>Allocated bytes</dt>
               <dd>{formatExactBytes(storage.allocated_bytes)}</dd>
               <dt>Reusable pages</dt>
@@ -1500,6 +1907,28 @@ export default function ExplorerPage({
                       </tbody>
                     </table>
                   </div>
+                  <PaginationBar
+                    label="Block transactions"
+                    offset={typeof searchRes.offset === "number" ? searchRes.offset : detailOffset}
+                    limit={typeof searchRes.limit === "number" ? searchRes.limit : detailLimit}
+                    itemCount={((searchRes.transactions as Array<Record<string, unknown>>) ?? []).length}
+                    total={typeof searchRes.total_transactions === "number" ? searchRes.total_transactions : null}
+                    hasPrev={searchRes.previous_offset !== null && searchRes.previous_offset !== undefined}
+                    hasNext={searchRes.next_offset !== null && searchRes.next_offset !== undefined}
+                    pageSizeOptions={[10, 25, 50, 100]}
+                    busy={searchLoading}
+                    compact={isCompact}
+                    onPageChange={(nextOff) => {
+                      setDetailOffset(nextOff);
+                      if (entityId) void runSearch(entityId, nextOff, detailLimit, detailDirection);
+                    }}
+                    onPageSizeChange={(nextLimit) => {
+                      const nextOff = Math.floor(detailOffset / nextLimit) * nextLimit;
+                      setDetailLimit(nextLimit);
+                      setDetailOffset(nextOff);
+                      if (entityId) void runSearch(entityId, nextOff, nextLimit, detailDirection);
+                    }}
+                  />
                 </>
               )}
 
@@ -1740,9 +2169,29 @@ export default function ExplorerPage({
                     <MetricCard label="Immature Rewards" value={formatAtomic(String(searchRes.immature_atomic ?? "0"), 8)} sub="UPOW" />
                     <MetricCard label="UTXOs" value={String(searchRes.utxos ?? 0)} />
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                    Observed at tip #{Number(searchRes.tip_height ?? 0).toLocaleString("en-US")} ·{" "}
-                    History coverage: {searchRes.history_complete ? "complete" : "partial (some older block bodies pruned)"}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                      Observed at tip #{Number(searchRes.tip_height ?? 0).toLocaleString("en-US")} ·{" "}
+                      History coverage: {searchRes.history_complete ? "complete" : "partial (some older block bodies pruned)"}
+                    </div>
+                    <div className="upow-tab-strip" role="tablist" aria-label="Address activity direction" style={{ borderBottom: "none" }}>
+                      {(["all", "incoming", "outgoing", "reward"] as const).map((dir) => (
+                        <button
+                          key={dir}
+                          type="button"
+                          role="tab"
+                          aria-selected={detailDirection === dir}
+                          className="upow-tab"
+                          onClick={() => {
+                            setDetailDirection(dir);
+                            setDetailOffset(0);
+                            if (entityId) void runSearch(entityId, 0, detailLimit, dir);
+                          }}
+                        >
+                          {dir === "all" ? "All" : dir === "incoming" ? "In" : dir === "outgoing" ? "Out" : "Rewards"}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <div className="upow-table-wrap" role="region" aria-label="Address activity table" tabIndex={0}>
                     <table className="upow-table">
@@ -1783,6 +2232,29 @@ export default function ExplorerPage({
                       </tbody>
                     </table>
                   </div>
+                  <PaginationBar
+                    label="Address activity"
+                    offset={typeof searchRes.offset === "number" ? searchRes.offset : detailOffset}
+                    limit={typeof searchRes.limit === "number" ? searchRes.limit : detailLimit}
+                    itemCount={((searchRes.activity as Array<Record<string, unknown>>) ?? []).length}
+                    total={typeof searchRes.total_activity === "number" ? searchRes.total_activity : null}
+                    hasPrev={searchRes.previous_offset !== null && searchRes.previous_offset !== undefined}
+                    hasNext={searchRes.next_offset !== null && searchRes.next_offset !== undefined}
+                    pageSizeOptions={[10, 25, 50, 100]}
+                    busy={searchLoading}
+                    compact={isCompact}
+                    partialNote={searchRes.history_complete ? undefined : "Some older block bodies are pruned."}
+                    onPageChange={(nextOff) => {
+                      setDetailOffset(nextOff);
+                      if (entityId) void runSearch(entityId, nextOff, detailLimit, detailDirection);
+                    }}
+                    onPageSizeChange={(nextLimit) => {
+                      const nextOff = Math.floor(detailOffset / nextLimit) * nextLimit;
+                      setDetailLimit(nextLimit);
+                      setDetailOffset(nextOff);
+                      if (entityId) void runSearch(entityId, nextOff, nextLimit, detailDirection);
+                    }}
+                  />
                 </div>
               )}
             </div>

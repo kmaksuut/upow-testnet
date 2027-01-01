@@ -17,7 +17,7 @@ EXPECTED_CHAIN_ID = "5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0
 EXPECTED_GENESIS_ID = "286b2e37a3a30637cec2e9faea2aff3d3cd098f02231151bf038a7c21eac0e67e792d6755f1b431c00329d690b8725a6"
 
 READ = re.compile(
-    r"/api/(?:wallet/[0-9a-fA-F]{96}/(?:summary|utxos)|tx/[0-9a-fA-F]{96}|v1/gateway-status|status|pilot-status|network/hashrate)(?:\?[A-Za-z0-9_=&.%-]*)?"
+    r"/api/(?:wallet/[0-9a-fA-F]{96}/(?:summary|utxos|activity)|tx/[0-9a-fA-F]{96}|v1/gateway-status|status|pilot-status|network/hashrate)(?:\?[A-Za-z0-9_=&.%-]*)?"
 )
 WRITE = {"/api/tx/submit-signed", "/api/work/lease", "/api/work/submit"}
 LIMIT = 4 * 1024 * 1024

@@ -496,7 +496,11 @@ fun WalletScreen(
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, acct.address)
                             }
-                            context.startActivity(Intent.createChooser(sendIntent, "Share U-PoW address"))
+                            runCatching {
+                                context.startActivity(Intent.createChooser(sendIntent, "Share U-PoW address"))
+                            }.onFailure {
+                                appState.postMessage("No share handler available.")
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -635,11 +639,19 @@ fun WalletScreen(
             dismissButton = {
                 Row {
                     if (receipt.canRetry) {
+                        val nowMs = System.currentTimeMillis()
+                        val waitSecs = if (nowMs < receipt.retryNotBeforeMs) {
+                            ((receipt.retryNotBeforeMs - nowMs + 999L) / 1000L)
+                        } else 0L
+                        val retryEnabled = ui.spendReadiness.ready && waitSecs == 0L
                         TextButton(
-                            enabled = ui.spendReadiness.ready,
+                            enabled = retryEnabled,
                             onClick = appState::retryLatestReceipt,
                         ) {
-                            Text("Retry", color = if (ui.spendReadiness.ready) UpowColors.Warn else UpowColors.Subtle)
+                            Text(
+                                if (waitSecs > 0L) "Retry in ${waitSecs}s" else "Retry",
+                                color = if (retryEnabled) UpowColors.Warn else UpowColors.Subtle,
+                            )
                         }
                     }
                     TextButton(onClick = appState::dismissReceipt) {
@@ -674,7 +686,7 @@ fun WalletScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    copyToClipboard(context, "UPOW-REC-v1", ui.backupExportCode)
+                    copyToClipboard(context, "UPOW-REC-v1", ui.backupExportCode, sensitive = true)
                     appState.postMessage("Recovery code copied.")
                 }) { Text("Copy code", color = UpowColors.Accent) }
             },
@@ -809,7 +821,13 @@ fun WalletScreen(
     }
 }
 
-private fun copyToClipboard(context: Context, label: String, value: String) {
+private fun copyToClipboard(context: Context, label: String, value: String, sensitive: Boolean = false) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText(label, value))
+    val clip = ClipData.newPlainText(label, value)
+    if (sensitive && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    cm.setPrimaryClip(clip)
 }

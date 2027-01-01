@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const wasmBytes = await readFile(join(here, "keys.wasm"));
+const wasmPath = process.env.UPOW_KEYS_WASM_PATH || join(here, "keys.wasm");
+const wasmBytes = await readFile(wasmPath);
 
 let exportsObj;
 const imports = {

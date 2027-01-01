@@ -9,8 +9,8 @@ import androidx.core.app.ServiceCompat
 import local.upow.testnet1.notifications.UpowNotifier
 
 /**
- * Foreground service used ONLY when the user explicitly opts into background mining
- * for the current session with notification permission granted.
+ * Foreground service used ONLY in the directTestnet flavor when the user explicitly opts into
+ * background mining for the current session with notification permission granted.
  * Returns START_NOT_STICKY so Android never silently restarts mining after process death or reboot.
  */
 class MinerForegroundService : Service() {

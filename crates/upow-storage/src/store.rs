@@ -59,6 +59,12 @@ pub struct StorageStats {
     pub db_file_bytes: u64,
     pub wal_file_bytes: u64,
     pub shm_file_bytes: u64,
+    pub db_file_bytes_opt: Option<u64>,
+    pub wal_file_bytes_opt: Option<u64>,
+    pub shm_file_bytes_opt: Option<u64>,
+    pub spool_bytes_opt: Option<u64>,
+    pub sqlite_files_bytes: u64,
+    pub total_storage_bytes: u64,
     pub page_size: u64,
     pub page_count: u64,
     pub freelist_count: u64,
@@ -1038,20 +1044,48 @@ impl SqliteChainStore {
             tx.query_row("PRAGMA freelist_count;", [], |r| r.get::<_, i64>(0))?,
             "freelist_count",
         )?;
-        let file_len = |p: PathBuf| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let file_len_opt = |p: &Path| -> Option<u64> {
+            match std::fs::metadata(p) {
+                Ok(m) => Some(m.len()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+                Err(_) => None,
+            }
+        };
         let base = self.db_path.to_string_lossy();
+        let wal_path = PathBuf::from(format!("{base}-wal"));
+        let shm_path = PathBuf::from(format!("{base}-shm"));
         let spool_dir = self
             .db_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("spool");
-        let spool_bytes: u64 = std::fs::read_dir(&spool_dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok())
-            .filter_map(|e| e.metadata().ok().map(|m| m.len()))
-            .sum();
+        let spool_bytes_opt: Option<u64> = match std::fs::read_dir(&spool_dir) {
+            Ok(rd) => {
+                let mut sum: u64 = 0;
+                let mut unreadable = false;
+                for ent in rd {
+                    match ent.and_then(|e| e.metadata()) {
+                        Ok(m) => sum = sum.saturating_add(m.len()),
+                        Err(_) => {
+                            unreadable = true;
+                            break;
+                        }
+                    }
+                }
+                if unreadable { None } else { Some(sum) }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+            Err(_) => None,
+        };
+        let db_file_bytes_opt = file_len_opt(&self.db_path);
+        let wal_file_bytes_opt = file_len_opt(&wal_path);
+        let shm_file_bytes_opt = file_len_opt(&shm_path);
+        let db_file_bytes = db_file_bytes_opt.unwrap_or(0);
+        let wal_file_bytes = wal_file_bytes_opt.unwrap_or(0);
+        let shm_file_bytes = shm_file_bytes_opt.unwrap_or(0);
+        let spool_bytes = spool_bytes_opt.unwrap_or(0);
+        let sqlite_files_bytes = compute_sqlite_files_bytes(db_file_bytes, wal_file_bytes, shm_file_bytes);
+        let total_storage_bytes = compute_total_storage_bytes(sqlite_files_bytes, spool_bytes);
 
         let canonical_chain_bytes = q("SELECT COALESCE(SUM(raw_bytes), 0) FROM block_meta")?;
 
@@ -1070,9 +1104,15 @@ impl SqliteChainStore {
             pruned_below_height: self.pruned_below_height,
             total_minted: self.total_minted,
             total_burned: self.total_burned,
-            db_file_bytes: file_len(self.db_path.clone()),
-            wal_file_bytes: file_len(PathBuf::from(format!("{base}-wal"))),
-            shm_file_bytes: file_len(PathBuf::from(format!("{base}-shm"))),
+            db_file_bytes,
+            wal_file_bytes,
+            shm_file_bytes,
+            db_file_bytes_opt,
+            wal_file_bytes_opt,
+            shm_file_bytes_opt,
+            spool_bytes_opt,
+            sqlite_files_bytes,
+            total_storage_bytes,
             page_size,
             page_count,
             freelist_count,
@@ -2173,4 +2213,51 @@ pub(crate) fn blob_to_u128(b: &[u8], field: &'static str) -> Result<u128, Storag
     let mut out = [0u8; 16];
     out.copy_from_slice(b);
     Ok(u128::from_be_bytes(out))
+}
+
+/// R20: SQLite files total (`DB + WAL + SHM`), excluding temporary spool.
+pub fn compute_sqlite_files_bytes(db_bytes: u64, wal_bytes: u64, shm_bytes: u64) -> u64 {
+    db_bytes.saturating_add(wal_bytes).saturating_add(shm_bytes)
+}
+
+/// R20: Combined storage total (`SQLite files + spool`), counting spool exactly once.
+pub fn compute_total_storage_bytes(sqlite_files_bytes: u64, spool_bytes: u64) -> u64 {
+    sqlite_files_bytes.saturating_add(spool_bytes)
+}
+
+/// R20: Classifies effective block-body retention separately from owner indexing.
+pub fn effective_retention_mode(
+    archive_enabled: bool,
+    pruned_below_height: u64,
+    pruned_block_count: u64,
+) -> &'static str {
+    let has_pruned = pruned_below_height > 0 || pruned_block_count > 0;
+    if archive_enabled {
+        if has_pruned {
+            "archive_with_prior_pruning"
+        } else {
+            "archive"
+        }
+    } else {
+        "pruned"
+    }
+}
+
+#[cfg(test)]
+mod r20_storage_tests {
+    use super::*;
+
+    #[test]
+    fn r20_byte_reconciliation_and_retention_modes() {
+        let sqlite = compute_sqlite_files_bytes(4096, 1024, 512);
+        assert_eq!(sqlite, 5632);
+        let total = compute_total_storage_bytes(sqlite, 2048);
+        assert_eq!(total, 7680);
+
+        assert_eq!(effective_retention_mode(true, 0, 0), "archive");
+        assert_eq!(effective_retention_mode(true, 10, 0), "archive_with_prior_pruning");
+        assert_eq!(effective_retention_mode(true, 0, 3), "archive_with_prior_pruning");
+        assert_eq!(effective_retention_mode(false, 0, 0), "pruned");
+        assert_eq!(effective_retention_mode(false, 512, 100), "pruned");
+    }
 }

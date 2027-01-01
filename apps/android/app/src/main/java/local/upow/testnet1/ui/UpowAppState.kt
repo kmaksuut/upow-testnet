@@ -26,6 +26,8 @@ import local.upow.testnet1.data.PreparedTransferDraft
 import local.upow.testnet1.data.SpendReadinessDecision
 import local.upow.testnet1.data.TransferMode
 import local.upow.testnet1.data.TransferReceiptState
+import local.upow.testnet1.data.UserSettings
+import local.upow.testnet1.data.UserSettingsStore
 import local.upow.testnet1.data.WalletAccountItem
 import local.upow.testnet1.data.WalletDataState
 import local.upow.testnet1.data.WatchOnlyStore
@@ -43,15 +45,16 @@ import java.io.File
 import java.math.BigInteger
 
 enum class AppDest(val label: String) {
-    OVERVIEW("Overview"),
+    OVERVIEW("Home"),
     WALLET("Wallet"),
     MINER("Miner"),
     ACTIVITY("Activity"),
+    SETTINGS("Settings"),
 }
 
 data class AppUiState(
     val activeDest: AppDest = AppDest.OVERVIEW,
-    val showSettings: Boolean = false,
+    val settings: UserSettings = UserSettings(),
     val hideBalances: Boolean = false,
     val accounts: List<WalletAccountItem> = emptyList(),
     val activeAccountId: String = "",
@@ -59,6 +62,10 @@ data class AppUiState(
     val activity: List<ActivityItem> = emptyList(),
     val activityFilter: ActivityFilter = ActivityFilter.ALL,
     val activityQuery: String = "",
+    val activityPage: Int = 1,
+    val activityOffset: Int = 0,
+    val activityNextOffset: Int? = null,
+    val activityHasMore: Boolean = false,
     val historyComplete: Boolean = true,
     val historyLoading: Boolean = false,
     val gatewayUrl: String = "https://${BuildConfig.GATEWAY_HOST}",
@@ -95,7 +102,10 @@ data class AppUiState(
  * AndroidKeyStore (`WalletKeyProtector`), durable K14 journal (`TxJournalStore`),
  * and the strict HTTPS gateway (`GatewayClient`).
  */
-class UpowAppState(private val appContext: Context) {
+class UpowAppState(
+    private val appContext: Context,
+    private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
+) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val _ui = MutableStateFlow(AppUiState())
     val ui: StateFlow<AppUiState> = _ui.asStateFlow()
@@ -182,7 +192,13 @@ class UpowAppState(private val appContext: Context) {
     fun bootstrap() {
         // K07: Do NOT unconditionally wipe pending_* seals before loading Rust accounts.json!
         val prefs = activePrefs()
-        val savedHide = prefs.getBoolean("hide_balances", false)
+        val loadedSettings = UserSettingsStore.load(appContext)
+        MinerController.applySettings(loadedSettings)
+        val savedHide = if (prefs.contains("hide_balances")) {
+            prefs.getBoolean("hide_balances", loadedSettings.hideBalancesByDefault)
+        } else {
+            loadedSettings.hideBalancesByDefault
+        }
         val savedGw = prefs.getString("gateway_url", null)
         val gw = if (savedGw != null && isAllowedGatewayUrl(savedGw, BuildConfig.GATEWAY_HOSTS)) {
             savedGw
@@ -190,9 +206,28 @@ class UpowAppState(private val appContext: Context) {
             "https://${BuildConfig.GATEWAY_HOST}"
         }
         val jErr = runCatching { TxJournalStore.loadHealthError(appContext) }.getOrNull()
-        _ui.update { it.copy(hideBalances = savedHide, gatewayUrl = gw, journalError = jErr) }
+        _ui.update { it.copy(settings = loadedSettings, hideBalances = savedHide, gatewayUrl = gw, journalError = jErr) }
         restorePilotProfile()
         loadAccounts(autoFillMining = true)
+    }
+
+    fun updateSettings(next: UserSettings) {
+        val norm = next.normalized()
+        val saved = UserSettingsStore.save(appContext, norm)
+        MinerController.applySettings(norm)
+        _ui.update {
+            it.copy(
+                settings = norm,
+                hideBalances = if (norm.hideBalancesByDefault != it.settings.hideBalancesByDefault) {
+                    norm.hideBalancesByDefault
+                } else {
+                    it.hideBalances
+                },
+            )
+        }
+        if (!saved) {
+            postMessage("Failed to save settings to device storage.")
+        }
     }
 
     fun consumeSnackbar() {
@@ -204,7 +239,7 @@ class UpowAppState(private val appContext: Context) {
     }
 
     fun navigate(dest: AppDest) {
-        _ui.update { it.copy(activeDest = dest, showSettings = false) }
+        _ui.update { it.copy(activeDest = dest) }
         if (dest == AppDest.OVERVIEW || dest == AppDest.ACTIVITY || dest == AppDest.WALLET) {
             if (_ui.value.activeAccountId.isNotEmpty() && !readInFlight) {
                 refreshActiveAccount()
@@ -213,7 +248,7 @@ class UpowAppState(private val appContext: Context) {
     }
 
     fun openSettings(open: Boolean) {
-        _ui.update { it.copy(showSettings = open) }
+        _ui.update { it.copy(activeDest = if (open) AppDest.SETTINGS else AppDest.OVERVIEW) }
     }
 
     fun toggleHideBalances() {
@@ -223,7 +258,132 @@ class UpowAppState(private val appContext: Context) {
     }
 
     fun setActivityFilter(filter: ActivityFilter) {
-        _ui.update { it.copy(activityFilter = filter) }
+        _ui.update { it.copy(activityFilter = filter, activityPage = 1, activityOffset = 0) }
+        loadActivityPage(offset = 0)
+    }
+
+    fun loadActivityPage(offset: Int) {
+        val snap = _ui.value
+        val acct = snap.activeAccount ?: return
+        val base = snap.gatewayUrl.trim().trimEnd('/')
+        if (!isAllowedGatewayUrl(base, BuildConfig.GATEWAY_HOSTS)) return
+        val pageSize = snap.settings.activityPageSize.coerceIn(1, 100)
+        val safeOffset = offset.coerceAtLeast(0)
+        val dir = when (snap.activityFilter) {
+            ActivityFilter.RECEIVED -> "incoming"
+            ActivityFilter.SENT, ActivityFilter.BURNS -> "outgoing"
+            ActivityFilter.MINING -> "reward"
+            else -> "all"
+        }
+        val expectedEpoch = readEpoch
+        _ui.update { it.copy(historyLoading = true) }
+        Thread {
+            val res = runCatching {
+                GatewayClient.fetchWalletActivity(
+                    baseUrl = base,
+                    ownerHex = acct.ownerHex,
+                    direction = dir,
+                    offset = safeOffset,
+                    limit = pageSize,
+                    bearer = snap.gatewayReadToken,
+                )
+            }.getOrNull()
+            mainHandler.post {
+                if (expectedEpoch != readEpoch || _ui.value.activeAccountId != acct.id) return@post
+                if (res == null || res.first !in 200..299) {
+                    _ui.update { it.copy(historyLoading = false) }
+                    return@post
+                }
+                val body = runCatching { JSONObject(res.second) }.getOrNull()
+                val arr = body?.optJSONArray("activity")
+                val nextOff = if (body != null && body.has("next_offset") && !body.isNull("next_offset")) {
+                    body.optInt("next_offset").takeIf { it > safeOffset }
+                } else null
+                val tipH = body?.optLong("tip_height", snap.balance.tipHeight) ?: snap.balance.tipHeight
+                val remoteItems = buildList {
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val r = arr.optJSONObject(i) ?: continue
+                            val rawKind = r.optString("kind")
+                            val txid = r.optString("txid")
+                            if (txid.isBlank()) continue
+                            val net = r.optString("net_atomic", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
+                            val burn = r.optString("burn_atomic", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
+                            val fee = r.optString("fee_atomic", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
+                            val h = if (r.has("height") && !r.isNull("height")) r.optLong("height") else null
+                            val ts = r.optLong("timestamp", r.optLong("time", 0L))
+                            val kind = when {
+                                rawKind == "reward" -> ActivityKind.MINING
+                                rawKind == "incoming" -> ActivityKind.RECEIVED
+                                rawKind == "outgoing" && burn > BigInteger.ZERO -> ActivityKind.BURN
+                                rawKind == "outgoing" -> ActivityKind.SENT
+                                rawKind == "burn" -> ActivityKind.BURN
+                                else -> ActivityKind.INTERNAL
+                            }
+                            val confs = if (h != null && tipH >= h) (tipH - h + 1L) else 0L
+                            val status = when {
+                                h == null -> "Pending"
+                                kind == ActivityKind.MINING && confs < 100L -> "Immature"
+                                else -> "Confirmed"
+                            }
+                            add(
+                                ActivityItem(
+                                    txid = txid,
+                                    kind = kind,
+                                    status = status,
+                                    netAtomic = net,
+                                    feeAtomic = fee,
+                                    burnAtomic = burn,
+                                    blockHeight = h,
+                                    confirmations = confs,
+                                    timestampUnix = ts,
+                                    summary = r.optString("summary", ""),
+                                    source = "gateway",
+                                ),
+                            )
+                        }
+                    }
+                }
+                val journalItems = if (safeOffset == 0 && !acct.isWatchOnly) {
+                    TxJournalStore.listForAccount(appContext, EXPECTED_CHAIN_ID, acct.id).map { j ->
+                        val isBurn = j.burnAtomic > BigInteger.ZERO
+                        val kind = when {
+                            isBurn -> ActivityKind.BURN
+                            j.status in setOf("queued", "submitted", "pending", "rate_limited", "unknown") -> ActivityKind.PENDING
+                            else -> ActivityKind.SENT
+                        }
+                        val totalOut = j.amountAtomic.add(j.feeAtomic).add(j.burnAtomic)
+                        ActivityItem(
+                            txid = j.txid,
+                            kind = kind,
+                            status = j.status.replaceFirstChar { it.uppercase() },
+                            netAtomic = totalOut.negate(),
+                            feeAtomic = j.feeAtomic,
+                            burnAtomic = j.burnAtomic,
+                            blockHeight = j.blockHeight,
+                            confirmations = j.confirmations,
+                            timestampUnix = j.updatedAtUnix,
+                            summary = j.recipient.ifBlank { if (isBurn) "Protocol Burn" else "" },
+                            source = "journal",
+                            isFirstObservation = true,
+                        )
+                    }
+                } else emptyList()
+                val merged = mergeAndDeduplicateActivity(remoteItems, journalItems)
+                val complete = body?.optBoolean("history_complete", false) == true && nextOff == null
+                _ui.update {
+                    it.copy(
+                        activity = merged,
+                        activityOffset = safeOffset,
+                        activityPage = (safeOffset / pageSize) + 1,
+                        activityNextOffset = nextOff,
+                        activityHasMore = nextOff != null,
+                        historyComplete = complete,
+                        historyLoading = false,
+                    )
+                }
+            }
+        }.start()
     }
 
     fun setActivityQuery(q: String) {
@@ -785,7 +945,7 @@ class UpowAppState(private val appContext: Context) {
                         val isBurn = j.burnAtomic > BigInteger.ZERO
                         val kind = when {
                             isBurn -> ActivityKind.BURN
-                            j.status in setOf("queued", "submitted", "pending", "unknown") -> ActivityKind.PENDING
+                            j.status in setOf("queued", "submitted", "pending", "rate_limited", "unknown") -> ActivityKind.PENDING
                             else -> ActivityKind.SENT
                         }
                         val totalOut = j.amountAtomic.add(j.feeAtomic).add(j.burnAtomic)
@@ -810,7 +970,7 @@ class UpowAppState(private val appContext: Context) {
                     val confirmedMap = remoteItems.filter { it.blockHeight != null }.associateBy { it.txid.lowercase() }
                     for (j in journalItems) {
                         val match = confirmedMap[j.txid.lowercase()]
-                        if (match != null && j.status.lowercase() in setOf("queued", "submitted", "pending", "unknown")) {
+                        if (match != null && j.status.lowercase() in setOf("queued", "submitted", "pending", "rate_limited", "unknown")) {
                             TxJournalStore.updateStatus(
                                 appContext,
                                 EXPECTED_CHAIN_ID,
@@ -1154,11 +1314,14 @@ class UpowAppState(private val appContext: Context) {
             }.getOrNull()
             val outcomeObj = classified?.optJSONObject("outcome")
             val outcomeKind = outcomeObj?.optString("outcome", "uncertain") ?: "uncertain"
+            val nowMs = nowMsProvider()
             val retryAfterSecs = if (outcomeObj != null && outcomeObj.has("retry_after_secs") && !outcomeObj.isNull("retry_after_secs")) {
-                outcomeObj.optLong("retry_after_secs")
+                outcomeObj.optLong("retry_after_secs").coerceIn(1L, 300L)
             } else {
-                TxJournalStore.parseRetryAfterSecs(submitResp.retryAfterHeader)
+                TxJournalStore.parseRetryAfterSecs(submitResp.retryAfterHeader, nowMs)
             }
+            val effectiveRetrySecs = if (outcomeKind == "rate_limited") (retryAfterSecs ?: 5L) else retryAfterSecs
+            val retryNotBeforeMs = if (effectiveRetrySecs != null) nowMs + effectiveRetrySecs * 1000L else 0L
             val (journalStatus, receiptStatus, canRetry, msgText) = when (outcomeKind) {
                 "accepted" -> listOf("pending", "accepted", false, "Accepted by node mempool (verified AdmitReceipt).")
                 "already_known" -> listOf("pending", "accepted", false, "Transaction already known by node mempool.")
@@ -1166,7 +1329,7 @@ class UpowAppState(private val appContext: Context) {
                     "rate_limited",
                     "rate_limited",
                     true,
-                    "Rate limited (HTTP 429). Retry after ${retryAfterSecs ?: 5}s; inputs remain reserved.",
+                    "Rate limited (HTTP 429). Retry after ${effectiveRetrySecs ?: 5}s; inputs remain reserved.",
                 )
                 "explicit_rejected" -> listOf(
                     "dropped",
@@ -1189,7 +1352,9 @@ class UpowAppState(private val appContext: Context) {
                     txid,
                     journalStatus as String,
                     note = outcomeKind,
-                    retryAfterSecs = retryAfterSecs,
+                    retryAfterSecs = effectiveRetrySecs,
+                    rawTxHex = if (receiptStatus == "accepted" || receiptStatus == "failed") "" else rawHex,
+                    retryNotBeforeMs = if (receiptStatus == "accepted" || receiptStatus == "failed") 0L else retryNotBeforeMs,
                 )
             }
             mainHandler.post {
@@ -1214,7 +1379,8 @@ class UpowAppState(private val appContext: Context) {
                             rawHexForRetry = if (!accepted) rawHex else "",
                             accountId = acct.id,
                             witnessId = witnessId,
-                            retryAfterSecs = retryAfterSecs,
+                            retryAfterSecs = effectiveRetrySecs,
+                            retryNotBeforeMs = retryNotBeforeMs,
                         ),
                     )
                 }
@@ -1227,6 +1393,12 @@ class UpowAppState(private val appContext: Context) {
         val snap = _ui.value
         val rec = snap.latestReceipt ?: return
         if (!rec.canRetry || rec.rawHexForRetry.isEmpty()) return
+        val nowMs = nowMsProvider()
+        if (nowMs < rec.retryNotBeforeMs) {
+            val waitS = (rec.retryNotBeforeMs - nowMs + 999L) / 1000L
+            postMessage("Retry-After active: wait ${waitS}s before retrying.")
+            return
+        }
         val readiness = evaluateSpendReadiness(snap.activeAccount, snap.balance, snap.walletBusy)
         if (!readiness.ready) {
             postMessage(readiness.userMessage)
@@ -1255,14 +1427,17 @@ class UpowAppState(private val appContext: Context) {
             }.getOrNull()
             val outcomeObj = classified?.optJSONObject("outcome")
             val outcomeKind = outcomeObj?.optString("outcome", "uncertain") ?: "uncertain"
+            val rNowMs = nowMsProvider()
             val retryAfterSecs = if (outcomeObj != null && outcomeObj.has("retry_after_secs") && !outcomeObj.isNull("retry_after_secs")) {
-                outcomeObj.optLong("retry_after_secs")
+                outcomeObj.optLong("retry_after_secs").coerceIn(1L, 300L)
             } else {
-                TxJournalStore.parseRetryAfterSecs(submitResp.retryAfterHeader)
+                TxJournalStore.parseRetryAfterSecs(submitResp.retryAfterHeader, rNowMs)
             }
+            val effectiveRetrySecs = if (outcomeKind == "rate_limited") (retryAfterSecs ?: 5L) else retryAfterSecs
+            val retryNotBeforeMs = if (effectiveRetrySecs != null) rNowMs + effectiveRetrySecs * 1000L else 0L
             val (jStatus, rStatus, canRetry, msgText) = when (outcomeKind) {
                 "accepted", "already_known" -> listOf("pending", "accepted", false, "Resubmitted and verified in mempool.")
-                "rate_limited" -> listOf("rate_limited", "rate_limited", true, "Rate limited (HTTP 429). Retry after ${retryAfterSecs ?: 5}s.")
+                "rate_limited" -> listOf("rate_limited", "rate_limited", true, "Rate limited (HTTP 429). Retry after ${effectiveRetrySecs ?: 5}s.")
                 "explicit_rejected" -> listOf("dropped", "failed", false, outcomeObj?.optString("message", "").orEmpty().ifBlank { "Rejected (HTTP ${submitResp.statusCode})." })
                 else -> listOf("unknown", "unknown", true, outcomeObj?.optString("reason", "").orEmpty().ifBlank { "Outcome uncertain (HTTP ${submitResp.statusCode})." })
             }
@@ -1274,7 +1449,9 @@ class UpowAppState(private val appContext: Context) {
                     rec.txid,
                     jStatus as String,
                     note = "retry_$outcomeKind",
-                    retryAfterSecs = retryAfterSecs,
+                    retryAfterSecs = effectiveRetrySecs,
+                    rawTxHex = if (rStatus == "accepted" || rStatus == "failed") "" else rec.rawHexForRetry,
+                    retryNotBeforeMs = if (rStatus == "accepted" || rStatus == "failed") 0L else retryNotBeforeMs,
                 )
             }
             mainHandler.post {
@@ -1286,7 +1463,8 @@ class UpowAppState(private val appContext: Context) {
                             httpCode = submitResp.statusCode,
                             message = msgText as String,
                             canRetry = canRetry as Boolean,
-                            retryAfterSecs = retryAfterSecs,
+                            retryAfterSecs = effectiveRetrySecs,
+                            retryNotBeforeMs = retryNotBeforeMs,
                         ),
                     )
                 }

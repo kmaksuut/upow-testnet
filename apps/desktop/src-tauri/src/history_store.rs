@@ -77,6 +77,18 @@ pub struct BalanceHistoryDto {
     pub points: Vec<BalanceSeriesPoint>,
     pub events: Vec<BalanceHistoryEvent>,
     pub last_synced_height: u64,
+    #[serde(default)]
+    pub total_events: u64,
+    #[serde(default)]
+    pub page_offset: u64,
+    #[serde(default)]
+    pub page_limit: u64,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub oldest_cached_height: u64,
+    #[serde(default)]
+    pub backfill_incomplete: bool,
 }
 
 pub fn validate_safe_segment(seg: &str, label: &str) -> Result<String, String> {
@@ -466,6 +478,13 @@ pub fn query_balance_history(
 
     filtered_events.reverse();
     let net_change = total_in - total_out;
+    let total_events = filtered_events.len() as u64;
+    let oldest_cached_height = filtered_events
+        .iter()
+        .filter(|e| e.confirmed && e.block_height > 0)
+        .map(|e| e.block_height)
+        .min()
+        .unwrap_or(0);
 
     Ok(BalanceHistoryDto {
         isolation_key,
@@ -485,7 +504,96 @@ pub fn query_balance_history(
         points,
         events: filtered_events,
         last_synced_height: last_height,
+        total_events,
+        page_offset: 0,
+        page_limit: total_events,
+        has_more: false,
+        oldest_cached_height,
+        backfill_incomplete: false,
     })
+}
+
+/// R13: Indexed SQLite read returning a bounded page of filtered events with deterministic
+/// ordering (`block_height DESC, timestamp_unix DESC, txid DESC`), independent of chart aggregates.
+pub fn query_balance_history_page(
+    data_dir: &Path,
+    profile_id: &str,
+    chain_id: &str,
+    wallet_id: &str,
+    canonical_address: &str,
+    range: &str,
+    filter: &str,
+    offset: u64,
+    limit: u64,
+    anchor_unix: u64,
+) -> Result<(Vec<BalanceHistoryEvent>, u64, bool, u64), String> {
+    let (path, isolation_key) =
+        history_db_path(data_dir, profile_id, chain_id, wallet_id, canonical_address)?;
+    let conn = open_history_db(&path, &isolation_key)?;
+    let eff_limit = limit.clamp(1, 100);
+    let cutoff = range_cutoff_unix(range, anchor_unix).unwrap_or(0) as i64;
+    let filter_clause = match filter.trim().to_ascii_lowercase().as_str() {
+        "received" | "incoming" => "AND kind = 'incoming'",
+        "sent" | "outgoing" => "AND kind = 'outgoing'",
+        "reward" | "mining" => "AND kind = 'reward'",
+        "burn" | "burns" => "AND kind = 'burn'",
+        "internal" => "AND (is_internal_transfer = 1 OR kind = 'internal')",
+        "pending" => "AND confirmed = 0",
+        _ => "",
+    };
+    let count_sql = format!(
+        "SELECT COUNT(*) FROM balance_events WHERE timestamp_unix >= ?1 {filter_clause}"
+    );
+    let total: u64 = conn
+        .query_row(&count_sql, params![cutoff], |r| r.get::<_, i64>(0))
+        .map_err(|e| e.to_string())?
+        .max(0) as u64;
+    let oldest_h: u64 = conn
+        .query_row(
+            "SELECT COALESCE(MIN(block_height), 0) FROM balance_events WHERE confirmed = 1 AND block_height > 0",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        .max(0) as u64;
+
+    let page_sql = format!(
+        "SELECT txid, block_height, block_id, timestamp_unix, kind,
+                received_atomic, sent_atomic, mining_reward_atomic,
+                fee_atomic, burn_atomic, delta_atomic,
+                is_internal_transfer, is_change_only, confirmed
+         FROM balance_events
+         WHERE timestamp_unix >= ?1 {filter_clause}
+         ORDER BY block_height DESC, timestamp_unix DESC, txid DESC
+         LIMIT ?2 OFFSET ?3"
+    );
+    let mut stmt = conn.prepare(&page_sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![cutoff, eff_limit as i64, offset as i64], |r| {
+            Ok(BalanceHistoryEvent {
+                txid: r.get(0)?,
+                block_height: r.get::<_, i64>(1)?.max(0) as u64,
+                block_id: r.get(2)?,
+                timestamp_unix: r.get::<_, i64>(3)?.max(0) as u64,
+                kind: r.get(4)?,
+                received_atomic: r.get(5)?,
+                sent_atomic: r.get(6)?,
+                mining_reward_atomic: r.get(7)?,
+                fee_atomic: r.get(8)?,
+                burn_atomic: r.get(9)?,
+                delta_atomic: r.get(10)?,
+                is_internal_transfer: r.get::<_, i64>(11)? != 0,
+                is_change_only: r.get::<_, i64>(12)? != 0,
+                confirmed: r.get::<_, i64>(13)? != 0,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(|e| e.to_string())?);
+    }
+    let has_more = offset.saturating_add(out.len() as u64) < total;
+    Ok((out, total, has_more, oldest_h))
 }
 
 #[cfg(test)]

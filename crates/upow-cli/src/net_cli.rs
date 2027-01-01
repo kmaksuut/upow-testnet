@@ -18,7 +18,7 @@ use upow_crypto::{
     auth_message,
     mldsa87::{MlDsa87KeyPair, MlDsa87PublicKey},
     release_manifest::{
-        commit_release_floor, reject_duplicate_json_keys, sha384_bytes_hex, sign_manifest_bytes,
+        commit_release_floor_with_digest, reject_duplicate_json_keys, sha384_bytes_hex, sign_manifest_bytes,
         verify_artifact_file, verify_release_manifest, ReleaseVerifyRequest,
         MAX_RELEASE_MANIFEST_BYTES,
     },
@@ -1259,7 +1259,14 @@ pub fn run_release_cmd(args: &[String]) -> Result<(), String> {
             if out_pk.exists() || out_sk.exists() {
                 return Err("refusing to overwrite existing ML-DSA-87 key file (no-clobber)".into());
             }
-            let kp = upow_crypto::mldsa87::MlDsa87KeyPair::generate()
+            // ML-DSA-87 keygen uses large stack frames on debug Windows (1 MiB default main stack).
+            let kp = std::thread::Builder::new()
+                .name("mldsa87-keygen".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn(upow_crypto::mldsa87::MlDsa87KeyPair::generate)
+                .map_err(|e| format!("spawn keygen thread: {e}"))?
+                .join()
+                .map_err(|_| "keygen thread panicked".to_string())?
                 .map_err(|e| format!("ML-DSA-87 keygen failed: {e}"))?;
             let pk_hex = hex::encode(kp.pk.as_bytes());
             let sk_raw = kp.export_secret_bytes();
@@ -1306,13 +1313,139 @@ pub fn run_release_cmd(args: &[String]) -> Result<(), String> {
                 .map_err(|e| format!("invalid ML-DSA-87 keypair: {e}"))?;
             let raw = read_file_bounded_bytes(&manifest_path, MAX_RELEASE_MANIFEST_BYTES as u64)?;
             reject_duplicate_json_keys(&raw).map_err(|e| e.to_string())?;
+            let parsed_manifest: upow_crypto::release_manifest::ReleaseManifestV1 =
+                serde_json::from_slice(&raw)
+                    .map_err(|e| format!("invalid manifest JSON: {e}"))?;
+            let derived_key_id = kp.pk.key_id_hex();
+            if parsed_manifest.key_id != derived_key_id {
+                return Err(format!(
+                    "manifest key_id '{}' does not match signing public key_id '{}'",
+                    parsed_manifest.key_id, derived_key_id
+                ));
+            }
             let sig_hex = sign_manifest_bytes(&raw, &kp).map_err(|e| e.to_string())?;
             write_noclobber(&out_sig, format!("{sig_hex}\n").as_bytes())?;
             let out = serde_json::json!({
                 "status": "signed",
-                "key_id_hex": kp.pk.key_id_hex(),
+                "key_id_hex": derived_key_id,
                 "manifest_sha384_hex": sha384_bytes_hex(&raw),
                 "sig_file": out_sig.display().to_string(),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        "sign-inventory" => {
+            let inv_path = PathBuf::from(require_flag(sub, "--inventory")?);
+            let pk_path = PathBuf::from(require_flag(sub, "--pk-file")?);
+            let sk_path = PathBuf::from(require_flag(sub, "--sk-file")?);
+            let out_sig = PathBuf::from(require_flag(sub, "--out-sig")?);
+            if !pk_path.is_file() {
+                return Err(format!("missing ML-DSA-87 public key file: {}", pk_path.display()));
+            }
+            if !sk_path.is_file() {
+                return Err(format!("missing ML-DSA-87 secret key file: {}", sk_path.display()));
+            }
+            let pk_bytes = decode_key_material(
+                &pk_path,
+                upow_crypto::mldsa87::MLDSA87_PUBLIC_KEY_LEN,
+                "ML-DSA-87 public key",
+            )?;
+            let sk_bytes = decode_key_material(
+                &sk_path,
+                upow_crypto::mldsa87::MLDSA87_SECRET_KEY_LEN,
+                "ML-DSA-87 secret key",
+            )?;
+            let kp = MlDsa87KeyPair::from_raw_parts(&pk_bytes, &sk_bytes)
+                .map_err(|e| format!("invalid ML-DSA-87 keypair: {e}"))?;
+            let raw = read_file_bounded_bytes(&inv_path, MAX_RELEASE_MANIFEST_BYTES as u64)?;
+            reject_duplicate_json_keys(&raw).map_err(|e| e.to_string())?;
+            let parsed_inv: upow_crypto::release_manifest::ReleaseInventoryV1 =
+                serde_json::from_slice(&raw)
+                    .map_err(|e| format!("invalid inventory JSON: {e}"))?;
+            let derived_key_id = kp.pk.key_id_hex();
+            if parsed_inv.key_id != derived_key_id {
+                return Err(format!(
+                    "inventory key_id '{}' does not match signing public key_id '{}'",
+                    parsed_inv.key_id, derived_key_id
+                ));
+            }
+            let sig_hex = upow_crypto::release_manifest::sign_inventory_bytes(&raw, &kp)
+                .map_err(|e| e.to_string())?;
+            write_noclobber(&out_sig, format!("{sig_hex}\n").as_bytes())?;
+            let out = serde_json::json!({
+                "status": "signed",
+                "key_id_hex": derived_key_id,
+                "inventory_sha384_hex": sha384_bytes_hex(&raw),
+                "sig_file": out_sig.display().to_string(),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        "verify-inventory" => {
+            let inv_path = PathBuf::from(require_flag(sub, "--inventory")?);
+            let sig_path = PathBuf::from(require_flag(sub, "--sig")?);
+            let root_pk_path = PathBuf::from(require_flag(sub, "--root-pk-file")?);
+            let network = require_flag(sub, "--network")?;
+            let channel = require_flag(sub, "--channel")?;
+            let now_unix: u64 = match get_flag(sub, "--now-unix") {
+                Some(s) => s.parse().map_err(|e: std::num::ParseIntError| e.to_string())?,
+                None => std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_secs(),
+            };
+            let check_dir = get_flag(sub, "--dir").map(PathBuf::from);
+            let pk_bytes = decode_key_material(
+                &root_pk_path,
+                upow_crypto::mldsa87::MLDSA87_PUBLIC_KEY_LEN,
+                "ML-DSA-87 root public key",
+            )?;
+            let pk = MlDsa87PublicKey::from_bytes(&pk_bytes)
+                .map_err(|e| format!("invalid ML-DSA-87 root public key: {e}"))?;
+            let mut pinned = std::collections::BTreeMap::new();
+            pinned.insert(pk.key_id_hex(), pk.as_bytes().to_vec());
+
+            let raw = read_file_bounded_bytes(&inv_path, MAX_RELEASE_MANIFEST_BYTES as u64)?;
+            let sig_bytes = read_file_bounded_bytes(&sig_path, 32 * 1024)?;
+            let sig_hex = std::str::from_utf8(&sig_bytes)
+                .map_err(|_| "signature file must be UTF-8 hex".to_string())?;
+            let inv_name = inv_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("release-inventory-v1.json");
+            let sig_name = sig_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("release-inventory-v1.json.sig");
+
+            let verified = upow_crypto::release_manifest::verify_release_inventory(
+                &raw,
+                sig_hex,
+                &pinned,
+                &network,
+                &channel,
+                now_unix,
+                check_dir.as_deref().map(|d| (d, inv_name, sig_name)),
+            )
+            .map_err(|e| e.to_string())?;
+
+            let out = serde_json::json!({
+                "verified": true,
+                "signature_verified": true,
+                "directory_verified": check_dir.is_some(),
+                "network": verified.network,
+                "channel": verified.channel,
+                "version": verified.version,
+                "release_sequence": verified.release_sequence,
+                "source_commit": verified.source_commit,
+                "key_id_hex": verified.key_id,
+                "entry_count": verified.entries.len(),
             });
             println!(
                 "{}",
@@ -1339,6 +1472,10 @@ pub fn run_release_cmd(args: &[String]) -> Result<(), String> {
             let floor_path = get_flag(sub, "--floor-file").map(PathBuf::from);
             let artifact_path = get_flag(sub, "--artifact").map(PathBuf::from);
             let commit_floor = has_flag(sub, "--commit-floor");
+
+            if commit_floor && floor_path.is_none() {
+                return Err("--commit-floor requires --floor-file <path>".into());
+            }
 
             let pk_bytes = decode_key_material(
                 &root_pk_path,
@@ -1370,6 +1507,8 @@ pub fn run_release_cmd(args: &[String]) -> Result<(), String> {
             let verified = verify_release_manifest(&raw, sig_hex, &pinned, &mut floor, &req)
                 .map_err(|e| e.to_string())?;
 
+            let mut payload_status = serde_json::Value::String("not_requested".into());
+            let mut verified_artifact_name: Option<String> = None;
             if let Some(ap) = artifact_path.as_deref() {
                 let file_name = ap.file_name().and_then(|s| s.to_str()).unwrap_or("");
                 let entry = verified
@@ -1387,17 +1526,30 @@ pub fn run_release_cmd(args: &[String]) -> Result<(), String> {
                         format!("artifact '{file_name}' not found in verified manifest")
                     })?;
                 verify_artifact_file(ap, entry).map_err(|e| e.to_string())?;
+                payload_status = serde_json::Value::Bool(true);
+                verified_artifact_name = Some(entry.name.clone());
             }
 
+            let mut floor_committed = false;
             if commit_floor {
                 if let Some(fp) = floor_path.as_deref() {
-                    commit_release_floor(&mut floor, &verified, now_unix);
+                    commit_release_floor_with_digest(
+                        &mut floor,
+                        &verified,
+                        now_unix,
+                        Some(sha384_bytes_hex(&raw)),
+                    );
                     floor.save_atomic(fp).map_err(|e| e.to_string())?;
+                    floor_committed = true;
                 }
             }
 
             let out = serde_json::json!({
                 "verified": true,
+                "signature_verified": true,
+                "payload_verified": payload_status,
+                "floor_committed": floor_committed,
+                "artifact_filename": verified_artifact_name,
                 "network": verified.network,
                 "channel": verified.channel,
                 "platform": verified.platform,
@@ -1486,7 +1638,22 @@ pub fn run_pool_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
     let min_payout_atomic: u64 = get_flag(sub, "--min-payout-atomic")
         .map(|s| s.parse::<u64>().map_err(|e| e.to_string()))
         .transpose()?
-        .unwrap_or(5_000_000);
+        .unwrap_or(0);
+    if min_payout_atomic != 0 {
+        return Err("closed pilot supports direct payouts only, use --min-payout-atomic 0".into());
+    }
+    if !stratum_listen.ip().is_loopback() && !matches!(stratum_listen.ip(), std::net::IpAddr::V4(ip) if ip.is_private()) {
+        return Err("closed pilot requires a loopback or private IPv4 Stratum listener".into());
+    }
+    if api_addr.is_some_and(|addr| !addr.ip().is_loopback()) {
+        return Err("node API must stay on loopback".into());
+    }
+    let state_path = data_dir.join("p2pool-state-v1.json");
+    let id_path = data_dir.join("pool-identity-v2.json");
+    let stats_path = data_dir.join("pool-public.json");
+    if state_path.try_exists().map_err(|e| e.to_string())? != id_path.try_exists().map_err(|e| e.to_string())? {
+        return Err("incomplete pool recovery bundle, restore identity and ledger together".into());
+    }
 
     let worker_threads = match profile {
         StorageProfile::Desktop => 4,
@@ -1515,6 +1682,11 @@ pub fn run_pool_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
         scfg.target_share_time_secs = target_share_secs;
         scfg.p2pool.target_share_spacing_secs = target_share_secs.clamp(1, 10);
         scfg.p2pool.min_payout_atomic = min_payout_atomic;
+        let pool_id = upow_node::NodeIdentity::load_or_enroll(&id_path)
+            .map_err(|e| e.to_string())?.peer_id().to_hex();
+        scfg.p2pool.pool_id = pool_id.clone();
+        scfg.identity_path = Some(id_path);
+        scfg.state_path = Some(state_path);
         let stratum = upow_node::start_stratum_server(node.handle.clone(), scfg).await?;
         let st = node.handle.status().await.map_err(|e| e.to_string())?;
         println!(
@@ -1524,12 +1696,33 @@ pub fn run_pool_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
             st.active_tip.height,
             profile.name()
         );
-        let _ = tokio::signal::ctrl_c().await;
+        println!("POOL_ID {pool_id}");
+        let mut ticks = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                _ = ticks.tick() => {
+                    if !stratum.is_ready() { break; }
+                    let mut sample = stratum.public_sample();
+                    sample["pool_id"] = serde_json::Value::String(pool_id.clone());
+                    let result = (|| -> io::Result<()> {
+                        let mut tmp = tempfile::NamedTempFile::new_in(stats_path.parent().unwrap())?;
+                        serde_json::to_writer(&mut tmp, &sample)?;
+                        tmp.flush()?;
+                        tmp.persist(&stats_path).map_err(|e| e.error)?;
+                        Ok(())
+                    })();
+                    if let Err(e) = result { eprintln!("Pool stats unavailable: {e}"); }
+                }
+            }
+        }
+        let failed = !stratum.is_ready();
         stratum.shutdown().await;
         if let Some(api) = api_server {
             api.abort();
         }
         node.handle.shutdown().await;
+        if failed { return Err("pool persistence failed, check state before restart".into()); }
         Ok(())
     })
 }
@@ -1548,6 +1741,9 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
             let payout_owner =
                 upow_wallet::decode_owner_address(AddressNetwork::active(), &payout_addr)
                     .map_err(|e| format!("invalid payout address: {e}"))?;
+            let pin = upow_node::PeerId::from_hex(&require_flag(sub, "--pool-id")?)
+                .map_err(|e| format!("invalid pool identity: {e}"))?;
+            let policy = upow_node::PeerAuthPolicy { expected_peer_id: Some(pin), ..Default::default() };
             let worker = get_flag(sub, "--worker").unwrap_or_else(|| "worker-1".into());
             let threads: usize = get_flag(sub, "--threads")
                 .map(parse_threads)
@@ -1574,13 +1770,14 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
                 println!(
                     "STRATUM_MINER_START server={server} worker={worker} threads={threads} cpu_duty_pct={duty}"
                 );
-                let stats = upow_node::run_stratum_miner(
+                let stats = upow_node::stratum::run_stratum_miner_with_policy(
                     server,
                     payout_owner,
                     worker,
                     threads,
                     duty,
                     stop,
+                    policy,
                 )
                 .await?;
                 println!(

@@ -39,11 +39,16 @@ export interface StorageStatus {
   db_file_bytes?: number | null;
   wal_file_bytes?: number | null;
   shm_file_bytes?: number | null;
+  sqlite_files_bytes?: number | null;
   spool_bytes?: number | null;
+  spool_bytes_measured?: number | null;
+  total_storage_bytes?: number | null;
   utxo_count?: number | null;
   canonical_chain_bytes?: number | null;
   archive_storage_bytes?: number | null;
   pruned_storage_bytes?: number | null;
+  effective_retention_mode?: "archive" | "archive_with_prior_pruning" | "pruned" | string | null;
+  measured_at_unix?: number | null;
   block_count?: number | null;
   header_count?: number | null;
   pruned_block_count?: number | null;
@@ -180,10 +185,37 @@ export interface AddressesRankingResponse {
   previous_offset: number | null;
 }
 
+export interface BlocksPagedResponse {
+  snapshot_height: number;
+  snapshot_block_id: string;
+  total_blocks: number;
+  offset: number;
+  limit: number;
+  rows: BlockSummary[];
+  previous_offset: number | null;
+  next_offset: number | null;
+}
+
+export interface TransactionsPagedResponse {
+  snapshot_height: number;
+  snapshot_block_id: string;
+  history_complete: boolean;
+  total_transactions: number;
+  offset: number;
+  limit: number;
+  kind: "all" | "transfer" | "burn" | "reward";
+  rows: RecentTxSummary[];
+  previous_offset: number | null;
+  next_offset: number | null;
+}
+
 export interface MempoolResponse {
   source?: string;
   available: boolean;
   tx_count?: number;
+  total?: number;
+  offset?: number;
+  limit?: number;
   complete?: boolean;
   rows: Array<Record<string, unknown>>;
   next_offset?: number | null;

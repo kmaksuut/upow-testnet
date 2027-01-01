@@ -18,11 +18,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,15 +42,15 @@ import local.upow.testnet1.theme.MonoStyle
 import local.upow.testnet1.theme.UpowColors
 import local.upow.testnet1.theme.UpowIcons
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     ui: AppUiState,
     appState: UpowAppState,
     onRequestNotificationPermission: () -> Unit,
-    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val settings = ui.settings
     var urlInput by remember(ui.gatewayUrl) { mutableStateOf(ui.gatewayUrl) }
     var readTok by remember(ui.gatewayReadToken) { mutableStateOf(ui.gatewayReadToken) }
     var subTok by remember(ui.gatewaySubmitToken) { mutableStateOf(ui.gatewaySubmitToken) }
@@ -62,32 +59,238 @@ fun SettingsScreen(
     var profileJson by remember(ui.profile.rawJson) { mutableStateOf(ui.profile.rawJson) }
     var updateBusy by remember { mutableStateOf(false) }
     var stagedUpdate by remember { mutableStateOf(StagedUpdateState()) }
-    var updateStatus by remember { mutableStateOf("") }
+    var updateStatus by remember {
+        val pending = AppUpdater.loadPendingHandoffJson(context)
+        mutableStateOf(if (pending.isNotBlank()) "Pending update handoff recorded on disk." else "")
+    }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val notifEnabled = UpowNotifier.hasNotificationPermission(context)
 
-    Scaffold(
-        containerColor = UpowColors.Canvas,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = UpowColors.Bar),
-                title = { Text("Settings", color = UpowColors.Text) },
-                actions = {
-                    TextButton(onClick = onClose) {
-                        Text("Done", color = UpowColors.Accent)
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+            // R23: Mining & Power Controls (Direct flavor)
+            UpowCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Mining & Power Controls", style = MaterialTheme.typography.titleMedium, color = UpowColors.Text)
+                    StatusPill(
+                        text = if (BuildConfig.MINING_ENABLED) "Opt-in" else "Disabled",
+                        tone = if (BuildConfig.MINING_ENABLED) PillTone.ACCENT else PillTone.INFO,
+                    )
+                }
+                if (!BuildConfig.MINING_ENABLED) {
+                    Text(
+                        "On-device mining and power-guard overrides are disabled in the Play Store build.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UpowColors.Muted,
+                    )
+                } else {
+                    Text(
+                        "Controls take effect in the Miner tab. Low-battery stop is always bypassed automatically while plugged in or charging.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UpowColors.Muted,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Low-battery warning & stop", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                            Text("Only applies while running on battery (bypassed when charging).", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                        }
+                        Switch(
+                            checked = settings.lowBatteryGuardEnabled,
+                            onCheckedChange = { appState.updateSettings(settings.copy(lowBatteryGuardEnabled = it)) },
+                        )
                     }
-                },
-            )
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+                    if (settings.lowBatteryGuardEnabled) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(10, 15, 20, 30).forEach { pct ->
+                                SelectablePillChip(
+                                    label = "≤$pct%",
+                                    selected = settings.lowBatteryThresholdPct == pct,
+                                    onClick = { appState.updateSettings(settings.copy(lowBatteryThresholdPct = pct)) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow 100% CPU & Multi-Thread", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                            Text("Unlocks 100% duty and multi-core worker slots in Miner. Increases heat & battery drain.", style = MaterialTheme.typography.labelSmall, color = UpowColors.Warn)
+                        }
+                        Switch(
+                            checked = settings.allowFullCpuUsage,
+                            onCheckedChange = { appState.updateSettings(settings.copy(allowFullCpuUsage = it)) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Require charger to mine", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                            Text("Pause automatically when unplugged.", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                        }
+                        Switch(
+                            checked = settings.requireChargingToMine,
+                            onCheckedChange = { appState.updateSettings(settings.copy(requireChargingToMine = it)) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-resume when plugged in", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                            Text("Only resumes sessions paused by battery/unplug (never after manual stop).", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                        }
+                        Switch(
+                            checked = settings.autoResumeOnCharge,
+                            onCheckedChange = { appState.updateSettings(settings.copy(autoResumeOnCharge = it)) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Thermal protection", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                            Text("Stops mining above selected battery temperature.", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                        }
+                        Switch(
+                            checked = settings.thermalGuardEnabled,
+                            onCheckedChange = { appState.updateSettings(settings.copy(thermalGuardEnabled = it)) },
+                        )
+                    }
+                    if (settings.thermalGuardEnabled) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(40, 42, 45, 48).forEach { deg ->
+                                SelectablePillChip(
+                                    label = "${deg}°C",
+                                    selected = settings.thermalLimitCelsius == deg,
+                                    onClick = { appState.updateSettings(settings.copy(thermalLimitCelsius = deg)) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Keep screen awake while mining", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                            Text("Prevents screen sleep during active foreground mining.", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                        }
+                        Switch(
+                            checked = settings.keepScreenAwakeWhileMining,
+                            onCheckedChange = { appState.updateSettings(settings.copy(keepScreenAwakeWhileMining = it)) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Wi-Fi only mining", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                            Text("Avoid leasing work over metered cellular data.", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                        }
+                        Switch(
+                            checked = settings.wifiOnlyMining,
+                            onCheckedChange = { appState.updateSettings(settings.copy(wifiOnlyMining = it)) },
+                        )
+                    }
+                }
+            }
+
+            // R23: Optional General App Preferences (Direct & Play flavors)
+            UpowCard {
+                Text("Preferences", style = MaterialTheme.typography.titleMedium, color = UpowColors.Text)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Hide balances by default", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                        Text("Start with balance values masked on Home & Wallet.", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                    }
+                    Switch(
+                        checked = settings.hideBalancesByDefault,
+                        onCheckedChange = { appState.updateSettings(settings.copy(hideBalancesByDefault = it)) },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Haptic feedback", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                        Text("Subtle touch feedback for key actions.", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                    }
+                    Switch(
+                        checked = settings.hapticFeedbackEnabled,
+                        onCheckedChange = { appState.updateSettings(settings.copy(hapticFeedbackEnabled = it)) },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Redact lockscreen notifications", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                        Text("Hide transfer amounts and addresses on the lock screen.", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                    }
+                    Switch(
+                        checked = settings.redactLockscreenNotifications,
+                        onCheckedChange = { appState.updateSettings(settings.copy(redactLockscreenNotifications = it)) },
+                    )
+                }
+                Text("Auto-refresh interval", style = MaterialTheme.typography.labelSmall, color = UpowColors.Muted)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Off", 15 to "15s", 30 to "30s", 60 to "60s").forEach { (sec, label) ->
+                        SelectablePillChip(
+                            label = label,
+                            selected = settings.autoRefreshIntervalSecs == sec,
+                            onClick = { appState.updateSettings(settings.copy(autoRefreshIntervalSecs = sec)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Text("Activity page size", style = MaterialTheme.typography.labelSmall, color = UpowColors.Muted)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10, 25, 50).forEach { sz ->
+                        SelectablePillChip(
+                            label = "$sz rows",
+                            selected = settings.activityPageSize == sz,
+                            onClick = { appState.updateSettings(settings.copy(activityPageSize = sz)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
             UpowCard {
                 Text("Gateway endpoint", style = MaterialTheme.typography.titleMedium, color = UpowColors.Text)
                 Text("Only authorized testnet HTTPS hosts are accepted. Private keys never leave this device.", style = MaterialTheme.typography.bodySmall, color = UpowColors.Muted)
@@ -340,6 +543,5 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
-        }
     }
 }

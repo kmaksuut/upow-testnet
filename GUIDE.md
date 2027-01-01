@@ -1,5 +1,7 @@
 # U-PoW (`UPOW-TESTNET-2`) Integration & Operator Guide
 
+For closed mining sessions, see the [private pool operator guide](docs/POOL-PILOT.md).
+
 ## 1. Network Identity (`UPOW-TESTNET-2`)
 
 - **Network**: `UPOW-TESTNET-2` (Testnet only; no real-money value; **Mainnet is NO-GO / not launched**)
@@ -46,7 +48,7 @@ Failover HTTPS gateways can be passed as a comma-separated list:
 upow-solo --gateway https://gw1.example.org,https://gw2.example.org --payout-address ut21... --cpu-duty 50
 ```
 
-Only user-authorized foreground CPU mining is supported. Never enable automatic mining or run miners on archive hosts.
+The CLI examples cover solo mining. Desktop can also join private pools. Android direct builds offer pool mining with explicit consent and an optional foreground service. Play Store builds disable mining. Keep mining off archive hosts.
 
 ## 4. Public vs Loopback Endpoints
 

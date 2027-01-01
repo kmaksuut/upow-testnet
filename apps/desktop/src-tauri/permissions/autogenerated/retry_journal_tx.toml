@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-retry-journal-tx"
+description = "Enables the retry_journal_tx command without any pre-configured scope."
+commands.allow = ["retry_journal_tx"]
+
+[[permission]]
+identifier = "deny-retry-journal-tx"
+description = "Denies the retry_journal_tx command without any pre-configured scope."
+commands.deny = ["retry_journal_tx"]

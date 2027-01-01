@@ -11,6 +11,8 @@ name = "upow_android"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+upow-node = { version = "1.0.8", path = "../../../crates/upow-node" }
+tokio = { version = "1.47", features = ["rt-multi-thread", "net", "time"] }
 upow-primitives = { features = ["public-testnet"], version = "1.0.8", path = "../../../crates/upow-primitives" }
 upow-crypto = { version = "1.0.8", path = "../../../crates/upow-crypto" }
 upow-consensus = { version = "1.0.8", path = "../../../crates/upow-consensus" }

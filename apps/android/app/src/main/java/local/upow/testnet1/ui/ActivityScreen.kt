@@ -34,6 +34,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -71,10 +73,12 @@ fun ActivityScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    val filtered = remember(ui.activity, ui.activityFilter, ui.activityQuery) {
-        filterActivity(ui.activity, ui.activityFilter, ui.activityQuery)
+    val filtered by remember(ui.activity, ui.activityFilter, ui.activityQuery) {
+        derivedStateOf { filterActivity(ui.activity, ui.activityFilter, ui.activityQuery) }
     }
-    val groups = remember(filtered) { groupActivitiesByDate(filtered) }
+    val groups by remember(filtered) {
+        derivedStateOf { groupActivitiesByDate(filtered) }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -159,7 +163,38 @@ fun ActivityScreen(
                             )
                         }
                     }
-                    item { Spacer(Modifier.height(18.dp)) }
+                    item {
+                        // R13: Server-backed Previous / Next pagination controls (never inventing totals)
+                        val pageSize = ui.settings.activityPageSize.coerceAtLeast(1)
+                        val canPrev = ui.activityOffset > 0 && !ui.historyLoading
+                        val canNext = ui.activityHasMore && ui.activityNextOffset != null && !ui.historyLoading
+                        if (canPrev || canNext || ui.activityPage > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SecondaryActionButton(
+                                    label = "Previous",
+                                    enabled = canPrev,
+                                    onClick = { appState.loadActivityPage((ui.activityOffset - pageSize).coerceAtLeast(0)) },
+                                )
+                                Text(
+                                    text = "Page ${ui.activityPage} (${ui.activityOffset + 1}–${ui.activityOffset + ui.activity.size})",
+                                    style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
+                                    color = UpowColors.Muted,
+                                )
+                                SecondaryActionButton(
+                                    label = "Next",
+                                    enabled = canNext,
+                                    onClick = { ui.activityNextOffset?.let(appState::loadActivityPage) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
+                    }
                 }
             }
         }

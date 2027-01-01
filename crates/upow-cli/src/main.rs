@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Offline core CLI for `UPOW-TESTNET-1`.
+//! Offline core CLI for `UPOW-TESTNET-2`.
 //!
 //! Safety guarantees:
 //! - NO `--skip-pow` or `--trusted-skip` flags allowed.
@@ -66,7 +66,7 @@ fn print_usage() {
     println!("upow-cli ({})", upow_primitives::NETWORK_NAME);
     if upow_primitives::PUBLIC_TESTNET {
         println!(
-            "Testnet only. Use separate data and {}1 addresses. Pool and benchmark commands are disabled.",
+            "Testnet only. Use separate data and {}1 addresses. Pool commands require --closed-pilot. Benchmarks are disabled.",
             upow_wallet::AddressNetwork::active().hrp_str()
         );
     }
@@ -89,15 +89,18 @@ fn print_usage() {
          \x20 prune               --data-dir <dir> --keep <n>\n\
          \x20 mine-local          --data-dir <dir> --blocks <n> --miner-owner <hex96> [--save-blocks-dir <dir>]\n\
          \x20 node run            --data-dir <dir> [--listen <addr>] [--api <loopback>] [--peer <addr>] [--archive|--prune-horizon <n>]\n\
-         \x20 pool run            --data-dir <dir> --stratum-listen <addr> --payout-address <address> [--listen <addr>] [--api <loopback>] [--peer <addr>] [--profile low1g|bal2g|desktop] [--target-share-secs <n>] [--min-payout-atomic <u64>]\n\
+         \x20 pool run            --closed-pilot --data-dir <dir> --stratum-listen <addr> --payout-address <address> [--listen <addr>] [--api <loopback>] [--peer <addr>] [--profile low1g|bal2g|desktop] [--target-share-secs <n>] [--min-payout-atomic 0]\n\
          \x20 miner workers       (estimate local automatic worker budget)\n\
-         \x20 miner pool          --server <host:port> --payout-address <address> [--worker <name>] [--threads <n>] [--cpu-duty 10..100]\n\
+         \x20 miner pool          --closed-pilot --server <ip:port> --pool-id <hex64> --payout-address <address> [--worker <name>] [--threads <n>] [--cpu-duty 10..100]\n\
          \x20 miner remote        [--gateway https://host:port] --payout-address <address> [--work-token-file <file>] [--cpu-duty 10..85] [--once]\n\
          \x20 node status         --api <loopback>\n\
          \x20 node identity show  --data-dir <dir> [--file <path>]\n\
          \x20 node identity rotate --data-dir <dir> [--file <path>] [--backup-dir <dir>]\n\
+         \x20 release keygen          --out-pk <path> --out-sk <path>\n\
          \x20 release sign-manifest   --manifest <path> --pk-file <path> --sk-file <path> --out-sig <path>\n\
-         \x20 release verify-manifest --manifest <path> --sig <path> --root-pk-file <path> --network <net> --channel <ch> --platform <plat> --origin <url> [--floor-file <path>] [--artifact <path>] [--current-version <ver>] [--commit-floor]\n\
+         \x20 release verify-manifest --manifest <path> --sig <path> --root-pk-file <path> --network <net> --channel <ch> --platform <plat> --origin <url> [--now-unix <u64>] [--floor-file <path>] [--artifact <path>] [--current-version <ver>] [--commit-floor]\n\
+         \x20 release sign-inventory  --inventory <path> --pk-file <path> --sk-file <path> --out-sig <path>\n\
+         \x20 release verify-inventory --inventory <path> --sig <path> --root-pk-file <path> --network <net> --channel <ch> [--now-unix <u64>] [--dir <release-dir>]\n\
          \x20 wallet new|address|balance|prepare-transfer|prepare-multi-send|prepare-burn|simulate|sign|submit|backup|restore ...\n\
          "
     );
@@ -165,7 +168,9 @@ fn run() -> Result<u8, String> {
     }
 
     if upow_primitives::PUBLIC_TESTNET && (cmd == "pool" || (cmd == "miner" && rest.first().is_some_and(|s| s == "pool"))) {
-        return Err("pool experiments are outside the public L1 release".into());
+        if !has_flag(rest, "--closed-pilot") {
+            return Err("pool operation requires explicit --closed-pilot".into());
+        }
     }
     if upow_primitives::PUBLIC_TESTNET && matches!(cmd, "bench" | "tps-bench") {
         return Err("use the isolated benchmark profile for synthetic work".into());

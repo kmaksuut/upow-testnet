@@ -21,24 +21,67 @@ fn free_loopback() -> SocketAddr {
 fn make_cfg(dir: std::path::PathBuf, archive: bool, peers: Vec<SocketAddr>) -> NodeConfig {
     let mut cfg = NodeConfig::for_profile(dir, free_loopback(), StorageProfile::LowMem1GiB);
     cfg.archive_enabled = archive;
-    cfg.prune_horizon = Some(512);
+    cfg.prune_horizon = if archive { None } else { Some(512) };
     cfg.owner_index_enabled = true;
     cfg.initial_peers = peers;
     cfg.sync_interval = Duration::from_millis(120);
     cfg
 }
 
-async fn wait_for_height(node: &upow_node::NodeHandle, target_h: u64, timeout: Duration) -> bool {
+async fn wait_for_ready(
+    label: &str,
+    node: &upow_node::NodeHandle,
+    min_peers: usize,
+    timeout: Duration,
+) -> u64 {
     let start = std::time::Instant::now();
+    let mut last_h = 0u64;
+    let mut last_peers = 0usize;
+    let mut last_ready = false;
     while start.elapsed() < timeout {
         if let Ok(st) = node.status().await {
-            if st.active_tip.height >= target_h {
-                return true;
+            last_h = st.active_tip.height;
+            last_peers = st.peer_count;
+            last_ready = st.ready;
+            if st.ready && st.peer_count >= min_peers {
+                let ms = start.elapsed().as_millis();
+                eprintln!("[failover] {label} ready in {ms}ms (peers={last_peers}, height={last_h})");
+                return ms as u64;
             }
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
-    false
+    panic!(
+        "timeout waiting for {label} readiness after {:?}: ready={last_ready} peers={last_peers} height={last_h}",
+        timeout
+    );
+}
+
+async fn wait_for_height(
+    label: &str,
+    node: &upow_node::NodeHandle,
+    target_h: u64,
+    timeout: Duration,
+) -> u64 {
+    let start = std::time::Instant::now();
+    let mut last_h = 0u64;
+    let mut last_peers = 0usize;
+    while start.elapsed() < timeout {
+        if let Ok(st) = node.status().await {
+            last_h = st.active_tip.height;
+            last_peers = st.peer_count;
+            if st.active_tip.height >= target_h {
+                let ms = start.elapsed().as_millis();
+                eprintln!("[failover] {label} reached height {target_h} in {ms}ms (peers={last_peers})");
+                return ms as u64;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    panic!(
+        "timeout waiting for {label} height {target_h} after {:?}: last_height={last_h} peers={last_peers}",
+        timeout
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -63,23 +106,26 @@ async fn three_node_failover_and_rejoin_preserves_consensus() {
         .await
         .unwrap();
 
-    // Wait for initial peer connections
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert!(node_a.handle.status().await.unwrap().peer_count >= 1);
-    assert!(node_b.handle.status().await.unwrap().peer_count >= 1);
-    assert!(node_c.handle.status().await.unwrap().peer_count >= 1);
+    // Wait for bounded initial readiness & peer connections (replaces blind sleep)
+    let _ = wait_for_ready("node_a", &node_a.handle, 1, Duration::from_secs(15)).await;
+    let _ = wait_for_ready("node_b", &node_b.handle, 1, Duration::from_secs(15)).await;
+    let _ = wait_for_ready("node_c", &node_c.handle, 1, Duration::from_secs(15)).await;
 
     // Mine 2 blocks on node A -> confirm B and C sync
+    let t_p1 = std::time::Instant::now();
     let _ = node_a.handle.mine_blocks_local(2, owner, None).await.unwrap();
-    assert!(wait_for_height(&node_b.handle, 2, Duration::from_secs(60)).await);
-    assert!(wait_for_height(&node_c.handle, 2, Duration::from_secs(60)).await);
+    let _ = wait_for_height("node_b-p1", &node_b.handle, 2, Duration::from_secs(60)).await;
+    let _ = wait_for_height("node_c-p1", &node_c.handle, 2, Duration::from_secs(60)).await;
+    eprintln!("[failover] phase1 complete in {}ms", t_p1.elapsed().as_millis());
 
     // 2. Stop disposable node C; verify A and B continue validating & accepting work
     node_c.handle.shutdown().await;
     tokio::time::sleep(Duration::from_millis(200)).await;
 
+    let t_p2 = std::time::Instant::now();
     let _ = node_a.handle.mine_blocks_local(2, owner, None).await.unwrap();
-    assert!(wait_for_height(&node_b.handle, 4, Duration::from_secs(60)).await);
+    let _ = wait_for_height("node_b-p2", &node_b.handle, 4, Duration::from_secs(60)).await;
+    eprintln!("[failover] phase2 complete in {}ms", t_p2.elapsed().as_millis());
     let st_a = node_a.handle.status().await.unwrap();
     let st_b = node_b.handle.status().await.unwrap();
     assert_eq!(st_a.active_tip.height, 4);
@@ -88,10 +134,12 @@ async fn three_node_failover_and_rejoin_preserves_consensus() {
     assert_eq!(st_a.active_tip.work_hex, st_b.active_tip.work_hex);
 
     // 3. Rejoin node C from its existing DB and verify tip, work, and state fingerprint match
+    let t_p3 = std::time::Instant::now();
     let node_c2 = RunningNode::start(make_cfg(tmp_c.path().to_path_buf(), false, vec![addr_b, addr_a]))
         .await
         .unwrap();
-    assert!(wait_for_height(&node_c2.handle, 4, Duration::from_secs(60)).await);
+    let _ = wait_for_height("node_c2-rejoin", &node_c2.handle, 4, Duration::from_secs(60)).await;
+    eprintln!("[failover] phase3 rejoin complete in {}ms", t_p3.elapsed().as_millis());
 
     let fp_a = node_a.handle.compute_fingerprint().await.unwrap();
     let fp_b = node_b.handle.compute_fingerprint().await.unwrap();

@@ -7,3 +7,4 @@ export * from "./HalvingScheduleChart";
 export * from "./MiningCalculator";
 export * from "./BalanceLineChart";
 export * from "./SafeMarkdown";
+export * from "./PaginationBar";

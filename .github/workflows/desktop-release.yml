@@ -1,14 +1,14 @@
 # Desktop Release Pipeline (Independent CD)
 #
 # Tag patterns that trigger automated packaging:
-#   - `desktop-v*` (e.g. `desktop-v1.0.7`, `desktop-v1.0.7-beta.1`, `desktop-v1.0.7-nightly.1`)
-#   - Note: repository tags `v*` (e.g. `v1.0.7`) do NOT automatically trigger this workflow;
+#   - `desktop-v*` (e.g. `desktop-v1.0.8`, `desktop-v1.0.8-beta.1`, `desktop-v1.0.8-nightly.1`)
+#   - Note: repository tags `v*` (e.g. `v1.0.8`) do NOT automatically trigger this workflow;
 #     use `workflow_dispatch` or push a matching `desktop-v*` tag when authorized to release.
 #
 # Production signing policy (K04 / PQ03 / O10):
 #   - `--auto-keygen` is permanently removed.
 #   - Missing production signing identities (`TCI_SIGNING_PRIVATE_KEY`, `TCI_SIGNING_MLDSA65_SEED`,
-#     `UPOW_RELEASE_MLDSA87_KEY_B64`) immediately fail closed without generating replacement keys.
+#     `UPOW_RELEASE_MLDSA87_PK_HEX`, `UPOW_RELEASE_MLDSA87_SK_HEX`) immediately fail closed without generating replacement keys.
 #   - All actions are pinned to immutable commit SHAs.
 #   - `id-token: write` and `attestations: write` are scoped strictly to the release attestation job.
 
@@ -30,8 +30,8 @@ on:
           - beta
           - nightly
       version:
-        description: "Desktop version (e.g. 1.0.7)"
-        required: false
+        description: "Desktop version matching Cargo.toml (e.g. 1.0.8)"
+        required: true
         type: string
 
 permissions:
@@ -62,17 +62,42 @@ jobs:
           toolchain: stable
           components: clippy
 
-      - name: Resolve release channel & tag
-        id: meta
+      - name: Ensure NASM is available for aws-lc-rs
         run: |
-          $tag = "${{ github.ref_name }}"
-          $inputChannel = "${{ inputs.channel }}"
-          if ($tag -match "-nightly") { $ch = "nightly" }
-          elseif ($tag -match "-beta|-rc|-alpha") { $ch = "beta" }
-          elseif ($inputChannel) { $ch = $inputChannel }
-          else { $ch = "stable" }
-          $ver = $tag -replace "^desktop-v", ""
-          if ("${{ inputs.version }}") { $ver = "${{ inputs.version }}" }
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install NASM" }
+            "C:\Program Files\NASM" >> $env:GITHUB_PATH
+          }
+
+      - name: Resolve release channel & validate version inputs
+        id: meta
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if ($env:EVENT_NAME -eq "push") {
+            if ($env:REF_NAME -notmatch "^desktop-v(.+)$") {
+              throw "Unexpected release tag format: $($env:REF_NAME)"
+            }
+            $ver = $matches[1]
+            if ($ver -match "-nightly") { $ch = "nightly" }
+            elseif ($ver -match "-beta|-rc|-alpha") { $ch = "beta" }
+            else { $ch = "stable" }
+          } else {
+            $ver = $env:INPUT_VERSION.Trim()
+            if (-not $ver) {
+              throw "workflow_dispatch requires an explicit version input (branch names are forbidden)."
+            }
+            $ch = $env:INPUT_CHANNEL.Trim()
+            if ($ch -notin @("stable", "beta", "nightly")) {
+              throw "Invalid channel '$ch'"
+            }
+          }
+          ./scripts/release-preflight.ps1 -ExpectedVersion $ver -SkipAndroid
+          if ($LASTEXITCODE -ne 0) { throw "release-preflight failed" }
           "channel=$ch" >> $env:GITHUB_OUTPUT
           "version=$ver" >> $env:GITHUB_OUTPUT
           "is_prerelease=$($ch -ne 'stable')" >> $env:GITHUB_OUTPUT
@@ -131,21 +156,25 @@ jobs:
           TCI_SIGNING_PRIVATE_KEY: ${{ secrets.TCI_SIGNING_PRIVATE_KEY }}
           TCI_SIGNING_MLDSA65_SEED: ${{ secrets.TCI_SIGNING_MLDSA65_SEED }}
         run: |
-          npm --prefix apps/desktop/installer ci
           Push-Location apps/desktop
-          npx tci build --skip-app-build --hybrid
+          npx --no-install tci build --skip-app-build --hybrid
+          if ($LASTEXITCODE -ne 0) { throw "tci build failed" }
           $setupExe = Get-ChildItem dist-installer/*-Setup-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          npx tci cert verify $setupExe.FullName
+          if (-not $setupExe) { throw "No setup executable produced" }
+          npx --no-install tci cert verify $setupExe.FullName
+          if ($LASTEXITCODE -ne 0) { throw "tci cert verify failed" }
           Pop-Location
 
-      - name: Emit SHA256SUMS, SHA-384 manifest and detached ML-DSA-87 signature
+      - name: Emit SHA256SUMS, SHA-384 manifest, detached ML-DSA-87 signature & verify before upload
         env:
           UPOW_RELEASE_MLDSA87_PK_HEX: ${{ secrets.UPOW_RELEASE_MLDSA87_PK_HEX }}
           UPOW_RELEASE_MLDSA87_SK_HEX: ${{ secrets.UPOW_RELEASE_MLDSA87_SK_HEX }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_CHANNEL: ${{ steps.meta.outputs.channel }}
         run: |
           $out = "dist-desktop"
-          $ver = "${{ steps.meta.outputs.version }}"
-          $ch = "${{ steps.meta.outputs.channel }}"
+          $ver = $env:RELEASE_VERSION
+          $ch = $env:RELEASE_CHANNEL
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item -Force apps/desktop/src-tauri/target/release/upow-desktop.exe "$out/upow-desktop-$ver-windows-x64.exe"
           $setupExe = Get-ChildItem apps/desktop/dist-installer/*-Setup-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -169,6 +198,7 @@ jobs:
             $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             $mfPath = "$out/release-manifest-$ch-windows-x86_64.json"
             $sigPath = "$mfPath.sig"
+            $expectedKeyId = "dd786d5f0449f8d6deef1659825ddc3dccd1f0da1d807a73fad7015fb221261c"
             $mfObj = [ordered]@{
               schema_version = 1
               profile_id = "release-manifest-mldsa87-sha384-v1"
@@ -177,7 +207,7 @@ jobs:
               platform = "windows-x86_64"
               version = $ver
               release_sequence = $nowUnix
-              key_id = "dd786d5f0449f8d6deef1659825ddc3dccd1f0da1d807a73fad7015fb221261c"
+              key_id = $expectedKeyId
               issued_at_unix = $nowUnix - 300
               expires_at_unix = $nowUnix + 15552000
               digest_algorithm = "sha-384"
@@ -194,12 +224,23 @@ jobs:
               )
             }
             [System.IO.File]::WriteAllText($mfPath, ($mfObj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
-            & "$out/upow-cli-$ver-windows-x64.exe" release sign-manifest `
+            $cli = "$out/upow-cli-$ver-windows-x64.exe"
+            & $cli release sign-manifest `
               --manifest $mfPath `
               --pk-file $pkTmp `
               --sk-file $skTmp `
               --out-sig $sigPath
             if ($LASTEXITCODE -ne 0) { throw "ML-DSA-87 manifest signing failed" }
+            & $cli release verify-manifest `
+              --manifest $mfPath `
+              --sig $sigPath `
+              --root-pk-file $pkTmp `
+              --network "UPOW-TESTNET-2" `
+              --channel $ch `
+              --platform "windows-x86_64" `
+              --origin "https://github.com/kmaksuut/upow-testnet" `
+              --artifact $setupPath
+            if ($LASTEXITCODE -ne 0) { throw "ML-DSA-87 manifest verification failed before upload" }
           } finally {
             if (Test-Path $pkTmp) { Remove-Item -Force $pkTmp }
             if (Test-Path $skTmp) { Remove-Item -Force $skTmp }

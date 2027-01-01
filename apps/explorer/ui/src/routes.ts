@@ -1,6 +1,6 @@
 import { ADDRESS_PREFIX } from "@upow/network-model";
 
-export type AppSection = "home" | "explorer" | "mine" | "guide" | "whitepaper" | "legal" | "notfound";
+export type AppSection = "home" | "pools" | "explorer" | "mine" | "guide" | "whitepaper" | "legal" | "notfound";
 
 export type ExplorerTab =
   | "overview"
@@ -25,6 +25,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   const clean = pathname.replace(/\/+$/, "") || "/";
   if (clean === "/") {
     return { section: "home", explorerTab: "overview", canonicalPath: "/" };
+  }
+  if (/^\/pools(?:\/[a-z0-9][a-z0-9-]{0,47})?$/.test(clean)) {
+    return { section: "pools", explorerTab: "overview", entityId: clean.split("/")[2], canonicalPath: clean };
   }
   if (clean === "/mine") {
     return { section: "mine", explorerTab: "overview", canonicalPath: "/mine/" };
@@ -95,6 +98,7 @@ export function routeTitle(parsed: ParsedRoute, version: string): string {
   if (parsed.section === "home") {
     return "U-PoW — Universal Proof of Work | Argon2d PoW & Post-Quantum Blockchain";
   }
+  if (parsed.section === "pools") return parsed.entityId ? parsed.entityId + " | U-PoW mining pools" : "Mining pools | U-PoW";
   if (parsed.section === "mine") {
     return "Web Miner & Calculator — U-PoW (UPOW-TESTNET-2)";
   }

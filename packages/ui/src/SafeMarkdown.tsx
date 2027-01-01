@@ -39,7 +39,7 @@ export function extractToc(markdown: string): TocHeading[] {
   return headings;
 }
 
-function isSafeHref(href: string): boolean {
+export function isSafeHref(href: string): boolean {
   const trimmed = href.trim();
   if (!trimmed) return false;
   // Reject control characters / whitespace obfuscation (e.g. java\nscript:)

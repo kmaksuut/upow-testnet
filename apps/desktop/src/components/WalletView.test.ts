@@ -4,8 +4,10 @@ import {
   RequestSeqGuard,
   atomicDecimalToUpowInput,
   canConfirmBurnDraft,
+  canRetryJournalEntry,
   isValidAtomicDecimal,
   sumAtomicStrings,
+  validateAccountLabel,
   validateMultiSendRows,
 } from "../lib/walletDraftState.ts";
 
@@ -128,4 +130,36 @@ test("decimal-string helpers preserve full u64 precision beyond JS MAX_SAFE_INTE
   assert.equal(isValidAtomicDecimal("unavailable"), false);
   assert.equal(isValidAtomicDecimal(null), false);
   assert.equal(isValidAtomicDecimal(big1.toString()), true);
+});
+
+test("canRetryJournalEntry enforces Retry-After deadline and exact raw_tx_hex (R09)", () => {
+  assert.equal(
+    canRetryJournalEntry({ state: "uncertain_broadcast", retry_after_unix: 1010, raw_tx_hex: "0102" }, 1009).allowed,
+    false
+  );
+  assert.equal(
+    canRetryJournalEntry({ state: "uncertain_broadcast", retry_after_unix: 1010, raw_tx_hex: "0102" }, 1009).waitSecs,
+    1
+  );
+  assert.equal(
+    canRetryJournalEntry({ state: "uncertain_broadcast", retry_after_unix: 1010, raw_tx_hex: "0102" }, 1010).allowed,
+    true
+  );
+  assert.equal(
+    canRetryJournalEntry({ state: "accepted", retry_after_unix: null, raw_tx_hex: "0102" }, 1010).allowed,
+    false
+  );
+  assert.equal(
+    canRetryJournalEntry({ state: "uncertain_broadcast", retry_after_unix: null, raw_tx_hex: null }, 1010).allowed,
+    false
+  );
+});
+
+test("validateAccountLabel enforces 1..=48 Unicode codepoints and blocks control/BiDi chars (R19)", () => {
+  assert.equal(validateAccountLabel("   ").ok, false);
+  assert.equal(validateAccountLabel("A").ok, true);
+  assert.equal(validateAccountLabel("é".repeat(48)).ok, true);
+  assert.equal(validateAccountLabel("é".repeat(49)).ok, false);
+  assert.equal(validateAccountLabel("Hi\u202EWorld").ok, false);
+  assert.equal(validateAccountLabel("Hi\nWorld").ok, false);
 });

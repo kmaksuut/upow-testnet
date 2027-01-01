@@ -49,6 +49,26 @@ object GatewayClient {
         }
     }
 
+    /** Paginated owner activity read against `/api/wallet/<96hex>/activity` (R13). */
+    fun fetchWalletActivity(
+        baseUrl: String,
+        ownerHex: String,
+        direction: String = "all",
+        offset: Int = 0,
+        limit: Int = 25,
+        bearer: String = "",
+    ): Pair<Int, String> {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanDir = when (direction.lowercase()) {
+            "incoming", "outgoing", "reward", "all" -> direction.lowercase()
+            else -> "all"
+        }
+        val safeOffset = offset.coerceAtLeast(0)
+        val safeLimit = limit.coerceIn(1, 100)
+        val url = "$cleanBase/api/wallet/${ownerHex.lowercase()}/activity?direction=$cleanDir&offset=$safeOffset&limit=$safeLimit"
+        return get(url, bearer)
+    }
+
     fun postJson(
         url: String,
         jsonBody: String,

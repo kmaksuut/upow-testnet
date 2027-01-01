@@ -6,6 +6,8 @@ U-PoW is an experimental UTXO ledger for transfers and CPU mining. It uses Argon
 
 ## Start here
 
+See the [private pool pilot](docs/POOL-PILOT.md) for provisioning, limits and explorer setup.
+
 - Read the [operator and integration guide](GUIDE.md) and [topology notes](docs/TOPOLOGY-AND-OPERATOR.md).
 - Check the [testnet releases](https://github.com/kmaksuut/upow-testnet/releases) and [verify downloads](SECURITY.md) before running them.
 - Inspect consensus under `crates/upow-consensus`, the node under `crates/upow-node`, the clients under `apps` and the shared UI under `packages`.

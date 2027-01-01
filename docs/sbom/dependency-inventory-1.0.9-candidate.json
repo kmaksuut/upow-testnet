@@ -1,0 +1,900 @@
+{
+  "schema_version": 2,
+  "generated_at": "2027-01-01T12:33:16.992625+00:00",
+  "source_commit": "b60013adb3f89f6bd9f196a0d21a9480d5dbcf72",
+  "digest_policy": "full SHA-256 over raw Git blob bytes (git_blob_sha256) and working-tree bytes (checkout_sha256)",
+  "cargo_lockfiles": [
+    {
+      "path": "Cargo.lock",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "1d7fe4b833badad5fbc0a0f8ed6dfb3e46cd01d8e73cf5282ed64509df1859ca",
+      "git_blob_bytes": 52417,
+      "checkout_sha256": "1d7fe4b833badad5fbc0a0f8ed6dfb3e46cd01d8e73cf5282ed64509df1859ca",
+      "checkout_bytes": 52417,
+      "lf_normalized_sha256": "1d7fe4b833badad5fbc0a0f8ed6dfb3e46cd01d8e73cf5282ed64509df1859ca",
+      "crlf_normalized_sha256": "cf1403b99a052070dae166a3ef066fd50eadf244dc074ded59169f635a43a742",
+      "eol_drift_only": false,
+      "name": "root-workspace",
+      "components": 220,
+      "lock_sha256_prefix": "1d7fe4b833badad5"
+    },
+    {
+      "path": "apps/desktop/src-tauri/Cargo.lock",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "d9f10a8ff794af8f3dac262237919b48f5eecef99cc9789ba740c5cc6b9bff12",
+      "git_blob_bytes": 108281,
+      "checkout_sha256": "9969aaf78a48bed5b6cc4a4163f502660554ddac74b58118194eef01119fca71",
+      "checkout_bytes": 114824,
+      "lf_normalized_sha256": "9969aaf78a48bed5b6cc4a4163f502660554ddac74b58118194eef01119fca71",
+      "crlf_normalized_sha256": "3c05a9a9e8204bafb8dbf7792a7f5e23f01dcec0cd351d0b13ebf320755a2e98",
+      "eol_drift_only": false,
+      "name": "desktop-tauri",
+      "components": 458,
+      "lock_sha256_prefix": "9969aaf78a48bed5"
+    },
+    {
+      "path": "apps/desktop/installer/src-tauri/Cargo.lock",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "2250a70e8afa7df3535745679a06142533a0b44a4fdf7723d280e845f61cdce8",
+      "git_blob_bytes": 105504,
+      "checkout_sha256": "f5bb7845f1e22bbcbd5d3bdd6951383b8b17b408906d5b9e84e05caaebb95bff",
+      "checkout_bytes": 109870,
+      "lf_normalized_sha256": "2250a70e8afa7df3535745679a06142533a0b44a4fdf7723d280e845f61cdce8",
+      "crlf_normalized_sha256": "f5bb7845f1e22bbcbd5d3bdd6951383b8b17b408906d5b9e84e05caaebb95bff",
+      "eol_drift_only": true,
+      "name": "desktop-installer",
+      "components": 418,
+      "lock_sha256_prefix": "2250a70e8afa7df3"
+    },
+    {
+      "path": "apps/android/rust/Cargo.lock",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "5febb2adf60369b3933ddd2a408756560e58e13f19ba9f1044c4d04ba89d91ed",
+      "git_blob_bytes": 22852,
+      "checkout_sha256": "af583a8c8c195b382da031c9991a273bba8b4b393db3445c5eaf586ff51013a6",
+      "checkout_bytes": 32016,
+      "lf_normalized_sha256": "af583a8c8c195b382da031c9991a273bba8b4b393db3445c5eaf586ff51013a6",
+      "crlf_normalized_sha256": "109b4d4280ed02dbdefdc9fb3dd19ec107f58123fcbdc8b24187b42b31382561",
+      "eol_drift_only": false,
+      "name": "android-rust",
+      "components": 139,
+      "lock_sha256_prefix": "af583a8c8c195b38"
+    },
+    {
+      "path": "apps/web-miner/Cargo.lock",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "3950681484f31b0e0e737562dd9fa1b2051426e6b879a057ce02d1421fb29dfd",
+      "git_blob_bytes": 7150,
+      "checkout_sha256": "3950681484f31b0e0e737562dd9fa1b2051426e6b879a057ce02d1421fb29dfd",
+      "checkout_bytes": 7150,
+      "lf_normalized_sha256": "3950681484f31b0e0e737562dd9fa1b2051426e6b879a057ce02d1421fb29dfd",
+      "crlf_normalized_sha256": "a6f5b3b16019e407f55584ae32417e6f813dd8e82b2b0faf409fcc1cec815ff2",
+      "eol_drift_only": false,
+      "name": "web-miner",
+      "components": 33,
+      "lock_sha256_prefix": "3950681484f31b0e"
+    },
+    {
+      "path": "apps/web-wallet/Cargo.lock",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "8075694589d4d948f47e23069803c76e01526aee592506b8582b8db67e05bb27",
+      "git_blob_bytes": 15835,
+      "checkout_sha256": "8075694589d4d948f47e23069803c76e01526aee592506b8582b8db67e05bb27",
+      "checkout_bytes": 15835,
+      "lf_normalized_sha256": "8075694589d4d948f47e23069803c76e01526aee592506b8582b8db67e05bb27",
+      "crlf_normalized_sha256": "193ed478cec590be9ad33b2d8277aba067ec15b345d2a0d094af31f0eaa11f53",
+      "eol_drift_only": false,
+      "name": "web-wallet",
+      "components": 71,
+      "lock_sha256_prefix": "8075694589d4d948"
+    }
+  ],
+  "npm": {
+    "packages/network-model/package.json": {
+      "version": "1.0.8",
+      "license": null,
+      "dependencies": {},
+      "devDependencies": {
+        "typescript": "^5.8.3",
+        "vitest": "^5.1.2"
+      },
+      "manifest_digests": {
+        "path": "packages/network-model/package.json",
+        "exists_in_worktree": true,
+        "git_blob_sha256": "59c0ff88d80c089124f58ea9f9160c25c8a32ac1419590c106356e164dc24ee5",
+        "git_blob_bytes": 317,
+        "checkout_sha256": "59c0ff88d80c089124f58ea9f9160c25c8a32ac1419590c106356e164dc24ee5",
+        "checkout_bytes": 317,
+        "lf_normalized_sha256": "3d47b018081ffe9d56888af3c87880b98b3007b6f583c1e493b5279c70b42061",
+        "crlf_normalized_sha256": "59c0ff88d80c089124f58ea9f9160c25c8a32ac1419590c106356e164dc24ee5",
+        "eol_drift_only": false
+      }
+    },
+    "packages/ui/package.json": {
+      "version": "1.0.8",
+      "license": null,
+      "dependencies": {
+        "lucide-react": "^1.96.0"
+      },
+      "devDependencies": {
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0",
+        "typescript": "^5.8.3"
+      },
+      "manifest_digests": {
+        "path": "packages/ui/package.json",
+        "exists_in_worktree": true,
+        "git_blob_sha256": "f2d458806eff12916f1de5298765d394f020403dbe304eed00a4c548b4f9639c",
+        "git_blob_bytes": 502,
+        "checkout_sha256": "e15c1a956d784d6eafb449ed65ff99c35b1a9e0c0792505145c4156893c1f365",
+        "checkout_bytes": 506,
+        "lf_normalized_sha256": "e15c1a956d784d6eafb449ed65ff99c35b1a9e0c0792505145c4156893c1f365",
+        "crlf_normalized_sha256": "d3d6c1bc9bdd05c91b0ed05b651e5e30caee31d041262406e0a403f03c8d9186",
+        "eol_drift_only": false
+      }
+    },
+    "apps/explorer/ui/package.json": {
+      "version": "1.0.8",
+      "license": null,
+      "dependencies": {
+        "@upow/network-model": "file:../../../packages/network-model",
+        "@upow/ui": "file:../../../packages/ui",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0"
+      },
+      "devDependencies": {
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "@vitejs/plugin-react": "^4.3.4",
+        "typescript": "^5.8.3",
+        "vite": "^6.3.5"
+      },
+      "manifest_digests": {
+        "path": "apps/explorer/ui/package.json",
+        "exists_in_worktree": true,
+        "git_blob_sha256": "935199b6623dfefb7e983beb5d16e7cca2e346e8630ba1cd61dd2e3c090853e2",
+        "git_blob_bytes": 585,
+        "checkout_sha256": "935199b6623dfefb7e983beb5d16e7cca2e346e8630ba1cd61dd2e3c090853e2",
+        "checkout_bytes": 585,
+        "lf_normalized_sha256": "1a86b76423f6d67db990d65b61971049526606354f39eb6f5537ea4fba58ad50",
+        "crlf_normalized_sha256": "935199b6623dfefb7e983beb5d16e7cca2e346e8630ba1cd61dd2e3c090853e2",
+        "eol_drift_only": false
+      }
+    },
+    "apps/desktop/package.json": {
+      "version": "1.0.8",
+      "license": null,
+      "dependencies": {
+        "@tauri-apps/api": "^2.5.0",
+        "@upow/network-model": "file:../../packages/network-model",
+        "@upow/ui": "file:../../packages/ui",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0"
+      },
+      "devDependencies": {
+        "@tauri-apps/cli": "^2.5.0",
+        "@tauri-custom-installer/cli": "^0.4.3",
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "@vitejs/plugin-react": "^4.3.4",
+        "typescript": "^5.8.3",
+        "vite": "^6.3.5"
+      },
+      "manifest_digests": {
+        "path": "apps/desktop/package.json",
+        "exists_in_worktree": true,
+        "git_blob_sha256": "5270c791c5102743c4e0fd0b577cb66da072347c781a18bcd3bd9ef67c888012",
+        "git_blob_bytes": 1123,
+        "checkout_sha256": "8ff1549fe1c2746604ff8827c9ca2c6bd4d3494f3960a64e49cd707042bc8019",
+        "checkout_bytes": 1157,
+        "lf_normalized_sha256": "5270c791c5102743c4e0fd0b577cb66da072347c781a18bcd3bd9ef67c888012",
+        "crlf_normalized_sha256": "8ff1549fe1c2746604ff8827c9ca2c6bd4d3494f3960a64e49cd707042bc8019",
+        "eol_drift_only": true
+      }
+    },
+    "apps/desktop/installer/package.json": {
+      "version": "0.4.3",
+      "license": null,
+      "dependencies": {
+        "@tauri-apps/api": "^2.13.0",
+        "@tauri-custom-installer/client": "file:./.tci-sdk/client",
+        "clsx": "^2.1.1",
+        "lucide-react": "^1.94.0",
+        "react": "^19.3.1",
+        "react-dom": "^19.3.1",
+        "tailwind-merge": "^3.7.3"
+      },
+      "devDependencies": {
+        "@tailwindcss/vite": "^4.3.5",
+        "@types/node": "^22.20.8",
+        "@types/react": "^19.3.4",
+        "@types/react-dom": "^19.3.0",
+        "@vitejs/plugin-react": "^6.3.1",
+        "tailwindcss": "^4.3.5",
+        "typescript": "^7.1.2",
+        "vite": "^8.4.4"
+      },
+      "manifest_digests": {
+        "path": "apps/desktop/installer/package.json",
+        "exists_in_worktree": true,
+        "git_blob_sha256": "c4a7bfbeec6ad6b6666806727388bf555b707a0745a1eff8f893d824199a41f6",
+        "git_blob_bytes": 741,
+        "checkout_sha256": "4e16dbeb93ef4dcde2e873279a9e4ac5179a31d8c61fbebb9626fdaac4a38027",
+        "checkout_bytes": 770,
+        "lf_normalized_sha256": "c4a7bfbeec6ad6b6666806727388bf555b707a0745a1eff8f893d824199a41f6",
+        "crlf_normalized_sha256": "4e16dbeb93ef4dcde2e873279a9e4ac5179a31d8c61fbebb9626fdaac4a38027",
+        "eol_drift_only": true
+      }
+    },
+    "apps/desktop/installer/.tci-sdk/client/package.json": {
+      "version": "0.4.3",
+      "license": "MIT",
+      "dependencies": {},
+      "devDependencies": {
+        "@tauri-apps/api": "^2.13.0",
+        "@types/react": "^19.3.4",
+        "react": "^19.3.1",
+        "typescript": "^7.1.2"
+      },
+      "manifest_digests": {
+        "path": "apps/desktop/installer/.tci-sdk/client/package.json",
+        "exists_in_worktree": true,
+        "git_blob_sha256": "11009cf4cd8e976c91c408ba8043f2e57b7bcabbf90585ad4fdc879491f0f2b3",
+        "git_blob_bytes": 2194,
+        "checkout_sha256": "1dddb6c38be9bf982232eae860688e50c7c56685417edb70b7d4db8236913633",
+        "checkout_bytes": 2286,
+        "lf_normalized_sha256": "11009cf4cd8e976c91c408ba8043f2e57b7bcabbf90585ad4fdc879491f0f2b3",
+        "crlf_normalized_sha256": "1dddb6c38be9bf982232eae860688e50c7c56685417edb70b7d4db8236913633",
+        "eol_drift_only": true
+      }
+    }
+  },
+  "npm_lockfiles": [
+    {
+      "path": "packages/network-model/package-lock.json",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "81a9150fb0428f6ea9a1d1b9db2ed156d690e65135c97ddab7049df41caa44b5",
+      "git_blob_bytes": 37760,
+      "checkout_sha256": "63bbb3d9cfe439f91249b0909f8362f3ef4f12ae4cec5683042a30d6a34c2baf",
+      "checkout_bytes": 38964,
+      "lf_normalized_sha256": "81a9150fb0428f6ea9a1d1b9db2ed156d690e65135c97ddab7049df41caa44b5",
+      "crlf_normalized_sha256": "63bbb3d9cfe439f91249b0909f8362f3ef4f12ae4cec5683042a30d6a34c2baf",
+      "eol_drift_only": true
+    },
+    {
+      "path": "packages/ui/package-lock.json",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "135f80c2f0796903635236046dc6b64e78172e3a0d8d0c54540d6cd4b1dd33f8",
+      "git_blob_bytes": 3674,
+      "checkout_sha256": "fc57611ce1737a424242920857477b1fcd944da0f529483ea6658b7b89c1a71c",
+      "checkout_bytes": 3785,
+      "lf_normalized_sha256": "135f80c2f0796903635236046dc6b64e78172e3a0d8d0c54540d6cd4b1dd33f8",
+      "crlf_normalized_sha256": "fc57611ce1737a424242920857477b1fcd944da0f529483ea6658b7b89c1a71c",
+      "eol_drift_only": true
+    },
+    {
+      "path": "apps/explorer/ui/package-lock.json",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "61e98e333b8edc5f887dc96c07e081ededbea9bdf7d7ee16ccdd0ec7ef1ec695",
+      "git_blob_bytes": 62738,
+      "checkout_sha256": "24546f412effc1eb6cd94f0b01a91b91484913b1b442e1988a63f30ead98585c",
+      "checkout_bytes": 64648,
+      "lf_normalized_sha256": "61e98e333b8edc5f887dc96c07e081ededbea9bdf7d7ee16ccdd0ec7ef1ec695",
+      "crlf_normalized_sha256": "24546f412effc1eb6cd94f0b01a91b91484913b1b442e1988a63f30ead98585c",
+      "eol_drift_only": true
+    },
+    {
+      "path": "apps/desktop/package-lock.json",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "e486e1779b28e9299783351ad79e06635c5ef16666b4054f16bb107bff6466fa",
+      "git_blob_bytes": 76283,
+      "checkout_sha256": "e486e1779b28e9299783351ad79e06635c5ef16666b4054f16bb107bff6466fa",
+      "checkout_bytes": 76283,
+      "lf_normalized_sha256": "f5d5a4eae9729b096f2c19999a0d064fc1695a2558e797bfb7c5c4476accdb6e",
+      "crlf_normalized_sha256": "e486e1779b28e9299783351ad79e06635c5ef16666b4054f16bb107bff6466fa",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/package-lock.json",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "b1772f17b8908ae691f1d233ff1dbbc19db293079a337b1e8d7749e7016b57bf",
+      "git_blob_bytes": 61425,
+      "checkout_sha256": "30454c5c432eaab035afafc50c200222f5c22a218626c09b634396a60e05724d",
+      "checkout_bytes": 63333,
+      "lf_normalized_sha256": "b1772f17b8908ae691f1d233ff1dbbc19db293079a337b1e8d7749e7016b57bf",
+      "crlf_normalized_sha256": "30454c5c432eaab035afafc50c200222f5c22a218626c09b634396a60e05724d",
+      "eol_drift_only": true
+    }
+  ],
+  "vendored_tci_sdk_dist": [
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/api.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "16d94ec06437dd4fcc17b6513f945b5a4cecc3da0a3f2d567255d9c566e64413",
+      "git_blob_bytes": 1404,
+      "checkout_sha256": "16d94ec06437dd4fcc17b6513f945b5a4cecc3da0a3f2d567255d9c566e64413",
+      "checkout_bytes": 1404,
+      "lf_normalized_sha256": "16d94ec06437dd4fcc17b6513f945b5a4cecc3da0a3f2d567255d9c566e64413",
+      "crlf_normalized_sha256": "0462b3e97836ce62b751054b871b74970a0ab0fbf1280efc560280fe651945fe",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/api.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "4ee905f03cfb3d7caba0fd97f1651ecff12fa972b49485657237b528572bba40",
+      "git_blob_bytes": 1461,
+      "checkout_sha256": "4ee905f03cfb3d7caba0fd97f1651ecff12fa972b49485657237b528572bba40",
+      "checkout_bytes": 1461,
+      "lf_normalized_sha256": "4ee905f03cfb3d7caba0fd97f1651ecff12fa972b49485657237b528572bba40",
+      "crlf_normalized_sha256": "4ee905f03cfb3d7caba0fd97f1651ecff12fa972b49485657237b528572bba40",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/api.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "53281c33c44dc92772d62b78448630373d52aabd2a3f2ef3f7d69b97dc1b985a",
+      "git_blob_bytes": 5025,
+      "checkout_sha256": "53281c33c44dc92772d62b78448630373d52aabd2a3f2ef3f7d69b97dc1b985a",
+      "checkout_bytes": 5025,
+      "lf_normalized_sha256": "53281c33c44dc92772d62b78448630373d52aabd2a3f2ef3f7d69b97dc1b985a",
+      "crlf_normalized_sha256": "b8e4a951eeea504ff4f8799f70cbf3a46c7ad8b73a448d93fca222ece52922c9",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/api.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "f0f49b153b675ccf97936698cf0b37f1a9169b9a4e434e6f49e497e90f26192b",
+      "git_blob_bytes": 4552,
+      "checkout_sha256": "f0f49b153b675ccf97936698cf0b37f1a9169b9a4e434e6f49e497e90f26192b",
+      "checkout_bytes": 4552,
+      "lf_normalized_sha256": "f0f49b153b675ccf97936698cf0b37f1a9169b9a4e434e6f49e497e90f26192b",
+      "crlf_normalized_sha256": "f0f49b153b675ccf97936698cf0b37f1a9169b9a4e434e6f49e497e90f26192b",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/i18n.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "4d08943ebf05a754bc328cadf659a3d7ec15c83cb9bb4db54e7b4dd19330c096",
+      "git_blob_bytes": 1070,
+      "checkout_sha256": "4d08943ebf05a754bc328cadf659a3d7ec15c83cb9bb4db54e7b4dd19330c096",
+      "checkout_bytes": 1070,
+      "lf_normalized_sha256": "4d08943ebf05a754bc328cadf659a3d7ec15c83cb9bb4db54e7b4dd19330c096",
+      "crlf_normalized_sha256": "e55fb6fa5e92c5be065f5e7f1dd9549041afb20e43f5fddf87427334b72259e6",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/i18n.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "a69b71a7af68309266651e31b01fa3fc712bd2864d53939b8177a52020502c9c",
+      "git_blob_bytes": 1044,
+      "checkout_sha256": "a69b71a7af68309266651e31b01fa3fc712bd2864d53939b8177a52020502c9c",
+      "checkout_bytes": 1044,
+      "lf_normalized_sha256": "a69b71a7af68309266651e31b01fa3fc712bd2864d53939b8177a52020502c9c",
+      "crlf_normalized_sha256": "a69b71a7af68309266651e31b01fa3fc712bd2864d53939b8177a52020502c9c",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/i18n.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "b128b26458d830cac06a09a40dfaf029b295d1a69a4ea3c964a2f1d293ceaecd",
+      "git_blob_bytes": 14157,
+      "checkout_sha256": "b128b26458d830cac06a09a40dfaf029b295d1a69a4ea3c964a2f1d293ceaecd",
+      "checkout_bytes": 14157,
+      "lf_normalized_sha256": "b128b26458d830cac06a09a40dfaf029b295d1a69a4ea3c964a2f1d293ceaecd",
+      "crlf_normalized_sha256": "ea409ce7e6fddd2649acd90a9d93436a8bab178783d4883ed5605b1c16b721f9",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/i18n.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "f5f09729650f2d8baf4d73598ddc2b8eb4fd26cfad70ba9eb153bfbe070a0a81",
+      "git_blob_bytes": 6567,
+      "checkout_sha256": "f5f09729650f2d8baf4d73598ddc2b8eb4fd26cfad70ba9eb153bfbe070a0a81",
+      "checkout_bytes": 6567,
+      "lf_normalized_sha256": "f5f09729650f2d8baf4d73598ddc2b8eb4fd26cfad70ba9eb153bfbe070a0a81",
+      "crlf_normalized_sha256": "f5f09729650f2d8baf4d73598ddc2b8eb4fd26cfad70ba9eb153bfbe070a0a81",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/index.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "c0b046e2c20302e34412c817b6e1f29bbd9e08b06e236bffecb19ce1d16fc879",
+      "git_blob_bytes": 156,
+      "checkout_sha256": "c0b046e2c20302e34412c817b6e1f29bbd9e08b06e236bffecb19ce1d16fc879",
+      "checkout_bytes": 156,
+      "lf_normalized_sha256": "c0b046e2c20302e34412c817b6e1f29bbd9e08b06e236bffecb19ce1d16fc879",
+      "crlf_normalized_sha256": "eaa1ccf920947101fb0d945944612fc0918b88ff80de970cd39b773d09c825bd",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/index.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "b4ee919ee9f097878a6571bf2780adc2ed52208f01ae37792e2fbdcaf0165657",
+      "git_blob_bytes": 191,
+      "checkout_sha256": "b4ee919ee9f097878a6571bf2780adc2ed52208f01ae37792e2fbdcaf0165657",
+      "checkout_bytes": 191,
+      "lf_normalized_sha256": "b4ee919ee9f097878a6571bf2780adc2ed52208f01ae37792e2fbdcaf0165657",
+      "crlf_normalized_sha256": "b4ee919ee9f097878a6571bf2780adc2ed52208f01ae37792e2fbdcaf0165657",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/index.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "dafced663e6ab595a3a736dadfd65cf4b6e1000fc2acf865fa89f20033d64883",
+      "git_blob_bytes": 154,
+      "checkout_sha256": "dafced663e6ab595a3a736dadfd65cf4b6e1000fc2acf865fa89f20033d64883",
+      "checkout_bytes": 154,
+      "lf_normalized_sha256": "dafced663e6ab595a3a736dadfd65cf4b6e1000fc2acf865fa89f20033d64883",
+      "crlf_normalized_sha256": "a8fa4d077db5ffe1ea431fb8e697f084491795eba415534ead1b75a43f6fe26f",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/index.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "f37e379cf669932431945be265b0c4c81685e04560bf7d2172b8b636b5eac0f5",
+      "git_blob_bytes": 189,
+      "checkout_sha256": "f37e379cf669932431945be265b0c4c81685e04560bf7d2172b8b636b5eac0f5",
+      "checkout_bytes": 189,
+      "lf_normalized_sha256": "f37e379cf669932431945be265b0c4c81685e04560bf7d2172b8b636b5eac0f5",
+      "crlf_normalized_sha256": "f37e379cf669932431945be265b0c4c81685e04560bf7d2172b8b636b5eac0f5",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/mock.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "95a73070a4ef8b248dbf0858c8407519c1f122ec42da4f80dd1a94525948f8e2",
+      "git_blob_bytes": 1233,
+      "checkout_sha256": "95a73070a4ef8b248dbf0858c8407519c1f122ec42da4f80dd1a94525948f8e2",
+      "checkout_bytes": 1233,
+      "lf_normalized_sha256": "95a73070a4ef8b248dbf0858c8407519c1f122ec42da4f80dd1a94525948f8e2",
+      "crlf_normalized_sha256": "5affa5560b83cac482afd48503a974e82d39a443dde12bc039bb0168803f57c0",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/mock.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "5f89dabb7e2a2cf58d9ffcf978126dc8a3f271c8c1e1ac43a0e8235b4659e454",
+      "git_blob_bytes": 1187,
+      "checkout_sha256": "5f89dabb7e2a2cf58d9ffcf978126dc8a3f271c8c1e1ac43a0e8235b4659e454",
+      "checkout_bytes": 1187,
+      "lf_normalized_sha256": "5f89dabb7e2a2cf58d9ffcf978126dc8a3f271c8c1e1ac43a0e8235b4659e454",
+      "crlf_normalized_sha256": "5f89dabb7e2a2cf58d9ffcf978126dc8a3f271c8c1e1ac43a0e8235b4659e454",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/mock.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "26ad7444567a26fb40dfd2ab1f8920247724559595b12cf50746f37bcfb61dcb",
+      "git_blob_bytes": 12544,
+      "checkout_sha256": "26ad7444567a26fb40dfd2ab1f8920247724559595b12cf50746f37bcfb61dcb",
+      "checkout_bytes": 12544,
+      "lf_normalized_sha256": "26ad7444567a26fb40dfd2ab1f8920247724559595b12cf50746f37bcfb61dcb",
+      "crlf_normalized_sha256": "561592627c5010b28488ed9db62675642292de1b99f12153da73e27669e79eaf",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/mock.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "86fe38a84d0d7e1d00e6b577233b182ea29dd80c317b2b38777988f8e1016c38",
+      "git_blob_bytes": 9068,
+      "checkout_sha256": "86fe38a84d0d7e1d00e6b577233b182ea29dd80c317b2b38777988f8e1016c38",
+      "checkout_bytes": 9068,
+      "lf_normalized_sha256": "86fe38a84d0d7e1d00e6b577233b182ea29dd80c317b2b38777988f8e1016c38",
+      "crlf_normalized_sha256": "86fe38a84d0d7e1d00e6b577233b182ea29dd80c317b2b38777988f8e1016c38",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/index.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "a325da26303f4daa16ebec689242fc0842e6d3d4be32701af1372711ae5989fc",
+      "git_blob_bytes": 150,
+      "checkout_sha256": "a325da26303f4daa16ebec689242fc0842e6d3d4be32701af1372711ae5989fc",
+      "checkout_bytes": 150,
+      "lf_normalized_sha256": "a325da26303f4daa16ebec689242fc0842e6d3d4be32701af1372711ae5989fc",
+      "crlf_normalized_sha256": "126458a5ae9873bd1bcf8012e8c3836e4e02bc6d960073aff90b37a761a6fd8a",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/index.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "b111ce2630cf021b3e0c1b2826ed9eddea5f075397e35b189977a9f68e7eb742",
+      "git_blob_bytes": 183,
+      "checkout_sha256": "b111ce2630cf021b3e0c1b2826ed9eddea5f075397e35b189977a9f68e7eb742",
+      "checkout_bytes": 183,
+      "lf_normalized_sha256": "b111ce2630cf021b3e0c1b2826ed9eddea5f075397e35b189977a9f68e7eb742",
+      "crlf_normalized_sha256": "b111ce2630cf021b3e0c1b2826ed9eddea5f075397e35b189977a9f68e7eb742",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/index.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "d8fb8170cde774971dd38a6818d745e78858c125efcac431be1f910dc923e38e",
+      "git_blob_bytes": 148,
+      "checkout_sha256": "d8fb8170cde774971dd38a6818d745e78858c125efcac431be1f910dc923e38e",
+      "checkout_bytes": 148,
+      "lf_normalized_sha256": "d8fb8170cde774971dd38a6818d745e78858c125efcac431be1f910dc923e38e",
+      "crlf_normalized_sha256": "f1722f41513b930c079f81abef4aedcbaaa89f98bfee079d1c4c51ae0d3f60c3",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/index.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "70ee0179764d467c7e4f132ea57169bbe1b5eec764fe97bb26993a47d56d702c",
+      "git_blob_bytes": 181,
+      "checkout_sha256": "70ee0179764d467c7e4f132ea57169bbe1b5eec764fe97bb26993a47d56d702c",
+      "checkout_bytes": 181,
+      "lf_normalized_sha256": "70ee0179764d467c7e4f132ea57169bbe1b5eec764fe97bb26993a47d56d702c",
+      "crlf_normalized_sha256": "70ee0179764d467c7e4f132ea57169bbe1b5eec764fe97bb26993a47d56d702c",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/useInstaller.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "09f4dc23ba68b8bf4929bdeb19047c379a95bd1b3e5350408be31ae8a5dc2374",
+      "git_blob_bytes": 2195,
+      "checkout_sha256": "09f4dc23ba68b8bf4929bdeb19047c379a95bd1b3e5350408be31ae8a5dc2374",
+      "checkout_bytes": 2195,
+      "lf_normalized_sha256": "09f4dc23ba68b8bf4929bdeb19047c379a95bd1b3e5350408be31ae8a5dc2374",
+      "crlf_normalized_sha256": "3d0620e3f207e6c1e119d4516077b7c6951481a870fdb773881e4e5931f1682a",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/useInstaller.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "fc1bedc7c708a32e89a3ead6c2cd8713efef7ca15fa7600f74a4a68fba029a39",
+      "git_blob_bytes": 248,
+      "checkout_sha256": "fc1bedc7c708a32e89a3ead6c2cd8713efef7ca15fa7600f74a4a68fba029a39",
+      "checkout_bytes": 248,
+      "lf_normalized_sha256": "fc1bedc7c708a32e89a3ead6c2cd8713efef7ca15fa7600f74a4a68fba029a39",
+      "crlf_normalized_sha256": "fc1bedc7c708a32e89a3ead6c2cd8713efef7ca15fa7600f74a4a68fba029a39",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/useInstaller.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "273d5f67c3394bda0deda08aea89e0f1f6537a91d826b05c598cf4962ba8a857",
+      "git_blob_bytes": 1729,
+      "checkout_sha256": "273d5f67c3394bda0deda08aea89e0f1f6537a91d826b05c598cf4962ba8a857",
+      "checkout_bytes": 1729,
+      "lf_normalized_sha256": "273d5f67c3394bda0deda08aea89e0f1f6537a91d826b05c598cf4962ba8a857",
+      "crlf_normalized_sha256": "82b9056d35aa14c9f0c26a3c9c02fd94b44c96b00498d6b7b6fbf72fdfee064c",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/useInstaller.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "6e72b3768936df1f1f79f0bf275ae54a9c13585023acd218cc1e8db49ac573be",
+      "git_blob_bytes": 1544,
+      "checkout_sha256": "6e72b3768936df1f1f79f0bf275ae54a9c13585023acd218cc1e8db49ac573be",
+      "checkout_bytes": 1544,
+      "lf_normalized_sha256": "6e72b3768936df1f1f79f0bf275ae54a9c13585023acd218cc1e8db49ac573be",
+      "crlf_normalized_sha256": "6e72b3768936df1f1f79f0bf275ae54a9c13585023acd218cc1e8db49ac573be",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/useUninstall.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "390c257c7efc670c327754031906057a577e45e71b00f9fac90a8de354252180",
+      "git_blob_bytes": 861,
+      "checkout_sha256": "390c257c7efc670c327754031906057a577e45e71b00f9fac90a8de354252180",
+      "checkout_bytes": 861,
+      "lf_normalized_sha256": "390c257c7efc670c327754031906057a577e45e71b00f9fac90a8de354252180",
+      "crlf_normalized_sha256": "97db40a7db8c7573b75a857ad9f914fd20401a7cfe7a902054fcecf7b49de112",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/useUninstall.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "aca5cc73d26152437824cea33008d86a7d046a050ab32b4061487ac70ab493da",
+      "git_blob_bytes": 400,
+      "checkout_sha256": "aca5cc73d26152437824cea33008d86a7d046a050ab32b4061487ac70ab493da",
+      "checkout_bytes": 400,
+      "lf_normalized_sha256": "aca5cc73d26152437824cea33008d86a7d046a050ab32b4061487ac70ab493da",
+      "crlf_normalized_sha256": "aca5cc73d26152437824cea33008d86a7d046a050ab32b4061487ac70ab493da",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/useUninstall.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "08510478452c6254281f5b0f53b74347abfade2df0c5b9d04f9a2fce491df32d",
+      "git_blob_bytes": 3082,
+      "checkout_sha256": "08510478452c6254281f5b0f53b74347abfade2df0c5b9d04f9a2fce491df32d",
+      "checkout_bytes": 3082,
+      "lf_normalized_sha256": "08510478452c6254281f5b0f53b74347abfade2df0c5b9d04f9a2fce491df32d",
+      "crlf_normalized_sha256": "48b668618f41680f400dcc30b8a011931e6bb2a6a9efa0eed802e645546265a8",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/react/useUninstall.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "e72d7a837cac08ef70f8bbd38124e646157d918e0bfd9f61bd5856d277b773bc",
+      "git_blob_bytes": 2822,
+      "checkout_sha256": "e72d7a837cac08ef70f8bbd38124e646157d918e0bfd9f61bd5856d277b773bc",
+      "checkout_bytes": 2822,
+      "lf_normalized_sha256": "e72d7a837cac08ef70f8bbd38124e646157d918e0bfd9f61bd5856d277b773bc",
+      "crlf_normalized_sha256": "e72d7a837cac08ef70f8bbd38124e646157d918e0bfd9f61bd5856d277b773bc",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/solid/index.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "7110969f3ab65ceb08b8c8d00f2f1b3fda598d9c6c9f3dabd3ed7f834431efbb",
+      "git_blob_bytes": 335,
+      "checkout_sha256": "7110969f3ab65ceb08b8c8d00f2f1b3fda598d9c6c9f3dabd3ed7f834431efbb",
+      "checkout_bytes": 335,
+      "lf_normalized_sha256": "7110969f3ab65ceb08b8c8d00f2f1b3fda598d9c6c9f3dabd3ed7f834431efbb",
+      "crlf_normalized_sha256": "51cccd81909f11a2982243ea0b7a9d898346d6e90b6ef1599c3546122a928795",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/solid/index.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "9b685eb8d5a5891047631b7c6bd914d29e5b1bc6218ff0d7ee6809cc3d65bf9c",
+      "git_blob_bytes": 297,
+      "checkout_sha256": "9b685eb8d5a5891047631b7c6bd914d29e5b1bc6218ff0d7ee6809cc3d65bf9c",
+      "checkout_bytes": 297,
+      "lf_normalized_sha256": "9b685eb8d5a5891047631b7c6bd914d29e5b1bc6218ff0d7ee6809cc3d65bf9c",
+      "crlf_normalized_sha256": "9b685eb8d5a5891047631b7c6bd914d29e5b1bc6218ff0d7ee6809cc3d65bf9c",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/solid/index.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "fc8cd96097b17d5d1fdb3dc7258f952ea597635f01d3f524122f18c001663dfe",
+      "git_blob_bytes": 340,
+      "checkout_sha256": "fc8cd96097b17d5d1fdb3dc7258f952ea597635f01d3f524122f18c001663dfe",
+      "checkout_bytes": 340,
+      "lf_normalized_sha256": "fc8cd96097b17d5d1fdb3dc7258f952ea597635f01d3f524122f18c001663dfe",
+      "crlf_normalized_sha256": "a532c77246d92d612c65afae5f55753bc8d1d79f0bf949a0e047001fde799fa6",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/solid/index.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "7e8eccf66df28c01b0e2e8fae218d7b107490fddd44918190398c88951688403",
+      "git_blob_bytes": 348,
+      "checkout_sha256": "7e8eccf66df28c01b0e2e8fae218d7b107490fddd44918190398c88951688403",
+      "checkout_bytes": 348,
+      "lf_normalized_sha256": "7e8eccf66df28c01b0e2e8fae218d7b107490fddd44918190398c88951688403",
+      "crlf_normalized_sha256": "7e8eccf66df28c01b0e2e8fae218d7b107490fddd44918190398c88951688403",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/store.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "b7532913f96c04ec844113e24b59ed8e0f29e45a95e7f18d71ddc13f59a29b85",
+      "git_blob_bytes": 2384,
+      "checkout_sha256": "b7532913f96c04ec844113e24b59ed8e0f29e45a95e7f18d71ddc13f59a29b85",
+      "checkout_bytes": 2384,
+      "lf_normalized_sha256": "b7532913f96c04ec844113e24b59ed8e0f29e45a95e7f18d71ddc13f59a29b85",
+      "crlf_normalized_sha256": "3b18c875b11a10604f589405756ec3e00a18b0ca7634fcd06481eea0e85844a8",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/store.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "0a3a91f9180804261513fb62480ec37df53f3dd41cb71f1fda054d9f50b229c6",
+      "git_blob_bytes": 2334,
+      "checkout_sha256": "0a3a91f9180804261513fb62480ec37df53f3dd41cb71f1fda054d9f50b229c6",
+      "checkout_bytes": 2334,
+      "lf_normalized_sha256": "0a3a91f9180804261513fb62480ec37df53f3dd41cb71f1fda054d9f50b229c6",
+      "crlf_normalized_sha256": "0a3a91f9180804261513fb62480ec37df53f3dd41cb71f1fda054d9f50b229c6",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/store.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "b50256ecec08101b0112ebbc357678663c122911a0b58617ab26ffe815e65d7a",
+      "git_blob_bytes": 13341,
+      "checkout_sha256": "b50256ecec08101b0112ebbc357678663c122911a0b58617ab26ffe815e65d7a",
+      "checkout_bytes": 13341,
+      "lf_normalized_sha256": "b50256ecec08101b0112ebbc357678663c122911a0b58617ab26ffe815e65d7a",
+      "crlf_normalized_sha256": "9885cb7165eedad23815ef247bfa16fb9038df0211eafde7498de8c12c8470da",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/store.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "7991b635b9145a1fbc9493aa10ea3440b7ed25ae3fa15ee5e015724897626a61",
+      "git_blob_bytes": 10829,
+      "checkout_sha256": "7991b635b9145a1fbc9493aa10ea3440b7ed25ae3fa15ee5e015724897626a61",
+      "checkout_bytes": 10829,
+      "lf_normalized_sha256": "7991b635b9145a1fbc9493aa10ea3440b7ed25ae3fa15ee5e015724897626a61",
+      "crlf_normalized_sha256": "7991b635b9145a1fbc9493aa10ea3440b7ed25ae3fa15ee5e015724897626a61",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/svelte/index.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "eddb6e77a6b938384e1b026724c4c3a688d9a4b0e1a5c69dfdcaa82de27a917b",
+      "git_blob_bytes": 444,
+      "checkout_sha256": "eddb6e77a6b938384e1b026724c4c3a688d9a4b0e1a5c69dfdcaa82de27a917b",
+      "checkout_bytes": 444,
+      "lf_normalized_sha256": "eddb6e77a6b938384e1b026724c4c3a688d9a4b0e1a5c69dfdcaa82de27a917b",
+      "crlf_normalized_sha256": "3622a2d48962b8f3ff72a7729a7ff21a5d3c22a5053443321022bcf82a3884bf",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/svelte/index.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "03a1308ad7b5c191a096df22b9caf138c339d0d97123ea57520c52e2c4f3c0d3",
+      "git_blob_bytes": 299,
+      "checkout_sha256": "03a1308ad7b5c191a096df22b9caf138c339d0d97123ea57520c52e2c4f3c0d3",
+      "checkout_bytes": 299,
+      "lf_normalized_sha256": "03a1308ad7b5c191a096df22b9caf138c339d0d97123ea57520c52e2c4f3c0d3",
+      "crlf_normalized_sha256": "03a1308ad7b5c191a096df22b9caf138c339d0d97123ea57520c52e2c4f3c0d3",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/svelte/index.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "2ab1504f8bf7bab6a55728965248a65c041a2124cfbc47e78713252b62dd41b6",
+      "git_blob_bytes": 449,
+      "checkout_sha256": "2ab1504f8bf7bab6a55728965248a65c041a2124cfbc47e78713252b62dd41b6",
+      "checkout_bytes": 449,
+      "lf_normalized_sha256": "2ab1504f8bf7bab6a55728965248a65c041a2124cfbc47e78713252b62dd41b6",
+      "crlf_normalized_sha256": "7df2c5cac24c15251fd2157bc371d6a4d820f3bdad975810142e32f8e79c52ef",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/svelte/index.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "fa4c0cf34ab15f0590be279aaadb9c5a1f3b08689b5b28b586621a2604ba8949",
+      "git_blob_bytes": 350,
+      "checkout_sha256": "fa4c0cf34ab15f0590be279aaadb9c5a1f3b08689b5b28b586621a2604ba8949",
+      "checkout_bytes": 350,
+      "lf_normalized_sha256": "fa4c0cf34ab15f0590be279aaadb9c5a1f3b08689b5b28b586621a2604ba8949",
+      "crlf_normalized_sha256": "fa4c0cf34ab15f0590be279aaadb9c5a1f3b08689b5b28b586621a2604ba8949",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/types.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "f58f99cfa61d4423c3917db52c98e5e63ec17e8b31dbe08f17cecee7e791cdc1",
+      "git_blob_bytes": 5026,
+      "checkout_sha256": "f58f99cfa61d4423c3917db52c98e5e63ec17e8b31dbe08f17cecee7e791cdc1",
+      "checkout_bytes": 5026,
+      "lf_normalized_sha256": "f58f99cfa61d4423c3917db52c98e5e63ec17e8b31dbe08f17cecee7e791cdc1",
+      "crlf_normalized_sha256": "7cd11265879ad5c67a8f54eeecdf796b3c7cb1dc975f6d1e8a7e5ab20f5c9da9",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/types.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "66821c107fd7deeb7d398e1e484ade91b90dfcfb31fa9268a685fc3b9977cb30",
+      "git_blob_bytes": 4887,
+      "checkout_sha256": "66821c107fd7deeb7d398e1e484ade91b90dfcfb31fa9268a685fc3b9977cb30",
+      "checkout_bytes": 4887,
+      "lf_normalized_sha256": "66821c107fd7deeb7d398e1e484ade91b90dfcfb31fa9268a685fc3b9977cb30",
+      "crlf_normalized_sha256": "66821c107fd7deeb7d398e1e484ade91b90dfcfb31fa9268a685fc3b9977cb30",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/types.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "01ae2a5b120382f9a648ced7ee8507493a134f216d100fc61600c6c9738235d2",
+      "git_blob_bytes": 44,
+      "checkout_sha256": "01ae2a5b120382f9a648ced7ee8507493a134f216d100fc61600c6c9738235d2",
+      "checkout_bytes": 44,
+      "lf_normalized_sha256": "01ae2a5b120382f9a648ced7ee8507493a134f216d100fc61600c6c9738235d2",
+      "crlf_normalized_sha256": "1d9885146752e756de4c7b8fa5dfcbf16fcdeb7c780fe091bc383374f44c7fff",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/types.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "b9c49c3db91b3db1f747f6d9a776fadca8ddc11bcd45de55cc0091e2951075db",
+      "git_blob_bytes": 86,
+      "checkout_sha256": "b9c49c3db91b3db1f747f6d9a776fadca8ddc11bcd45de55cc0091e2951075db",
+      "checkout_bytes": 86,
+      "lf_normalized_sha256": "b9c49c3db91b3db1f747f6d9a776fadca8ddc11bcd45de55cc0091e2951075db",
+      "crlf_normalized_sha256": "b9c49c3db91b3db1f747f6d9a776fadca8ddc11bcd45de55cc0091e2951075db",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/vue/index.d.ts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "342ae5b36c197daa18944af4c643bccadd92a614a2c5f7887cdd00ff507b1dcb",
+      "git_blob_bytes": 329,
+      "checkout_sha256": "342ae5b36c197daa18944af4c643bccadd92a614a2c5f7887cdd00ff507b1dcb",
+      "checkout_bytes": 329,
+      "lf_normalized_sha256": "342ae5b36c197daa18944af4c643bccadd92a614a2c5f7887cdd00ff507b1dcb",
+      "crlf_normalized_sha256": "36f11f266718a28d1411f2c858cd7e655d062e713c63f580a408b589b3c25a85",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/vue/index.d.ts.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "1dc6e0c958a23c97917f44277dc88854c9e500553b0c5a64529d0f93d69650ca",
+      "git_blob_bytes": 295,
+      "checkout_sha256": "1dc6e0c958a23c97917f44277dc88854c9e500553b0c5a64529d0f93d69650ca",
+      "checkout_bytes": 295,
+      "lf_normalized_sha256": "1dc6e0c958a23c97917f44277dc88854c9e500553b0c5a64529d0f93d69650ca",
+      "crlf_normalized_sha256": "1dc6e0c958a23c97917f44277dc88854c9e500553b0c5a64529d0f93d69650ca",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/vue/index.js",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "c940c2363855d2cccb7313284f309370e5172839ef01649c09e3d8cd3c8c0ad2",
+      "git_blob_bytes": 334,
+      "checkout_sha256": "c940c2363855d2cccb7313284f309370e5172839ef01649c09e3d8cd3c8c0ad2",
+      "checkout_bytes": 334,
+      "lf_normalized_sha256": "c940c2363855d2cccb7313284f309370e5172839ef01649c09e3d8cd3c8c0ad2",
+      "crlf_normalized_sha256": "a24b9d26824b552f4df7138a5068e9572b7d9c150d2928d82fffd56f0a48842d",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/desktop/installer/.tci-sdk/client/dist/vue/index.js.map",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "eee1fe1b9aaff0a3a369b2cf8747542def4757e66d21055d8942bfa6e8683592",
+      "git_blob_bytes": 346,
+      "checkout_sha256": "eee1fe1b9aaff0a3a369b2cf8747542def4757e66d21055d8942bfa6e8683592",
+      "checkout_bytes": 346,
+      "lf_normalized_sha256": "eee1fe1b9aaff0a3a369b2cf8747542def4757e66d21055d8942bfa6e8683592",
+      "crlf_normalized_sha256": "eee1fe1b9aaff0a3a369b2cf8747542def4757e66d21055d8942bfa6e8683592",
+      "eol_drift_only": false
+    }
+  ],
+  "python_runtime": [
+    {
+      "path": "apps/explorer/requirements.txt",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "fc1e626e7a2462da41a220fbd1d171b097eaa10d06ebea6a31b695f8675c87a5",
+      "git_blob_bytes": 15,
+      "checkout_sha256": "793c66614d813f1a50d98ccccfe57ce5a3e89db7bcc36b8d9249f854f63213a2",
+      "checkout_bytes": 16,
+      "lf_normalized_sha256": "fc1e626e7a2462da41a220fbd1d171b097eaa10d06ebea6a31b695f8675c87a5",
+      "crlf_normalized_sha256": "793c66614d813f1a50d98ccccfe57ce5a3e89db7bcc36b8d9249f854f63213a2",
+      "eol_drift_only": true,
+      "packages": [
+        "wsproto==1.3.2"
+      ]
+    }
+  ],
+  "python_dev_build_only": [
+    "playwright (dev/test)",
+    "reportlab (whitepaper PDF)"
+  ],
+  "gradle_files": [
+    {
+      "path": "apps/android/build.gradle.kts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "61cd8e15a65a3ded440013250aa5c2bbc875158d0cf2db2e8fc5185ec3c69105",
+      "git_blob_bytes": 217,
+      "checkout_sha256": "38be499bfd4f170fbca759c6746d0b4eeaf15d4646a64e6c4d8a472b29b4e070",
+      "checkout_bytes": 222,
+      "lf_normalized_sha256": "61cd8e15a65a3ded440013250aa5c2bbc875158d0cf2db2e8fc5185ec3c69105",
+      "crlf_normalized_sha256": "38be499bfd4f170fbca759c6746d0b4eeaf15d4646a64e6c4d8a472b29b4e070",
+      "eol_drift_only": true
+    },
+    {
+      "path": "apps/android/app/build.gradle.kts",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "6c6900c15444914f783797320d1bf75cf163ff875bf56e2f0ed643175f8175bb",
+      "git_blob_bytes": 4058,
+      "checkout_sha256": "00596d81c7e2cfe38522bc5fdc251cf38971eedccb657664dfc0e4b2c61a0801",
+      "checkout_bytes": 4587,
+      "lf_normalized_sha256": "d0ec73b6a583a4531f022a4328d5ad61ab3d5f2582f77e0264f485c1c97e9f8e",
+      "crlf_normalized_sha256": "00596d81c7e2cfe38522bc5fdc251cf38971eedccb657664dfc0e4b2c61a0801",
+      "eol_drift_only": false
+    },
+    {
+      "path": "apps/android/gradle/wrapper/gradle-wrapper.properties",
+      "exists_in_worktree": true,
+      "git_blob_sha256": "fe90ff0d9944879f591a8c37b6dbaf5046d1051ccbb6b26b22081692c321f432",
+      "git_blob_bytes": 340,
+      "checkout_sha256": "fe90ff0d9944879f591a8c37b6dbaf5046d1051ccbb6b26b22081692c321f432",
+      "checkout_bytes": 340,
+      "lf_normalized_sha256": "fe90ff0d9944879f591a8c37b6dbaf5046d1051ccbb6b26b22081692c321f432",
+      "crlf_normalized_sha256": "d80917ac5fcb8f6c0d66712fe5201a84fba9d2fe82a54b395f152351564f9636",
+      "eol_drift_only": false
+    }
+  ],
+  "gradle_wrapper": {
+    "sha256": "f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6",
+    "distribution_url": "https\\://services.gradle.org/distributions/gradle-8.11.1-bin.zip"
+  }
+}

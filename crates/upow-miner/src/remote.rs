@@ -20,11 +20,18 @@ use upow_consensus::ChainManifest;
 use upow_crypto::{block_id, tx_id, verify_tx_merkle_coinbase_branch};
 use upow_primitives::{BlockHeader, Hash256, Hash384, Target256, Transaction, TxBody};
 
-static REMOTE_SCRATCH: OnceLock<Mutex<Option<ConsensusPowScratch>>> = OnceLock::new();
+pub const MAX_REMOTE_SLOTS: usize = 16;
+
+static REMOTE_SCRATCH_SLOTS: OnceLock<Vec<Mutex<Option<ConsensusPowScratch>>>> = OnceLock::new();
 static REMOTE_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 
-fn scratch_slot() -> &'static Mutex<Option<ConsensusPowScratch>> {
-    REMOTE_SCRATCH.get_or_init(|| Mutex::new(None))
+fn scratch_slots() -> &'static Vec<Mutex<Option<ConsensusPowScratch>>> {
+    REMOTE_SCRATCH_SLOTS.get_or_init(|| (0..MAX_REMOTE_SLOTS).map(|_| Mutex::new(None)).collect())
+}
+
+fn scratch_slot(worker_slot: usize) -> &'static Mutex<Option<ConsensusPowScratch>> {
+    let idx = worker_slot.min(MAX_REMOTE_SLOTS - 1);
+    &scratch_slots()[idx]
 }
 
 fn unix_now_secs() -> u64 {
@@ -190,13 +197,25 @@ pub fn eval_remote_job_slice(
     eval_remote_job_slice_with_gen(job_json, max_nonces, cpu_duty_pct, gen)
 }
 
-/// Evaluates up to `max_nonces` bound to a caller-captured cancellation generation `session_gen`.
-/// Never clears a cancellation signal emitted by `stop_remote_miner()`.
+/// Evaluates up to `max_nonces` bound to a caller-captured cancellation generation `session_gen`
+/// using slot 0. Never clears a cancellation signal emitted by `stop_remote_miner()`.
 pub fn eval_remote_job_slice_with_gen(
     job_json: &str,
     max_nonces: u64,
     cpu_duty_pct: u8,
     session_gen: u64,
+) -> Result<String, String> {
+    eval_remote_job_slice_with_gen_slot(job_json, max_nonces, cpu_duty_pct, session_gen, 0)
+}
+
+/// Evaluates up to `max_nonces` on a dedicated per-worker scratch slot (`0..MAX_REMOTE_SLOTS`)
+/// so multi-threaded remote mining scales across CPU cores without global mutex serialization (R23).
+pub fn eval_remote_job_slice_with_gen_slot(
+    job_json: &str,
+    max_nonces: u64,
+    cpu_duty_pct: u8,
+    session_gen: u64,
+    worker_slot: usize,
 ) -> Result<String, String> {
     let job: RemoteJobInput =
         serde_json::from_str(job_json).map_err(|e| format!("invalid remote job JSON: {e}"))?;
@@ -298,9 +317,9 @@ pub fn eval_remote_job_slice_with_gen(
 
     let mut nonce_u128 = u128::from(cursor);
     let limit = max_nonces.clamp(1, 32);
-    let duty = cpu_duty_pct.clamp(10, 85);
+    let duty = cpu_duty_pct.clamp(10, 100);
 
-    let mut guard = scratch_slot()
+    let mut guard = scratch_slot(worker_slot)
         .lock()
         .map_err(|_| "remote miner scratch lock poisoned")?;
     if guard.is_none() {
@@ -420,14 +439,20 @@ pub fn current_remote_session_gen() -> u64 {
 /// then releases the reusable 128 MiB Argon2d scratch buffer once the active slice finishes.
 pub fn stop_remote_miner() -> String {
     let gen = REMOTE_CANCEL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    if let Ok(mut guard) = scratch_slot().lock() {
-        *guard = None;
+    let mut released = 0usize;
+    for slot in scratch_slots() {
+        if let Ok(mut guard) = slot.lock() {
+            if guard.take().is_some() {
+                released += 1;
+            }
+        }
     }
     serde_json::json!({
         "ok": true,
         "status": "stopped",
         "session_gen": gen,
-        "scratch_released": true
+        "scratch_released": true,
+        "slots_released": released
     })
     .to_string()
 }
@@ -536,5 +561,16 @@ mod tests {
 
         // Tampered Merkle branch / tx_count=2 with empty branch rejected
         assert!(verify_coinbase_payout_commitment(&hdr, &cb_hex, &[], 2, &manifest.chain_id, &miner_owner).is_err());
+    }
+
+    #[test]
+    fn r23_scratch_slots_are_distinct_and_clamped() {
+        assert_eq!(scratch_slots().len(), MAX_REMOTE_SLOTS);
+        let s0 = scratch_slot(0) as *const _;
+        let s1 = scratch_slot(1) as *const _;
+        let s_last = scratch_slot(MAX_REMOTE_SLOTS - 1) as *const _;
+        let s_over = scratch_slot(MAX_REMOTE_SLOTS + 99) as *const _;
+        assert_ne!(s0, s1);
+        assert_eq!(s_last, s_over);
     }
 }

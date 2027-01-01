@@ -1,11 +1,15 @@
-# U-PoW 1.0.7 Caddy configuration for UPOW-TESTNET-2.
-# Serves /, /explorer, /guide, /mine/ (with COOP/COEP + application/wasm), and same-origin
-# /api/browser-work/* without wildcard CORS or mandatory basic auth.
+# U-PoW 1.0.8 Caddy configuration for UPOW-TESTNET-2 (R17).
+# Serves /, /explorer, /guide, /mine/ (with COOP/COEP + application/wasm), ARD v0.91 discovery,
+# unbuffered SSE (/api/events), and same-origin /api/browser-work/* without wildcard CORS.
 #
-# Route parity (O07):
-#   /api/status            -> Explorer (127.0.0.1:48800)
-#   /api/v1/gateway-status -> Gateway  (127.0.0.1:48808)
-#   /api/pilot-status      -> Gateway  (127.0.0.1:48808, deprecated alias)
+# Route parity (O07 / R13 / R15):
+#   /api/status                  -> Explorer (127.0.0.1:48800)
+#   /api/events                  -> Explorer (127.0.0.1:48800, flush_interval -1)
+#   /.well-known/ard.json        -> Explorer (127.0.0.1:48800)
+#   /.well-known/ai-catalog.json -> Explorer (127.0.0.1:48800)
+#   /api/v1/gateway-status       -> Gateway  (127.0.0.1:48808)
+#   /api/pilot-status            -> Gateway  (127.0.0.1:48808, deprecated alias)
+#   /api/wallet/<96hex>/activity -> Gateway  (127.0.0.1:48808)
 #
 # TLS posture (PQ04):
 #   TLS 1.3 preferred, TLS 1.2 minimum, modern ECDHE/AEAD ciphers.
@@ -27,15 +31,39 @@
     redir /mine /mine/ 308
     redir /guide/ /guide 308
     redir /integration-guide /guide 308
+    redir /integration-guide/ /guide 308
 
     handle /mine/* {
         header Cross-Origin-Opener-Policy same-origin
         header Cross-Origin-Embedder-Policy require-corp
-        reverse_proxy 127.0.0.1:48800
+        reverse_proxy 127.0.0.1:48800 {
+            header_up X-Upow-Client {remote_host}
+            header_up -Tailscale-User-Login
+            header_up -X-Upow-User
+            header_up -Authorization
+        }
     }
 
     handle /api/browser-work/* {
-        reverse_proxy 127.0.0.1:48800
+        request_body {
+            max_size 8KB
+        }
+        reverse_proxy 127.0.0.1:48800 {
+            header_up X-Upow-Client {remote_host}
+            header_up -Tailscale-User-Login
+            header_up -X-Upow-User
+            header_up -Authorization
+        }
+    }
+
+    handle /api/events {
+        reverse_proxy 127.0.0.1:48800 {
+            flush_interval -1
+            header_up X-Upow-Client {remote_host}
+            header_up -Tailscale-User-Login
+            header_up -X-Upow-User
+            header_up -Authorization
+        }
     }
 
     # Explorer canonical status schema (O07)
@@ -43,16 +71,37 @@
         reverse_proxy 127.0.0.1:48800
     }
 
-    @gateway path /api/wallet/* /api/tx/* /api/work/* /api/v1/gateway-status /api/pilot-status /api/network/hashrate
+    @work path /api/work/*
+    handle @work {
+        request_body {
+            max_size 8KB
+        }
+        reverse_proxy 127.0.0.1:48808 {
+            header_up X-Upow-Client {remote_host}
+            header_up -Tailscale-User-Login
+            header_up -X-Upow-User
+            header_up -Authorization
+        }
+    }
+
+    @gateway path /api/wallet/* /api/tx/* /api/v1/gateway-status /api/pilot-status /api/network/hashrate
     handle @gateway {
         reverse_proxy 127.0.0.1:48808 {
+            header_up X-Upow-Client {remote_host}
             header_up -Tailscale-User-Login
+            header_up -X-Upow-User
+            header_up -Authorization
         }
     }
 
     @read method GET HEAD
     handle @read {
-        reverse_proxy 127.0.0.1:48800
+        reverse_proxy 127.0.0.1:48800 {
+            header_up X-Upow-Client {remote_host}
+            header_up -Tailscale-User-Login
+            header_up -X-Upow-User
+            header_up -Authorization
+        }
     }
 
     respond 405

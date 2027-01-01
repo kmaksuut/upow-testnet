@@ -38,9 +38,19 @@ object TxJournalStore {
         val blockHeight: Long?,
         val note: String,
         val retryAfterSecs: Long? = null,
+        val rawTxHex: String = "",
+        val retryNotBeforeMs: Long = 0L,
     ) {
         fun isInputLocking(): Boolean =
             status in setOf("queued", "submitted", "pending", "rate_limited", "unknown")
+
+        fun canRetryAt(nowMs: Long): Boolean =
+            status in setOf("rate_limited", "unknown", "submitted") &&
+                rawTxHex.isNotEmpty() &&
+                nowMs >= retryNotBeforeMs
+
+        fun retryWaitSecs(nowMs: Long): Long =
+            if (nowMs >= retryNotBeforeMs) 0L else ((retryNotBeforeMs - nowMs + 999L) / 1000L)
 
         fun toJson(): JSONObject = JSONObject().apply {
             put("chain_id", chainId)
@@ -58,6 +68,8 @@ object TxJournalStore {
             if (blockHeight != null) put("block_height", blockHeight)
             put("note", note)
             if (retryAfterSecs != null) put("retry_after_secs", retryAfterSecs)
+            if (rawTxHex.isNotEmpty()) put("raw_tx_hex", rawTxHex)
+            if (retryNotBeforeMs > 0L) put("retry_not_before_ms", retryNotBeforeMs)
         }
 
         companion object {
@@ -85,6 +97,8 @@ object TxJournalStore {
                     blockHeight = if (o.has("block_height") && !o.isNull("block_height")) o.optLong("block_height") else null,
                     note = o.optString("note", ""),
                     retryAfterSecs = if (o.has("retry_after_secs") && !o.isNull("retry_after_secs")) o.optLong("retry_after_secs") else null,
+                    rawTxHex = o.optString("raw_tx_hex", ""),
+                    retryNotBeforeMs = o.optLong("retry_not_before_ms", 0L),
                 )
             }
         }
@@ -118,11 +132,17 @@ object TxJournalStore {
         return (active + resolved).sortedBy { it.updatedAtUnix }
     }
 
-    fun parseRetryAfterSecs(headerValue: String?): Long? {
+    fun parseRetryAfterSecs(headerValue: String?, nowMs: Long = System.currentTimeMillis()): Long? {
         val trimmed = headerValue?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
-        val n = trimmed.toLongOrNull() ?: return null
-        return n.takeIf { it >= 0L }
+        val n = trimmed.toLongOrNull()
+        if (n != null) return n.takeIf { it >= 0L }?.coerceAtMost(300L)
+        return runCatching {
+            val zdt = java.time.ZonedDateTime.parse(trimmed, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+            val delta = zdt.toInstant().toEpochMilli() - nowMs
+            val secs = (delta + 999L) / 1000L
+            secs.coerceIn(1L, 300L)
+        }.getOrNull()
     }
 
     private fun journalFile(context: Context): File =
@@ -247,6 +267,8 @@ object TxJournalStore {
         blockHeight: Long? = null,
         note: String = "",
         retryAfterSecs: Long? = null,
+        rawTxHex: String? = null,
+        retryNotBeforeMs: Long? = null,
     ) {
         synchronized(lock) {
             // Fails loudly on corrupt file so the existing file is NEVER overwritten with [].
@@ -258,6 +280,7 @@ object TxJournalStore {
             }
             if (idx >= 0) {
                 val old = all[idx]
+                val clearRaw = status in setOf("pending", "confirmed", "dropped", "replaced")
                 all[idx] = old.copy(
                     status = status,
                     confirmations = confirmations,
@@ -265,6 +288,8 @@ object TxJournalStore {
                     updatedAtUnix = System.currentTimeMillis() / 1000L,
                     note = note.ifEmpty { old.note },
                     retryAfterSecs = retryAfterSecs,
+                    rawTxHex = if (clearRaw) "" else (rawTxHex ?: old.rawTxHex),
+                    retryNotBeforeMs = if (clearRaw) 0L else (retryNotBeforeMs ?: old.retryNotBeforeMs),
                 )
                 saveAllLocked(context, all)
             }

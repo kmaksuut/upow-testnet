@@ -4,30 +4,27 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
-import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import local.upow.testnet1.BuildConfig
 import local.upow.testnet1.UpowNative
 import local.upow.testnet1.data.DeviceSafetySnapshot
-import local.upow.testnet1.data.EXPECTED_CHAIN_ID
-import local.upow.testnet1.data.EXPECTED_GENESIS_ID
-import local.upow.testnet1.data.GatewayClient
 import local.upow.testnet1.data.MinerLogEvent
 import local.upow.testnet1.data.MinerUiState
-import local.upow.testnet1.data.NETWORK_LABEL
-import local.upow.testnet1.data.isAllowedGatewayUrl
+import local.upow.testnet1.data.UserSettings
 import local.upow.testnet1.notifications.UpowNotifier
 import org.json.JSONObject
-import java.math.BigInteger
 
 /**
- * Single owner for the Android Argon2d remote solo-mining session.
+ * Single owner for the Android Argon2d pinned pool session.
  * Survives rotation & recomposition cleanly; enforces hardware safety stops and
  * consent-gated opt-in foreground-service behavior (default OFF, transient per session).
  */
@@ -36,15 +33,41 @@ object MinerController {
     val state: StateFlow<MinerUiState> = _state.asStateFlow()
 
     @Volatile private var runningFlag = false
-    @Volatile private var workerThread: Thread? = null
+    @Volatile private var workerThreads: List<Thread> = emptyList()
     @Volatile private var activeSessionGen = 0L
+    @Volatile private var currentSettings: UserSettings = UserSettings()
+    @Volatile private var lastStartParams: Pair<String, String>? = null
 
     fun setPayoutAddress(addr: String) {
         _state.update { it.copy(payoutAddress = addr.trim()) }
     }
 
+    fun applySettings(
+        settings: UserSettings,
+        availableCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+    ) {
+        val n = settings.normalized()
+        currentSettings = n
+        val maxDuty = if (n.allowFullCpuUsage) 100 else 85
+        val maxThreads = if (n.allowFullCpuUsage) availableCores.coerceIn(1, 16) else 1
+        _state.update {
+            it.copy(
+                maxAllowedDuty = maxDuty,
+                maxAllowedThreads = maxThreads,
+                dutyPct = it.dutyPct.coerceIn(10, maxDuty),
+                threadCount = it.threadCount.coerceIn(1, maxThreads),
+            )
+        }
+    }
+
     fun setDutyPct(pct: Int) {
-        _state.update { it.copy(dutyPct = pct.coerceIn(10, 85)) }
+        val maxDuty = if (currentSettings.allowFullCpuUsage) 100 else 85
+        _state.update { it.copy(dutyPct = pct.coerceIn(10, maxDuty), maxAllowedDuty = maxDuty) }
+    }
+
+    fun setThreadCount(count: Int) {
+        val maxThreads = _state.value.maxAllowedThreads.coerceAtLeast(1)
+        _state.update { it.copy(threadCount = count.coerceIn(1, maxThreads)) }
     }
 
     fun setConsent(granted: Boolean) {
@@ -72,7 +95,60 @@ object MinerController {
     fun refreshSafety(context: Context): DeviceSafetySnapshot {
         val snap = readSafety(context)
         _state.update { it.copy(safety = snap) }
+        // Optional auto-resume strictly when previously paused for power/battery (never after user stop).
+        val cur = _state.value
+        val params = lastStartParams
+        if (currentSettings.autoResumeOnCharge &&
+            !cur.isRunning &&
+            cur.pausedForPower &&
+            cur.consentGranted &&
+            (snap.isPluggedIn || snap.isCharging) &&
+            params != null
+        ) {
+            appendEvent("info", "Power connected — resuming mining (auto-resume enabled in Settings).")
+            start(context, params.first, params.second)
+        }
         return snap
+    }
+
+    /**
+     * Pure testable safety decision (R23):
+     * - NEVER returns `"battery_low"` when plugged in or charging!
+     * - NEVER returns `"battery_low"` when `settings.lowBatteryGuardEnabled == false`!
+     * - Enforces `requireChargingToMine`, `thermalGuardEnabled`/`thermalLimitCelsius`, and `wifiOnlyMining`.
+     */
+    fun evaluateMinerSafety(
+        safety: DeviceSafetySnapshot,
+        settings: UserSettings,
+        allowScreenOff: Boolean,
+        onMeteredCellular: Boolean = false,
+    ): String? {
+        if (!allowScreenOff && !safety.isInteractive) return "screen_locked"
+        if (safety.lowMemory) return "memory_pressure"
+        val onPower = safety.isPluggedIn || safety.isCharging
+        if (settings.requireChargingToMine && !onPower) return "unplugged_pause"
+        if (settings.lowBatteryGuardEnabled &&
+            !onPower &&
+            safety.batteryPct in 0..settings.lowBatteryThresholdPct.coerceIn(5, 50)
+        ) {
+            return "battery_low"
+        }
+        if (settings.thermalGuardEnabled) {
+            if (safety.tempCelsius > 0f && safety.tempCelsius >= settings.thermalLimitCelsius.coerceIn(36, 55).toFloat()) {
+                return "thermal_limit"
+            }
+            if (safety.thermalStatus == "severe") return "thermal_status_severe"
+        }
+        if (settings.wifiOnlyMining && onMeteredCellular) return "metered_network"
+        return null
+    }
+
+    private fun isMeteredCellular(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
     private fun readSafety(context: Context): DeviceSafetySnapshot {
@@ -89,13 +165,31 @@ object MinerController {
         val bat = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         var pct = -1
         var tempC = -1f
+        var plugged = 0
+        var batStatus = -1
         if (bat != null) {
             val level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
             if (level >= 0) pct = (level * 100) / scale
             val tempTenths = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
             if (tempTenths > 0) tempC = tempTenths / 10f
+            plugged = bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            batStatus = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         }
+        val isPluggedIn = plugged != 0
+        val pluggedSource = when {
+            (plugged and BatteryManager.BATTERY_PLUGGED_AC) != 0 -> "AC"
+            (plugged and BatteryManager.BATTERY_PLUGGED_USB) != 0 -> "USB"
+            (plugged and BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 -> "Wireless"
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                (plugged and BatteryManager.BATTERY_PLUGGED_DOCK) != 0 -> "Dock"
+            isPluggedIn -> "External"
+            else -> "Battery"
+        }
+        val isCharging = batStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+            batStatus == BatteryManager.BATTERY_STATUS_FULL ||
+            isPluggedIn
+        val thermalLimit = currentSettings.thermalLimitCelsius.coerceIn(36, 55).toFloat()
         val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
             when {
                 pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE -> "severe"
@@ -105,9 +199,9 @@ object MinerController {
             }
         } else if (tempC <= 0f) {
             "unavailable"
-        } else if (tempC >= 42f) {
+        } else if (tempC >= thermalLimit) {
             "severe"
-        } else if (tempC >= 38f) {
+        } else if (tempC >= thermalLimit - 4f) {
             "elevated"
         } else {
             "normal"
@@ -118,17 +212,22 @@ object MinerController {
             thermalStatus = thermal,
             lowMemory = lowMem,
             isInteractive = isInteractive,
+            isCharging = isCharging,
+            isPluggedIn = isPluggedIn,
+            pluggedSource = pluggedSource,
+            batteryStatus = batStatus,
         )
     }
 
     private fun checkSafetyStopReason(context: Context, allowScreenOff: Boolean): String? {
-        val s = refreshSafety(context)
-        if (!allowScreenOff && !s.isInteractive) return "screen_locked"
-        if (s.lowMemory) return "memory_pressure"
-        if (s.batteryPct in 0..20) return "battery_low"
-        if (s.tempCelsius > 0f && s.tempCelsius >= 42.0f) return "thermal_limit"
-        if (s.thermalStatus == "severe") return "thermal_status_severe"
-        return null
+        val s = readSafety(context)
+        _state.update { it.copy(safety = s) }
+        return evaluateMinerSafety(
+            safety = s,
+            settings = currentSettings,
+            allowScreenOff = allowScreenOff,
+            onMeteredCellular = if (currentSettings.wifiOnlyMining) isMeteredCellular(context) else false,
+        )
     }
 
     private fun appendEvent(level: String, message: String) {
@@ -141,24 +240,17 @@ object MinerController {
         }
     }
 
-    fun start(
-        context: Context,
-        gatewayBaseUrl: String,
-        allowedHostsCsv: String,
-        workToken: String = "",
-    ): String? {
+    @Synchronized
+    fun start(context: Context, server: String, pin: String): String? {
+        if (!BuildConfig.MINING_ENABLED) return "Mining is disabled in this build."
         val appCtx = context.applicationContext
         val snap = _state.value
-        if (runningFlag || workerThread?.isAlive == true) return null
+        if (runningFlag || workerThreads.any { it.isAlive }) return null
         if (!snap.consentGranted) {
             appendEvent("warn", "Authorize CPU usage before starting mining.")
             return "Authorize CPU usage first."
         }
-        val cleanBase = gatewayBaseUrl.trim().trimEnd('/')
-        if (!isAllowedGatewayUrl(cleanBase, allowedHostsCsv)) {
-            appendEvent("warn", "Invalid or unauthorized HTTPS gateway URL.")
-            return "Enter a trusted testnet HTTPS gateway URL."
-        }
+        if (server.isBlank() || pin.isBlank()) return "Select a provisioned pool first."
         val addr = snap.payoutAddress.trim()
         if (!addr.startsWith("ut21")) {
             appendEvent("warn", "Enter a valid ut21 payout address.")
@@ -177,182 +269,84 @@ object MinerController {
         }
 
         val useForeground = snap.backgroundOptIn && UpowNotifier.hasNotificationPermission(appCtx)
-        if (useForeground) {
-            startForegroundService(appCtx)
+        val sessionGen = ++activeSessionGen
+        val effThreads = if (currentSettings.allowFullCpuUsage) snap.threadCount.coerceIn(1, snap.maxAllowedThreads) else 1
+        val effDutyInit = snap.dutyPct.coerceIn(10, if (currentSettings.allowFullCpuUsage) 100 else 85)
+        val request = JSONObject().put("action", "start").put("server", server).put("pin", pin)
+            .put("payout", addr).put("threads", effThreads).put("duty", effDutyInit)
+        if (useForeground && runCatching { startForegroundService(appCtx) }.isFailure)
+            return "Could not start the foreground service."
+        val result = runCatching { JSONObject(UpowNative.nativePoolControl(request.toString())) }.getOrNull()
+        if (result?.optBoolean("active") != true) {
+            if (useForeground) stopForegroundService(appCtx)
+            return "Pool unavailable. Check the private IP, port, identity and worker settings."
         }
-
-        activeSessionGen = UpowNative.nativeCurrentRemoteSessionGen()
-        val sessionGen = activeSessionGen
+        lastStartParams = Pair(server, pin)
         runningFlag = true
         _state.update {
             it.copy(
                 isRunning = true,
-                stateLabel = "leasing",
+                stateLabel = "connecting",
+                pausedForPower = false,
                 attempts = 0L,
                 found = 0L,
                 accepted = 0L,
                 stale = 0L,
                 sessionHps = 0.0,
                 lastStopReason = "—",
-                providerUrl = cleanBase,
+                providerUrl = server,
+                threadCount = effThreads,
             )
         }
-        appendEvent("info", "Starting solo Argon2d worker (128 MiB scratchpad, work/rest ratio ${snap.dutyPct}%).")
+        appendEvent(
+            "info",
+            "Starting pooled Argon2d worker (${effThreads} thread${if (effThreads > 1) "s" else ""} × 128 MiB scratchpad, CPU duty ${effDutyInit}%).",
+        )
 
-        workerThread = Thread {
-            val startedMonoMs = SystemClock.elapsedRealtime()
-            var lastNotifMs = 0L
-            while (runningFlag) {
-                val bgAllowed = _state.value.backgroundOptIn && UpowNotifier.hasNotificationPermission(appCtx)
-                val guard = checkSafetyStopReason(appCtx, allowScreenOff = bgAllowed)
-                if (guard != null) {
-                    stopInternal(appCtx, guard)
-                    break
-                }
-                val liveDuty = _state.value.dutyPct.coerceIn(10, 85)
-                val body = JSONObject()
-                    .put("payout_address", addr)
-                    .put("lease_secs", 30)
-                    .put("nonce_span", 64)
-                    .toString()
-                val leaseRes = GatewayClient.postJson("$cleanBase/api/work/lease", body, workToken)
-                if (!runningFlag) break
-                if (leaseRes.first in listOf(401, 403, 404)) {
-                    stopInternal(appCtx, if (leaseRes.first == 401) "provider_access_denied" else "work_provider_unavailable")
-                    break
-                }
-                if (leaseRes.first !in 200..299) {
-                    _state.update { it.copy(stateLabel = "waiting_job") }
-                    runCatching { Thread.sleep(if (leaseRes.first == 429) 2500L else 1500L) }
-                    continue
-                }
-                val job = runCatching { JSONObject(leaseRes.second) }.getOrNull()
-                if (job == null ||
-                    job.optString("payout_address") != addr ||
-                    job.optString("chain_id_hex") != EXPECTED_CHAIN_ID ||
-                    job.optString("genesis_id_hex") != EXPECTED_GENESIS_ID ||
-                    job.optString("job_id").isEmpty() ||
-                    job.optString("coinbase_tx_hex").isEmpty() ||
-                    job.optLong("expires_at_unix", 0L) <= (System.currentTimeMillis() / 1000L)
-                ) {
-                    stopInternal(appCtx, "invalid_or_unverified_work")
-                    break
-                }
-                // NEVER trust self-reported owner from server; ALWAYS pin locally decoded owner!
-                job.put("expected_payout_owner_hex", localOwnerHex)
-                val startBiOrNull = job.optString("nonce_start_str").ifEmpty { job.optString("nonce_start") }.toBigIntegerOrNull()
-                val countBiOrNull = job.optString("nonce_count_str").ifEmpty { job.optString("nonce_count") }.toBigIntegerOrNull()
-                val maxExclusive = BigInteger.ONE.shiftLeft(64)
-                if (startBiOrNull == null || countBiOrNull == null ||
-                    startBiOrNull < BigInteger.ZERO ||
-                    countBiOrNull <= BigInteger.ZERO ||
-                    countBiOrNull > BigInteger.valueOf(1024L) ||
-                    startBiOrNull.add(countBiOrNull) > maxExclusive
-                ) {
-                    stopInternal(appCtx, "invalid_nonce_range")
-                    break
-                }
-                val startBi: BigInteger = startBiOrNull
-                val countBi: BigInteger = countBiOrNull
-                var cursorBi: BigInteger = startBi
-                val endBi: BigInteger = startBi.add(countBi)
-                val jobId = job.optString("job_id", "")
-                _state.update { it.copy(stateLabel = "hashing") }
-
-                while (runningFlag && cursorBi < endBi) {
-                    val innerBgAllowed = _state.value.backgroundOptIn && UpowNotifier.hasNotificationPermission(appCtx)
-                    val g2 = checkSafetyStopReason(appCtx, allowScreenOff = innerBgAllowed)
-                    if (g2 != null) {
-                        stopInternal(appCtx, g2)
-                        break
+        val monitor = Thread {
+            var nextNotice = 0L
+            try {
+                while (runningFlag && activeSessionGen == sessionGen) {
+                    val bg = _state.value.backgroundOptIn && UpowNotifier.hasNotificationPermission(appCtx)
+                    val guard = when {
+                        !_state.value.consentGranted -> "consent_revoked"
+                        !currentSettings.allowFullCpuUsage && (effThreads > 1 || effDutyInit > 85) -> "settings_changed"
+                        else -> checkSafetyStopReason(appCtx, allowScreenOff = bg)
                     }
-                    job.put("cursor_nonce", cursorBi.toString())
-                    val ev = runCatching {
-                        JSONObject(UpowNative.nativeEvalRemoteWorkSliceWithGen(job.toString(), 2, liveDuty, sessionGen))
-                    }.getOrNull()
-                    if (ev == null || !ev.optBoolean("ok")) {
-                        stopInternal(appCtx, "pow_eval_error")
-                        break
-                    }
-                    val addAttempts = ev.optLong("attempts", 0L)
-                    val elapsedS = maxOf((SystemClock.elapsedRealtime() - startedMonoMs) / 1000.0, 0.1)
-                    _state.update { cur ->
-                        val nextAttempts = cur.attempts + addAttempts
-                        cur.copy(
-                            attempts = nextAttempts,
-                            sessionHps = nextAttempts / elapsedS,
-                        )
-                    }
-                    val nowMs = System.currentTimeMillis()
-                    if (innerBgAllowed && nowMs - lastNotifMs >= 2000L) {
-                        lastNotifMs = nowMs
-                        val cur = _state.value
-                        UpowNotifier.updateMiningNotification(
-                            appCtx,
-                            "Hashing",
-                            cur.sessionHps,
-                            cur.dutyPct,
-                            cur.safety.tempCelsius,
-                        )
-                    }
-                    if (ev.optBoolean("stopped") || ev.optBoolean("expired")) break
-                    val nextBi = ev.optString("next_nonce_str").ifEmpty { ev.optString("next_nonce") }.toBigIntegerOrNull()
-                    cursorBi = nextBi ?: cursorBi.add(BigInteger.ONE)
-
-                    if (ev.optBoolean("found")) {
-                        if (!runningFlag || activeSessionGen != sessionGen) break
-                        _state.update { it.copy(found = it.found + 1) }
-                        val winNonce = ev.optString("nonce_str").ifEmpty { ev.optString("nonce") }
-                        if (winNonce.isEmpty()) {
-                            stopInternal(appCtx, "invalid_winning_nonce")
-                            break
-                        }
-                        appendEvent("ok", "Candidate found for job ${jobId.take(10)}… submitting.")
-                        UpowNotifier.notifyBlockEvent(
-                            appCtx,
-                            "$NETWORK_LABEL:candidate:$jobId:$winNonce",
-                            accepted = false,
-                            title = "Candidate found",
-                            detail = "Submitting candidate for job ${jobId.take(12)}…",
-                        )
-                        val subPayload = JSONObject()
-                            .put("job_id", jobId)
-                            .put("nonce_str", winNonce)
-                            .put("nonce", winNonce)
-                            .toString()
-                        val subRes = GatewayClient.postJson("$cleanBase/api/work/submit", subPayload, workToken)
-                        if (subRes.first == 401) {
-                            stopInternal(appCtx, "provider_access_denied")
-                            break
-                        }
-                        val subJson = runCatching { JSONObject(subRes.second) }.getOrNull()
-                        when (subJson?.optString("status", "")) {
-                            "committed", "already_committed" -> {
-                                _state.update { it.copy(accepted = it.accepted + 1) }
-                                val blkId = subJson.optString("block_id", jobId)
-                                appendEvent("ok", "Block accepted on UPOW-TESTNET-2 (${blkId.take(12)}…).")
-                                UpowNotifier.notifyBlockEvent(
-                                    appCtx,
-                                    "$NETWORK_LABEL:accepted:$blkId",
-                                    accepted = true,
-                                    title = "Block accepted",
-                                    detail = "Accepted on UPOW-TESTNET-2 (${blkId.take(12)}…).",
-                                )
+                    val v = JSONObject(UpowNative.nativePoolControl("""{"action":"status"}"""))
+                    synchronized(this) {
+                        if (runningFlag && activeSessionGen == sessionGen) {
+                            _state.update { it.copy(
+                                stateLabel = v.optString("state", "connecting"),
+                                attempts = v.optLong("attempts"), found = v.optLong("blocks"),
+                                accepted = v.optLong("accepted"), stale = v.optLong("rejected"),
+                                sessionHps = v.optDouble("hps", 0.0),
+                            ) }
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (bg && now >= nextNotice) {
+                                nextNotice = now + 3000
+                                UpowNotifier.updateMiningNotification(appCtx, _state.value.stateLabel,
+                                    _state.value.sessionHps, effDutyInit, _state.value.safety.tempCelsius)
                             }
-                            "stale", "stale_job" -> {
-                                _state.update { it.copy(stale = it.stale + 1) }
-                                appendEvent("warn", "Submitted candidate was stale (new tip arrived).")
-                            }
-                            else -> {
-                                appendEvent("warn", "Submit response HTTP ${subRes.first}.")
-                            }
+                            if (guard != null || !v.optBoolean("active"))
+                                stopInternal(appCtx, guard ?: v.optString("state", "pool_error"))
                         }
-                        break
                     }
-                    if (ev.optBoolean("exhausted")) break
+                    Thread.sleep(750)
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                synchronized(this) {
+                    if (runningFlag && activeSessionGen == sessionGen) stopInternal(appCtx, "pool_error")
                 }
             }
-        }.also { it.start() }
+        }
+        workerThreads = listOf(monitor)
+        runCatching { monitor.start() }.onFailure {
+            stopInternal(appCtx, "monitor_error")
+            return "Could not start device safety checks."
+        }
         return null
     }
 
@@ -374,47 +368,43 @@ object MinerController {
         }
     }
 
-    private fun stopInternal(context: Context, reason: String, synchronous: Boolean = false) {
+    @Synchronized
+    private fun stopInternal(context: Context, reason: String) {
+        runCatching { UpowNative.nativePoolControl("""{"action":"stop"}""") }
         runningFlag = false
-        val t = workerThread
+        val threads = workerThreads
+        workerThreads = emptyList()
+        val pausedPower = reason == "battery_low" || reason == "unplugged_pause"
+        if (reason == "user_stop" || reason == "app_closed") {
+            lastStartParams = null
+        }
         _state.update {
             it.copy(
                 isRunning = false,
                 stateLabel = "stopped",
                 lastStopReason = reason,
+                pausedForPower = pausedPower,
             )
         }
-        activeSessionGen = -1L
-        t?.interrupt()
+        activeSessionGen++
+        threads.forEach { it.interrupt() }
         appendEvent("info", "Miner stopped ($reason).")
         stopForegroundService(context)
-        if (synchronous) {
-            runCatching { UpowNative.nativeStopRemoteMiner() }
-        } else {
-            Thread { runCatching { UpowNative.nativeStopRemoteMiner() } }.start()
-        }
     }
 
     fun stop(context: Context, reason: String = "user_stop") {
-        stopInternal(context.applicationContext, reason, synchronous = false)
+        stopInternal(context.applicationContext, reason)
     }
 
     fun stopSync(context: Context, reason: String = "app_closed") {
-        stopInternal(context.applicationContext, reason, synchronous = true)
+        stopInternal(context.applicationContext, reason)
     }
 
     private fun startForegroundService(context: Context) {
-        runCatching {
-            val intent = Intent(context, MinerForegroundService::class.java).apply {
-                action = MinerForegroundService.ACTION_START
-            }
-            ContextCompat.startForegroundService(context, intent)
-        }
+        MinerServiceBridge.startForeground(context)
     }
 
     private fun stopForegroundService(context: Context) {
-        runCatching {
-            context.stopService(Intent(context, MinerForegroundService::class.java))
-        }
+        MinerServiceBridge.stopForeground(context)
     }
 }

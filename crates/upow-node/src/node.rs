@@ -583,6 +583,14 @@ pub struct StorageStatusView {
     #[serde(default)]
     pub pruned_storage_bytes: Option<u64>,
     #[serde(default)]
+    pub sqlite_files_bytes: Option<u64>,
+    #[serde(default)]
+    pub total_storage_bytes: Option<u64>,
+    #[serde(default)]
+    pub spool_bytes_measured: Option<u64>,
+    #[serde(default)]
+    pub effective_retention_mode: Option<String>,
+    #[serde(default)]
     pub measured_at_unix: u64,
     #[serde(default)]
     pub last_prune_error: Option<String>,
@@ -3528,25 +3536,26 @@ fn store_actor_loop(
                             reusable_bytes: st.reusable_bytes,
                             canonical_chain_bytes: st.canonical_chain_bytes,
                             archive_storage_bytes: if archive_enabled {
-                                Some(
-                                    st.db_file_bytes
-                                        .saturating_add(st.wal_file_bytes)
-                                        .saturating_add(st.shm_file_bytes)
-                                        .saturating_add(spool.used_bytes()),
-                                )
+                                Some(st.sqlite_files_bytes.saturating_add(spool.used_bytes()))
                             } else {
                                 None
                             },
                             pruned_storage_bytes: if !archive_enabled {
-                                Some(
-                                    st.db_file_bytes
-                                        .saturating_add(st.wal_file_bytes)
-                                        .saturating_add(st.shm_file_bytes)
-                                        .saturating_add(spool.used_bytes()),
-                                )
+                                Some(st.sqlite_files_bytes.saturating_add(spool.used_bytes()))
                             } else {
                                 None
                             },
+                            sqlite_files_bytes: Some(st.sqlite_files_bytes),
+                            total_storage_bytes: Some(st.sqlite_files_bytes.saturating_add(spool.used_bytes())),
+                            spool_bytes_measured: st.spool_bytes_opt,
+                            effective_retention_mode: Some(
+                                upow_storage::effective_retention_mode(
+                                    archive_enabled,
+                                    st.pruned_below_height,
+                                    st.pruned_block_count,
+                                )
+                                .to_string(),
+                            ),
                             measured_at_unix: now_unix(),
                             last_prune_error: last_prune_error.clone(),
                             prune_error_count,

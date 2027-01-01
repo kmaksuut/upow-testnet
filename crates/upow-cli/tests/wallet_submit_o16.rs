@@ -325,4 +325,103 @@ fn wallet_submit_o16_exit_codes_and_preflight() {
     assert!(stdout.contains("local_preflight_rejected"));
     assert_eq!(srv.total_requests.load(Ordering::SeqCst), 0);
     srv.stop();
+
+    // 11. R09: HTTP 400 "duplicate input" must be ExplicitRejected, NOT AlreadyKnown
+    let srv = MockServer::start(
+        400,
+        "",
+        r#"{"error":"bad_tx","message":"duplicate input outpoint"}"#.into(),
+    );
+    let (code, stdout, _) = run_submit(&signed_path, None, srv.addr, false);
+    assert_eq!(code, Some(2), "duplicate input must reject: stdout={stdout}");
+    assert!(stdout.contains("\"explicit_rejected\""), "stdout={stdout}");
+    assert_eq!(srv.submit_requests.load(Ordering::SeqCst), 1);
+    srv.stop();
+
+    // 12. R09: HTTP 429 with HTTP-date Retry-After parses deadline bounded 1..=300
+    let srv = MockServer::start(
+        429,
+        "Retry-After: Wed, 21 Oct 2099 07:28:00 GMT\r\n",
+        r#"{"error":"rate_limited"}"#.into(),
+    );
+    let (code, stdout, _) = run_submit(&signed_path, None, srv.addr, false);
+    assert_eq!(code, Some(3), "stdout={stdout}");
+    assert!(stdout.contains("\"rate_limited\""), "stdout={stdout}");
+    assert!(stdout.contains("\"retry_after_secs\": 300"), "must clamp HTTP-date to 300: {stdout}");
+    srv.stop();
+
+    // 13. R09: HTTP 503 returns Uncertain without auto-retry
+    let srv = MockServer::start(503, "", r#"{"error":"overloaded"}"#.into());
+    let (code, stdout, _) = run_submit(&signed_path, None, srv.addr, false);
+    assert_eq!(code, Some(4), "stdout={stdout}");
+    assert!(stdout.contains("\"uncertain\""), "stdout={stdout}");
+    assert_eq!(srv.submit_requests.load(Ordering::SeqCst), 1);
+    srv.stop();
+}
+
+#[test]
+fn wallet_retry_after_and_journal_deadline_r09() {
+    use upow_wallet::receipt::{classify_submit_response_at, parse_retry_after_secs, SubmitOutcome};
+    use upow_wallet::{JournalEntry, JournalTxState, ReservedOutpoint};
+
+    // Delta-seconds, HTTP-date, clamping, and 429 fallback
+    assert_eq!(parse_retry_after_secs(Some("12"), 1_700_000_000), Some(12));
+    assert_eq!(parse_retry_after_secs(Some("0"), 1_700_000_000), Some(1));
+    assert_eq!(parse_retry_after_secs(Some("9999"), 1_700_000_000), Some(300));
+    assert_eq!(parse_retry_after_secs(Some("invalid"), 1_700_000_000), None);
+    // Past HTTP-date clamps to 1
+    assert_eq!(
+        parse_retry_after_secs(Some("Thu, 01 Jan 1970 00:00:01 GMT"), 1_700_000_000),
+        Some(1)
+    );
+    // Future HTTP-date 30s ahead -> 30 (using 2023-11-14T22:13:20Z = 1_700_000_000)
+    assert_eq!(
+        parse_retry_after_secs(Some("Tue, 14 Nov 2023 22:13:50 GMT"), 1_700_000_000),
+        Some(30)
+    );
+
+    let tid = "aa".repeat(48);
+    let wid = "bb".repeat(48);
+    match classify_submit_response_at(429, None, r#"{"error":"busy"}"#, &tid, &wid, false, 1_700_000_000) {
+        SubmitOutcome::RateLimited { retry_after_secs, .. } => {
+            assert_eq!(retry_after_secs, Some(5), "429 without Retry-After uses 5s fallback");
+        }
+        other => panic!("expected RateLimited, got {other:?}"),
+    }
+
+    let entry = JournalEntry {
+        approval_key: "k1".into(),
+        chain_id_hex: "cc".repeat(32),
+        account_id: "default".into(),
+        intent: "send".into(),
+        state: JournalTxState::UncertainBroadcast,
+        txid_hex: Some(tid),
+        reserved_inputs: vec![ReservedOutpoint {
+            chain_id_hex: "cc".repeat(32),
+            account_id: "default".into(),
+            txid_hex: "dd".repeat(48),
+            output_index: 0,
+        }],
+        change_outpoint: None,
+        recipient_summary: "ut21...".into(),
+        amount_atomic: "100".into(),
+        fee_atomic: "1".into(),
+        burn_atomic: "0".into(),
+        created_unix: 1000,
+        updated_unix: 1000,
+        block_id_hex: None,
+        block_height: None,
+        note: None,
+        last_error: Some("429".into()),
+        witness_id_hex: Some(wid),
+        replaces_txid: None,
+        replaced_by_txid: None,
+        last_http_status: Some(429),
+        retry_after_unix: Some(1010),
+        raw_tx_hex: Some("0102".into()),
+        retry_attempts: 0,
+    };
+    assert_eq!(entry.can_retry_at(1009), Err(1));
+    assert_eq!(entry.can_retry_at(1010), Ok(()));
+    assert_eq!(entry.can_retry_at(1011), Ok(()));
 }

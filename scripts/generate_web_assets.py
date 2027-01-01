@@ -85,7 +85,14 @@ def build_og_image() -> Image.Image:
     f_sub = load_font(32, bold=False)
     f_meta = load_font(22, bold=False)
 
-    d.text((304, 148), "PUBLIC TESTNET · UPOW-TESTNET-2 · V1.0.4", font=f_eyebrow, fill=(255, 179, 139))
+    version_str = "1.0.8"
+    cargo_toml = Path(__file__).resolve().parent.parent / "Cargo.toml"
+    if cargo_toml.is_file():
+        import re as _re
+        m = _re.search(r'\[workspace\.package\][^\[]*?version\s*=\s*"([^"]+)"', cargo_toml.read_text(encoding="utf-8"))
+        if m:
+            version_str = m.group(1)
+    d.text((304, 148), f"PUBLIC TESTNET · UPOW-TESTNET-2 · V{version_str}", font=f_eyebrow, fill=(255, 179, 139))
     d.text((304, 190), "U-PoW", font=f_title, fill=(242, 241, 237))
     d.text((304, 272), "Universal Proof of Work", font=f_sub, fill=(224, 222, 216))
 

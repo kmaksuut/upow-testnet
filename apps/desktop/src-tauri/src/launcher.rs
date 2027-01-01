@@ -965,18 +965,31 @@ fn apply_no_window(cmd: &mut Command, extra_flags: u32) {
     cmd.creation_flags(CREATE_NO_WINDOW | extra_flags);
 }
 
+/// Typed node-stop outcome for update orchestration (R07).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NodeStopOutcome {
+    ExternalAttached,
+    AlreadyStopped,
+    Stopped,
+    Failed(String),
+    Unknown(String),
+}
+
 /// Gracefully stops ONLY managed (desktop-spawned) verified processes; NEVER kills `attached_pilot`
-/// or foreign/reused PIDs (O12).
-pub fn stop_managed_node(data_dir: &Path) -> Result<String, String> {
-    let cfg = load_or_create_profile(data_dir)?;
+/// or foreign/reused PIDs (O12, R07).
+pub fn stop_managed_node_typed(data_dir: &Path) -> NodeStopOutcome {
+    let cfg = match load_or_create_profile(data_dir) {
+        Ok(c) => c,
+        Err(e) => return NodeStopOutcome::Unknown(format!("load profile: {e}")),
+    };
     if effective_app_mode(&cfg) == "attached_pilot" {
-        return Err("cannot stop an external process with this control".into());
+        return NodeStopOutcome::ExternalAttached;
     }
     let Some(rt) = load_runtime_state(data_dir) else {
-        return Ok("no running managed node".into());
+        return NodeStopOutcome::AlreadyStopped;
     };
     let ops = OsProcessOps;
-    let mut notes = Vec::new();
+    let mut failed: Option<String> = None;
     if let Some(mpid) = rt.miner_pid {
         let outcome = stop_verified_process(
             &ops,
@@ -985,7 +998,9 @@ pub fn stop_managed_node(data_dir: &Path) -> Result<String, String> {
             rt.miner_created_unix,
             Duration::from_millis(800),
         );
-        notes.push(format!("miner:{outcome:?}"));
+        if matches!(outcome, StopOutcome::RefusedMismatch(_)) {
+            failed = Some(format!("miner stop refused: {outcome:?}"));
+        }
     }
     let node_outcome = stop_verified_process(
         &ops,
@@ -994,12 +1009,30 @@ pub fn stop_managed_node(data_dir: &Path) -> Result<String, String> {
         rt.node_created_unix,
         Duration::from_millis(1200),
     );
-    notes.push(format!("node:{node_outcome:?}"));
+    if matches!(node_outcome, StopOutcome::RefusedMismatch(_)) {
+        // Do NOT delete runtime.json when identity mismatch prevents safe termination!
+        return NodeStopOutcome::Failed(format!("node stop refused: {node_outcome:?}"));
+    }
+    if let Some(err) = failed {
+        return NodeStopOutcome::Failed(err);
+    }
     let _ = std::fs::remove_file(data_dir.join("runtime.json"));
-    Ok(format!(
-        "managed node and miner stop completed ({}). Wallets and node-data/ preserved",
-        notes.join(", ")
-    ))
+    NodeStopOutcome::Stopped
+}
+
+/// Gracefully stops ONLY managed (desktop-spawned) verified processes; NEVER kills `attached_pilot`
+/// or foreign/reused PIDs (O12).
+pub fn stop_managed_node(data_dir: &Path) -> Result<String, String> {
+    match stop_managed_node_typed(data_dir) {
+        NodeStopOutcome::ExternalAttached => {
+            Err("cannot stop an external process with this control".into())
+        }
+        NodeStopOutcome::AlreadyStopped => Ok("no running managed node".into()),
+        NodeStopOutcome::Stopped => {
+            Ok("managed node and miner stop completed. Wallets and node-data/ preserved".into())
+        }
+        NodeStopOutcome::Failed(e) | NodeStopOutcome::Unknown(e) => Err(e),
+    }
 }
 
 fn pick_api_addr() -> Result<SocketAddr, String> {
@@ -1523,6 +1556,12 @@ pub async fn bootstrap_local_stack(
                     .await;
                     miner_pid = Some(mpid);
                     rt.miner_pid = miner_pid;
+                    let inspected = OsProcessOps.inspect_process(mpid);
+                    rt.miner_exe_path = inspected
+                        .as_ref()
+                        .map(|i| i.exe_path.clone())
+                        .or_else(|| Some(cli.to_string_lossy().to_string()));
+                    rt.miner_created_unix = inspected.and_then(|i| i.created_unix);
                     rt.updated_at_unix = unix_now();
                     let _ = save_runtime_state(data_dir, &rt);
                 }

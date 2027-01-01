@@ -6,6 +6,7 @@ import html
 import json
 import os
 import re
+from urllib.parse import urlsplit
 try:
     import tomllib  # Python 3.11+
 except ModuleNotFoundError:  # Python 3.10 fallback (e.g. Ubuntu 22.04)
@@ -117,13 +118,18 @@ def route_meta(version: str = APP_VERSION) -> dict[str, dict[str, str]]:
             "h1": "Supply & Reward Schedule",
             "title": "Supply & Reward Schedule — U-PoW (UPOW-TESTNET-2)",
             "description": "Inspect total minted, total burned, circulating supply, and the smooth-6y-annual issuance and reward reduction schedule on U-PoW.",
-            "summary": "No fixed maximum supply. Block rewards step down every 262,980 blocks to a permanent 100 UPOW reward at block 1,577,881.",
+            "summary": "Block rewards step down every 262,980 blocks to a permanent 100 UPOW/block tail reward at block 1,577,881.",
         },
         "/explorer/status": {
             "h1": "Network Status & Archive Storage",
             "title": "Network Status & Archive Storage — U-PoW (UPOW-TESTNET-2)",
             "description": "Live health, observation scope, peer counts, and safe SQLite archive storage telemetry for the U-PoW explorer and node.",
             "summary": "Single-source observations report comparison_unavailable when no independent second source is configured.",
+        },
+        "/pools": {
+            "h1": "Mining pools", "title": "Mining pools | U-PoW",
+            "description": "Review pool operators, worker activity, fees and measurement times on UPOW-TESTNET-2.",
+            "summary": "Directory membership is optional. Sponsorship never confers verified status.",
         },
         "/explorer/charts": {
             "h1": "Chain Charts",
@@ -183,6 +189,8 @@ def resolve_meta_for_route(route: str, version: str = APP_VERSION) -> dict[str, 
     table = route_meta(version)
     if route in table:
         return table[route]
+    if route.startswith("/pools/"):
+        return {**table["/pools"], "h1": "Pool details", "title": f"{route[7:]} | U-PoW mining pools"}
     if route.startswith("/explorer/block/"):
         return {
             "h1": "Block Detail",
@@ -277,6 +285,7 @@ def build_sitemap_xml(origin: str, lastmod: str | dict[str, str | None] | None =
         ("/explorer/addresses", "0.8", "hourly"),
         ("/explorer/supply", "0.8", "daily"),
         ("/explorer/status", "0.7", "hourly"),
+        ("/pools", "0.7", "daily"),
         ("/explorer/charts", "0.7", "hourly"),
         ("/mine/", "0.8", "weekly"),
         ("/guide", "0.9", "weekly"),
@@ -374,15 +383,36 @@ def build_openapi_json(origin: str, version: str, network: str) -> bytes:
         "servers": [{"url": origin, "description": f"{network} Public Gateway"}],
         "paths": {
             "/api/dashboard": {"get": {"operationId": "getDashboard", "summary": "Live tip, supply, hashrate, storage allowlist, recent blocks & transfers", "responses": {"200": {"description": "Dashboard JSON"}}}},
+            "/api/pools": {"get": {"operationId": "listPools", "responses": {"200": {"description": "Moderated directory with scoped aggregate observations"}, "503": {"description": "Directory unavailable"}}}},
+            "/api/pools/{slug}": {"get": {"operationId": "poolDetail", "parameters": [{"name": "slug", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": {"description": "A single operator and its observation"}, "404": {"description": "Unknown pool"}}}},
             "/api/status": {"get": {"operationId": "getStatus", "summary": "Component health, comparison state, sync stage, peers, short-window hashrate", "responses": {"200": {"description": "Status JSON"}}}},
             "/api/supply": {"get": {"operationId": "getSupply", "summary": "Exact u128 minted, burned, and circulating supply", "responses": {"200": {"description": "Supply JSON"}}}},
             "/api/charts": {"get": {"operationId": "getCharts", "summary": "Recent block sizes, utilization, difficulty, and payout distribution", "responses": {"200": {"description": "Charts JSON"}}}},
             "/api/blocks": {
                 "get": {
                     "operationId": "listBlocks",
-                    "summary": "Paginated recent canonical blocks",
-                    "parameters": [{"name": "before", "in": "query", "schema": {"type": "integer"}}],
-                    "responses": {"200": {"description": "Array of block summaries"}},
+                    "summary": "Paginated canonical blocks (legacy array by default; paged envelope with paged=1)",
+                    "parameters": [
+                        {"name": "before", "in": "query", "schema": {"type": "integer"}},
+                        {"name": "paged", "in": "query", "schema": {"type": "integer", "enum": [0, 1]}},
+                        {"name": "at_height", "in": "query", "schema": {"type": "integer", "minimum": 0}},
+                        {"name": "offset", "in": "query", "schema": {"type": "integer", "minimum": 0}},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100}},
+                    ],
+                    "responses": {"200": {"description": "Array of block summaries or paged block envelope"}},
+                }
+            },
+            "/api/transactions": {
+                "get": {
+                    "operationId": "listTransactions",
+                    "summary": "Paginated canonical transactions pinned to a snapshot height",
+                    "parameters": [
+                        {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["all", "transfer", "burn", "reward"]}},
+                        {"name": "at_height", "in": "query", "schema": {"type": "integer", "minimum": 0}},
+                        {"name": "offset", "in": "query", "schema": {"type": "integer", "minimum": 0}},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100}},
+                    ],
+                    "responses": {"200": {"description": "Paginated transaction list"}},
                 }
             },
             "/api/search": {
@@ -415,6 +445,73 @@ def build_openapi_json(origin: str, version: str, network: str) -> bytes:
         },
     }
     return (json.dumps(spec, indent=2) + "\n").encode("utf-8")
+
+
+def build_ard_json(origin: str, version: str, network: str) -> bytes:
+    """Build an ARD v0.91 manifest (served identically at /.well-known/ard.json and /.well-known/ai-catalog.json)."""
+    raw_host = (urlsplit(origin).hostname or "upow.local").lower()
+    publisher = re.sub(r"[^a-z0-9.-]", "-", raw_host).strip(".-") or "upow.local"
+    doc = {
+        "specVersion": "0.9",
+        "host": {
+            "displayName": "U-PoW (Universal Proof of Work)",
+            "identifier": f"urn:air:{publisher}:upow-explorer",
+            "documentationUrl": f"{origin}/guide",
+            "logoUrl": f"{origin}/icon-512.png",
+        },
+        "entries": [
+            {
+                "identifier": f"urn:air:{publisher}:upow-explorer:agent-card",
+                "displayName": "U-PoW Explorer A2A Agent Card",
+                "type": "application/a2a-agent-card+json",
+                "url": f"{origin}/.well-known/agent-card.json",
+                "version": version,
+                "description": (
+                    f"Read-only discovery card for the U-PoW ({network}) blockchain explorer, "
+                    "status telemetry, supply schedule, and documentation."
+                ),
+                "capabilities": [
+                    "network_status",
+                    "chain_search",
+                    "address_rankings",
+                    "supply_schedule",
+                    "protocol_docs",
+                ],
+                "tags": ["blockchain", "argon2d", "post-quantum", "explorer", "read-only"],
+                "representativeQueries": [
+                    "What is the current U-PoW testnet block height and network status?",
+                    "Search a U-PoW block, transaction ID, or ut21 address",
+                    "Check the U-PoW circulating supply and smooth-6y-annual reward schedule",
+                ],
+            },
+            {
+                "identifier": f"urn:air:{publisher}:upow-explorer:openapi",
+                "displayName": "U-PoW Explorer Read-Only OpenAPI 3.1 Schema",
+                "type": "application/openapi+json",
+                "url": f"{origin}/openapi.json",
+                "version": version,
+                "description": (
+                    f"OpenAPI 3.1.0 contract for public read-only U-PoW ({network}) REST endpoints "
+                    "covering blocks, transactions, address rankings, mempool, supply, and docs."
+                ),
+                "capabilities": [
+                    "listBlocks",
+                    "listTransactions",
+                    "searchChain",
+                    "getAddressRankings",
+                    "getSupply",
+                    "getStatus",
+                ],
+                "tags": ["openapi", "rest-api", "blockchain", "explorer", "read-only"],
+                "representativeQueries": [
+                    "List the read-only U-PoW Explorer REST API endpoints",
+                    "How do I paginate canonical U-PoW blocks and transactions?",
+                    "Query snapshot-pinned U-PoW address rankings via API",
+                ],
+            },
+        ],
+    }
+    return (json.dumps(doc, indent=2) + "\n").encode("utf-8")
 
 
 def build_agent_card_json(origin: str, version: str, network: str) -> bytes:
@@ -598,6 +695,8 @@ def render_ssr_html(
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="alternate" type="text/markdown" href="{html.escape(origin)}/llms.txt" title="LLM Summary" />
     <link rel="describedby" type="application/openapi+json" href="{html.escape(origin)}/openapi.json" title="OpenAPI 3.1 Schema" />
+    <link rel="ard" type="application/ai-catalog+json" href="{html.escape(origin)}/.well-known/ard.json" title="Agentic Resource Discovery" />
+    <link rel="ai-catalog" type="application/ai-catalog+json" href="{html.escape(origin)}/.well-known/ai-catalog.json" title="AI Catalog" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="U-PoW — Universal Proof of Work" />
     <meta property="og:title" content="{title}" />
@@ -619,20 +718,21 @@ def render_ssr_html(
 
     height_str = f"{tip_height:,}" if tip_height is not None else "Loading"
     extra_block = f'<p style="color:#a8afba;font-size:13px;margin:10px 0 0">{summary_text}</p>' if summary_text else ""
-    ssr_shell = f"""<div class="shell" data-ssr="true" style="max-width:1360px;margin:0 auto;padding:14px 24px 48px;color:#f2f1ed;font-family:Inter,'Segoe UI',system-ui,-apple-system,sans-serif">
-  <header style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #1e222a">
+    ssr_shell = f"""<div class="shell" data-ssr="true" style="max-width:1360px;margin:0 auto;padding:0 24px 64px;min-height:100vh;display:flex;flex-direction:column;color:#f2f1ed;font-family:Inter,'Segoe UI',system-ui,-apple-system,sans-serif">
+  <header class="topbar" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;min-height:58px;border-bottom:1px solid #1e222a">
     <a href="/" style="color:#f2f1ed;text-decoration:none;font-weight:700;font-size:17px">U-PoW</a>
     <nav aria-label="Primary navigation" style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px">
       <a href="/" style="color:{'#ffb38b' if route == '/' else '#a8afba'};text-decoration:none">Home</a>
       <a href="/explorer" style="color:{'#ffb38b' if route.startswith('/explorer') else '#a8afba'};text-decoration:none">Explorer</a>
       <a href="/mine/" style="color:{'#ffb38b' if route == '/mine/' else '#a8afba'};text-decoration:none">Mine</a>
+      <a href="/pools" style="color:{'#ffb38b' if route.startswith('/pools') else '#a8afba'};text-decoration:none">Pools</a>
       <a href="/guide" style="color:{'#ffb38b' if route == '/guide' else '#a8afba'};text-decoration:none">Guide</a>
       <a href="/whitepaper" style="color:{'#ffb38b' if route == '/whitepaper' else '#a8afba'};text-decoration:none">Whitepaper</a>
     </nav>
   </header>
-  <main style="padding:36px 0">
+  <main id="main-content" style="flex:1 0 auto;min-height:100vh;padding:24px 0">
     <p style="font-size:12px;color:#ffb38b;font-weight:600;margin:0 0 8px">Testnet · {html.escape(network)} · v{html.escape(version)}</p>
-    <h1 style="font-size:clamp(28px,4.2vw,48px);line-height:1.1;margin:0 0 12px;letter-spacing:-0.03em">{h1_text}</h1>
+    <h1 style="font-size:clamp(32px,4.6vw,54px);line-height:1.06;margin:12px 0 12px;letter-spacing:-0.03em">{h1_text}</h1>
     <p style="color:#a8afba;max-width:680px;font-size:15px;line-height:1.55;margin:0 0 16px">{desc}</p>
     <p style="color:#f2f1ed;font-size:14px;margin:0">Block Height: <strong>{height_str}</strong> · Argon2d CPU PoW (128 MiB) · Post-Quantum ML-DSA-44 · Zero Premine</p>
     {extra_block}

@@ -1,5 +1,5 @@
 // Zero-dependency minimal QR Code (Model 2, Byte mode, EC Level L, Versions 1..=6) SVG matrix generator.
-// Covers standard ASCII / Bech32m addresses up to 134 bytes (U-PoW `utn1...` addresses are ~87 chars).
+// Covers standard ASCII / Bech32m addresses up to 134 bytes (U-PoW `ut21...` addresses are ~87 chars).
 
 const CAP_L = [0, 17, 32, 53, 78, 106, 134];
 const TOTAL_CW = [0, 26, 44, 70, 100, 134, 172];
@@ -202,12 +202,19 @@ function buildMatrix(version: number, codewords: number[]): boolean[][] {
   return mod;
 }
 
+export function isValidTestnetReceiveAddress(text: string): boolean {
+  const s = text.trim();
+  return /^ut21[ac-hj-np-z02-9]{60,120}$/.test(s);
+}
+
 export function renderQrSvgPath(text: string): { size: number; path: string } | null {
-  const enc = encodeData(text.trim());
+  const clean = text.trim();
+  if (!clean) return null;
+  const enc = encodeData(clean);
   if (!enc) return null;
   const mat = buildMatrix(enc.version, enc.codewords);
   const size = mat.length;
-  const quiet = 2;
+  const quiet = 4;
   let d = "";
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -217,4 +224,10 @@ export function renderQrSvgPath(text: string): { size: number; path: string } | 
     }
   }
   return { size: size + quiet * 2, path: d };
+}
+
+export function renderReceiveAddressQrSvgPath(address: string): { size: number; path: string } | null {
+  const clean = address.trim();
+  if (!isValidTestnetReceiveAddress(clean)) return null;
+  return renderQrSvgPath(clean);
 }

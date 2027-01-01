@@ -379,22 +379,40 @@ pub fn set_active_wallet_account(
     list_wallet_accounts(data_dir)
 }
 
+pub fn validate_account_label(label: &str) -> Result<String, String> {
+    let clean = label.trim();
+    let count = clean.chars().count();
+    if count == 0 || count > 48 {
+        return Err("account label must contain 1–48 characters".into());
+    }
+    for ch in clean.chars() {
+        let is_bidi = matches!(
+            ch,
+            '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        );
+        if ch.is_control() || is_bidi {
+            return Err("account label cannot contain control or BiDi override characters".into());
+        }
+    }
+    Ok(clean.to_string())
+}
+
 pub fn rename_wallet_account(
     data_dir: &Path,
     account_id: &str,
     new_label: &str,
 ) -> Result<WalletAccountsViewDto, String> {
-    let clean = new_label.trim();
-    if clean.is_empty() || clean.chars().count() > 48 {
-        return Err("account label must contain 1–48 characters".into());
-    }
+    let clean = validate_account_label(new_label)?;
     let mut reg = ensure_registry_migrated(data_dir)?;
     let acct = reg
         .accounts
         .iter_mut()
         .find(|a| a.id == account_id)
         .ok_or_else(|| format!("unknown account ID: {account_id}"))?;
-    acct.label = clean.to_string();
+    acct.label = clean;
     save_registry_atomic(data_dir, &reg)?;
     list_wallet_accounts(data_dir)
 }
@@ -946,11 +964,9 @@ impl SubmitIdempotencyGuard {
 
     pub fn finish(&mut self, digest: &str, result: SignedSubmitResultDto) {
         self.in_flight.remove(digest);
-        // Never allow auto-retry of accepted, rate-limited, or uncertain submissions.
-        if matches!(
-            result.status.as_str(),
-            "mempool_accepted" | "ambiguous_timeout" | "rate_limited"
-        ) {
+        // Only permanently cache accepted submissions; rate_limited/ambiguous_timeout are
+        // manually retryable via the durable journal once Retry-After expires (R09).
+        if result.status == "mempool_accepted" {
             self.completed.insert(digest.to_string(), result);
         }
     }
@@ -1198,6 +1214,96 @@ fn load_journal_strict_or_err(data_dir: &Path) -> Result<upow_wallet::TxJournal,
         .map_err(|e| format!("transaction journal unavailable (corrupt file preserved): {e}"))
 }
 
+/// Filters out UTXOs reserved by any active/uncertain entry in the durable TxJournal (R09).
+pub fn filter_unreserved_utxos(
+    data_dir: &Path,
+    chain_id_hex: &str,
+    account_id: &str,
+    utxos: Vec<(upow_primitives::OutPoint, upow_consensus::UtxoRecord)>,
+) -> Result<Vec<(upow_primitives::OutPoint, upow_consensus::UtxoRecord)>, String> {
+    let journal = load_journal_strict_or_err(data_dir)?;
+    let reserved = journal.reserved_outpoints(chain_id_hex, account_id);
+    if reserved.is_empty() {
+        return Ok(utxos);
+    }
+    Ok(utxos
+        .into_iter()
+        .filter(|(op, _)| !reserved.contains(op))
+        .collect())
+}
+
+/// Manually retries the exact signed raw transaction persisted in the durable journal (R09).
+/// Enforces `retry_after_unix`, never re-signs, and never alters inputs/outputs/fee.
+pub async fn retry_journal_tx(
+    data_dir: &Path,
+    cfg: &ConnectionConfig,
+    approval_key: &str,
+) -> Result<SignedSubmitResultDto, String> {
+    let now = unix_now_secs();
+    let jpath = journal_path(data_dir);
+    let mut journal = upow_wallet::TxJournal::load_strict(&jpath, now)
+        .map_err(|e| format!("transaction journal unavailable (corrupt file preserved): {e}"))?;
+    let entry = journal
+        .entries
+        .iter_mut()
+        .find(|e| e.approval_key == approval_key)
+        .ok_or_else(|| "journal entry not found".to_string())?;
+    if !matches!(
+        entry.state,
+        upow_wallet::JournalTxState::UncertainBroadcast | upow_wallet::JournalTxState::Signed
+    ) {
+        return Err(format!(
+            "cannot retry transaction in state '{:?}'",
+            entry.state
+        ));
+    }
+    if let Err(rem) = entry.can_retry_at(now) {
+        return Err(format!("Retry-After active: wait {rem}s before retrying"));
+    }
+    let raw_hex = entry
+        .raw_tx_hex
+        .clone()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "exact signed transaction bytes unavailable for retry".to_string())?;
+    let tx_bytes = hex::decode(&raw_hex).map_err(|_| "stored raw_tx_hex is corrupt".to_string())?;
+    let mut reader = upow_primitives::ByteReader::new(&tx_bytes);
+    let tx = upow_primitives::Transaction::decode_from_reader(&mut reader)
+        .map_err(|e| format!("stored tx decode failed: {e}"))?;
+    if reader.remaining() != 0 {
+        return Err("trailing bytes in stored transaction".into());
+    }
+    let body_b = tx.body.encode().map_err(|e| e.to_string())?;
+    let wit_b = tx.witness.encode_for(false).map_err(|e| e.to_string())?;
+    let tid = upow_crypto::tx_id(&body_b).to_hex();
+    let wid = upow_crypto::witness_id(&body_b, &wit_b).to_hex();
+    if let Some(ref exp_tid) = entry.txid_hex {
+        if !exp_tid.eq_ignore_ascii_case(&tid) {
+            return Err("stored raw transaction does not match journal txid".into());
+        }
+    }
+    entry.retry_attempts = entry.retry_attempts.saturating_add(1);
+    entry.updated_unix = now;
+    journal
+        .save_atomic(&jpath)
+        .map_err(|e| format!("failed to persist retry attempt: {e}"))?;
+
+    let res = adapter::submit_verified_tx_bytes(cfg, tx_bytes, tid.clone(), wid).await?;
+    apply_submit_result_to_journal(data_dir, approval_key, &res);
+
+    let mut tracked = load_tracked_txs(data_dir);
+    if let Some(rec) = tracked.iter_mut().find(|r| r.txid.eq_ignore_ascii_case(&tid)) {
+        rec.status = match res.status.as_str() {
+            "mempool_accepted" => "pending".into(),
+            "ambiguous_timeout" | "rate_limited" => "ambiguous_timeout".into(),
+            _ => "rejected".into(),
+        };
+        rec.message = res.message.clone();
+        rec.can_speed_up = rec.status == "pending";
+        let _ = save_tracked_txs(data_dir, &tracked);
+    }
+    Ok(res)
+}
+
 fn make_journal_entry_from_plan(
     approval_key: String,
     account_id: &str,
@@ -1259,6 +1365,8 @@ fn make_journal_entry_from_plan(
         replaced_by_txid: None,
         last_http_status: None,
         retry_after_unix: None,
+        raw_tx_hex: None,
+        retry_attempts: 0,
     }
 }
 
@@ -1280,6 +1388,11 @@ fn apply_submit_result_to_journal(
         e.state = new_state;
         e.last_http_status = res.http_status;
         e.retry_after_unix = res.retry_after_secs.map(|s| now.saturating_add(s));
+        if new_state == upow_wallet::JournalTxState::Accepted
+            || new_state == upow_wallet::JournalTxState::Rejected
+        {
+            e.raw_tx_hex = None;
+        }
         e.last_error = if new_state == upow_wallet::JournalTxState::Accepted {
             None
         } else {
@@ -1366,7 +1479,7 @@ pub async fn sign_and_submit_bound_plan_for_account(
     let now = unix_now_secs();
     let approval_key = format!("tx-{}-{}", &tid[..tid.len().min(16)], upow_ipc::generate_ipc_token().chars().take(8).collect::<String>());
     let mut journal = load_journal_strict_or_err(data_dir)?;
-    let entry = make_journal_entry_from_plan(
+    let mut entry = make_journal_entry_from_plan(
         approval_key.clone(),
         account_id,
         plan,
@@ -1375,6 +1488,7 @@ pub async fn sign_and_submit_bound_plan_for_account(
         None,
         now,
     );
+    entry.raw_tx_hex = Some(hex::encode(&tx_bytes));
     journal
         .reserve(entry)
         .map_err(|e| format!("could not reserve inputs in durable journal: {e}"))?;
@@ -1811,18 +1925,54 @@ pub async fn reconcile_tracked_transfers(
     cfg: &ConnectionConfig,
 ) -> Result<(), String> {
     let items = load_tracked_txs(data_dir);
-    if items.is_empty() {
-        return Ok(());
+    if !items.is_empty() {
+        let current_block1 = fetch_active_header_block_id(cfg, 1).await;
+        for rec in &items {
+            let diff = is_record_from_different_branch(cfg, rec, current_block1.as_deref()).await;
+            if diff
+                || rec.branch_block1_id.is_none()
+                || rec.status == "pending"
+                || rec.status == "ambiguous_timeout"
+            {
+                let _ = check_tx_lifecycle_inner(data_dir, cfg, &rec.txid, current_block1.clone(), diff).await;
+            }
+        }
     }
-    let current_block1 = fetch_active_header_block_id(cfg, 1).await;
-    for rec in &items {
-        let diff = is_record_from_different_branch(cfg, rec, current_block1.as_deref()).await;
-        if diff
-            || rec.branch_block1_id.is_none()
-            || rec.status == "pending"
-            || rec.status == "ambiguous_timeout"
-        {
-            let _ = check_tx_lifecycle_inner(data_dir, cfg, &rec.txid, current_block1.clone(), diff).await;
+    // Reconcile durable TxJournal against updated tracked records (R09).
+    let now = unix_now_secs();
+    let jpath = journal_path(data_dir);
+    if let Ok(mut journal) = upow_wallet::TxJournal::load_strict(&jpath, now) {
+        let refreshed = load_tracked_txs(data_dir);
+        let mut confirmed: HashMap<String, (String, u64)> = HashMap::new();
+        let mut in_mempool: HashSet<String> = HashSet::new();
+        let mut detached: HashSet<String> = HashSet::new();
+        for rec in &refreshed {
+            let tl = rec.txid.to_ascii_lowercase();
+            match rec.status.as_str() {
+                "confirmed" => {
+                    if let (Some(ref bid), Some(h)) = (&rec.confirmed_block_id, rec.confirmed_height) {
+                        confirmed.insert(tl, (bid.clone(), h));
+                    }
+                }
+                "pending" => {
+                    in_mempool.insert(tl);
+                }
+                "reorg_reverted" => {
+                    detached.insert(tl);
+                }
+                _ => {}
+            }
+        }
+        let before = serde_json::to_vec(&journal).ok();
+        journal.reconcile(&confirmed, &in_mempool, &detached, now);
+        for e in &mut journal.entries {
+            if e.state.is_terminal_released() {
+                e.raw_tx_hex = None;
+            }
+        }
+        if serde_json::to_vec(&journal).ok() != before {
+            journal.prune_resolved_keeping_active(500);
+            let _ = journal.save_atomic(&jpath);
         }
     }
     Ok(())
@@ -2179,5 +2329,151 @@ mod tests {
         let reordered = reorder_wallet_accounts(dir.path(), &[locked_id.clone(), auto_id.clone()]).unwrap();
         assert_eq!(reordered.accounts[0].id, locked_id);
         assert_eq!(reordered.accounts[1].id, auto_id);
+
+        // R19: rename validation (1..=48 Unicode chars, control/BiDi rejected, inactive account preserved)
+        assert!(rename_wallet_account(dir.path(), &auto_id, "   ").is_err());
+        assert!(rename_wallet_account(dir.path(), &auto_id, &"a".repeat(49)).is_err());
+        assert!(rename_wallet_account(dir.path(), &auto_id, "Bad\u{202E}Name").is_err());
+        assert!(rename_wallet_account(dir.path(), &auto_id, "Bad\nName").is_err());
+        let max48 = "é".repeat(48);
+        let r1 = rename_wallet_account(dir.path(), &auto_id, "X").unwrap();
+        assert_eq!(r1.accounts.iter().find(|a| a.id == auto_id).unwrap().label, "X");
+        let r2 = rename_wallet_account(dir.path(), &auto_id, &max48).unwrap();
+        assert_eq!(r2.accounts.iter().find(|a| a.id == auto_id).unwrap().label, max48);
+        assert_eq!(r2.active_account_id, locked_id, "renaming inactive account must not switch active");
+        let reloaded = list_wallet_accounts(dir.path()).unwrap();
+        assert_eq!(reloaded.accounts.iter().find(|a| a.id == auto_id).unwrap().label, max48);
+    }
+
+    #[test]
+    fn r09_idempotency_guard_allows_retry_after_rate_limit_or_timeout() {
+        let mut g = SubmitIdempotencyGuard::default();
+        assert!(g.try_begin("d1").is_ok());
+        g.finish(
+            "d1",
+            SignedSubmitResultDto {
+                status: "rate_limited".into(),
+                txid: Some("aa".repeat(48)),
+                witness_id: None,
+                http_status: Some(429),
+                retry_after_secs: Some(5),
+                message: "429".into(),
+            },
+        );
+        assert!(g.try_begin("d1").is_ok(), "rate_limited must remain manually retryable");
+        g.finish(
+            "d1",
+            SignedSubmitResultDto {
+                status: "ambiguous_timeout".into(),
+                txid: Some("aa".repeat(48)),
+                witness_id: None,
+                http_status: Some(504),
+                retry_after_secs: None,
+                message: "504".into(),
+            },
+        );
+        assert!(g.try_begin("d1").is_ok(), "ambiguous_timeout must remain manually retryable");
+        g.finish(
+            "d1",
+            SignedSubmitResultDto {
+                status: "mempool_accepted".into(),
+                txid: Some("aa".repeat(48)),
+                witness_id: None,
+                http_status: Some(200),
+                retry_after_secs: None,
+                message: "ok".into(),
+            },
+        );
+        assert!(matches!(g.try_begin("d1"), Err(Some(_))), "accepted tx must stay deduplicated");
+    }
+
+    #[tokio::test]
+    async fn r09_filter_unreserved_and_retry_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let cid = upow_primitives::Hash256(upow_primitives::ACTIVE_CHAIN_ID_BYTES).to_hex();
+        let mut txid_b = [0u8; 48];
+        txid_b[47] = 9;
+        let op = upow_primitives::OutPoint {
+            txid: Hash384(txid_b),
+            output_index: 0,
+        };
+        let mut op2_b = [0u8; 48];
+        op2_b[47] = 10;
+        let op2 = upow_primitives::OutPoint {
+            txid: Hash384(op2_b),
+            output_index: 0,
+        };
+        let owner = Hash384([0x11; 48]);
+        let utxos = vec![
+            (
+                op,
+                upow_consensus::UtxoRecord {
+                    amount: 500,
+                    owner,
+                    created_height: 1,
+                    is_coinbase: false,
+                },
+            ),
+            (
+                op2,
+                upow_consensus::UtxoRecord {
+                    amount: 900,
+                    owner,
+                    created_height: 1,
+                    is_coinbase: false,
+                },
+            ),
+        ];
+        let now = unix_now_secs();
+        let mut j = upow_wallet::TxJournal::default();
+        j.reserve(upow_wallet::JournalEntry {
+            approval_key: "app-r09".into(),
+            chain_id_hex: cid.clone(),
+            account_id: "default".into(),
+            intent: "send".into(),
+            state: upow_wallet::JournalTxState::UncertainBroadcast,
+            txid_hex: Some("bb".repeat(48)),
+            reserved_inputs: vec![upow_wallet::ReservedOutpoint {
+                chain_id_hex: cid.clone(),
+                account_id: "default".into(),
+                txid_hex: op.txid.to_hex(),
+                output_index: 0,
+            }],
+            change_outpoint: None,
+            recipient_summary: "ut21...".into(),
+            amount_atomic: "500".into(),
+            fee_atomic: "1".into(),
+            burn_atomic: "0".into(),
+            created_unix: now,
+            updated_unix: now,
+            block_id_hex: None,
+            block_height: None,
+            note: None,
+            last_error: Some("rate limited".into()),
+            witness_id_hex: None,
+            replaces_txid: None,
+            replaced_by_txid: None,
+            last_http_status: Some(429),
+            retry_after_unix: Some(now + 60),
+            raw_tx_hex: Some("00".into()),
+            retry_attempts: 0,
+        })
+        .unwrap();
+        j.save_atomic(&journal_path(dir.path())).unwrap();
+
+        let filtered = filter_unreserved_utxos(dir.path(), &cid, "default", utxos).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].0, op2);
+
+        let dummy_cfg = ConnectionConfig {
+            api_addr: "127.0.0.1:1".parse().unwrap(),
+            bearer_token: None,
+            miner_ctrl_endpoint: None,
+            miner_ctrl_token: None,
+        };
+        let err = retry_journal_tx(dir.path(), &dummy_cfg, "app-r09")
+            .await
+            .unwrap_err();
+        assert!(err.contains("Retry-After active"), "unexpected err: {err}");
     }
 }

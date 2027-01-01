@@ -229,3 +229,43 @@ async fn o18_o19_stratum_pq_loopback_and_graceful_shutdown() {
 
     node.handle.shutdown().await;
 }
+
+#[test]
+fn pilot_rejects_unpayable_owner_and_retains_prior_credits() {
+    let mut pool = P2PoolEngine::new(P2PoolConfig {
+        max_payout_outputs: 2,
+        min_payout_atomic: 0,
+        ..Default::default()
+    });
+    let mut take = |n: u8| {
+        let h = synthetic_header(1, n.into());
+        pool.admit_verified_share(&h, Hash384([n; 48]), Target256::POW_LIMIT,
+            Target256([0; 32]), Target256::POW_LIMIT, 100 + u64::from(n), &synthetic_eval(&h))
+    };
+    take(1).unwrap();
+    take(2).unwrap();
+    assert!(matches!(take(3), Err(upow_node::P2PoolError::PayoutCapacity)));
+    assert_eq!(pool.stats().total_shares_accepted, 2);
+    let (paid, held) = pool.compute_template_payouts(1000, Hash384([9;48]));
+    assert!(held.is_empty());
+    assert_eq!(paid.len(), 2);
+    assert!(paid.iter().all(|p| p.amount == 500));
+    assert_eq!(pool.sampled_hashrate(105), Some(4.0));
+}
+
+#[test]
+fn cold_start_difficulty_tracks_observed_share_spacing() {
+    let target = Target256::DAA_BASE_TARGET;
+    let run = |gap| {
+        let mut pool = P2PoolEngine::new(P2PoolConfig::default());
+        for n in 1..=4 {
+            let h = synthetic_header(1, n);
+            pool.admit_verified_share(&h, Hash384([1;48]), target,
+                Target256([0; 32]), Target256::POW_LIMIT, n * gap, &synthetic_eval(&h)).unwrap();
+        }
+        pool.expected_share_target(Target256([0; 32])).0
+    };
+    assert!(run(5) < target.0);
+    assert_eq!(run(10), target.0);
+    assert!(run(20) > target.0);
+}

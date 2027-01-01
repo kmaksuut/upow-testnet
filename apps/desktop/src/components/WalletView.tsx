@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { formatAtomic } from "@upow/network-model";
+import { COINBASE_MATURITY, formatAtomic } from "@upow/network-model";
 import {
   Activity,
   AddressCard,
@@ -13,6 +13,7 @@ import {
   ConfirmDialog,
   Copy,
   Flame,
+  PaginationBar,
   Pencil,
   Pickaxe,
   Plus,
@@ -25,12 +26,14 @@ import {
   type ToastTone,
 } from "@upow/ui";
 import { callBackend } from "../lib/tauriBridge";
+import { renderReceiveAddressQrSvgPath } from "../lib/qr";
 import type {
   AccountSigningCapabilityDto,
   BalanceHistoryDto,
   ContactEntry,
   DraftSummaryDto,
   FeeTierEstimateDto,
+  JournalEntryDto,
   RbfPreviewDto,
   TrackedTransferItemDto,
   WalletAccount,
@@ -41,6 +44,8 @@ import {
   RequestSeqGuard,
   atomicDecimalToUpowInput,
   canConfirmBurnDraft,
+  canRetryJournalEntry,
+  validateAccountLabel,
   validateMultiSendRows,
 } from "../lib/walletDraftState";
 
@@ -82,6 +87,9 @@ export function WalletView({
   const [subTab, setSubTab] = useState<WalletSubTab>("history");
   const [sendMode, setSendMode] = useState<"single" | "multi">("single");
   const [range, setRange] = useState<BalanceRange>("1M");
+  const [activityFilter, setActivityFilter] = useState<"all" | "incoming" | "outgoing" | "reward" | "burn" | "pending">("all");
+  const [pageOffset, setPageOffset] = useState(0);
+  const [pageLimit, setPageLimit] = useState(25);
   const [history, setHistory] = useState<BalanceHistoryDto | null>(null);
   const [historySyncing, setHistorySyncing] = useState(false);
   const [historyError, setHistoryError] = useState<string>("");
@@ -89,6 +97,13 @@ export function WalletView({
 
   const [acctMenuOpen, setAcctMenuOpen] = useState(false);
   const [qrAccount, setQrAccount] = useState<WalletAccount | null>(null);
+  const [renameTarget, setRenameTarget] = useState<WalletAccount | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameError, setRenameError] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [journalEntries, setJournalEntries] = useState<JournalEntryDto[]>([]);
+  const [retryBusyKey, setRetryBusyKey] = useState<string | null>(null);
+  const [nowUnix, setNowUnix] = useState(() => Math.floor(Date.now() / 1000));
   const acctMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [sendTo, setSendTo] = useState("");
@@ -138,53 +153,85 @@ export function WalletView({
     setSendPass("");
   }, []);
 
-  const loadCachedHistory = useCallback(async (acct: WalletAccount, r: BalanceRange) => {
-    const seq = historySeqRef.current.next();
-    try {
-      const cached = await callBackend<BalanceHistoryDto>("read_cached_balance_history", {
-        address: acct.address,
-        accountId: acct.id,
-        range: r,
-      });
-      if (!historySeqRef.current.isCurrent(seq)) return;
-      setHistory(cached);
-      setHistoryError("");
-    } catch {
-      // Cache may be empty on first run.
-    }
-  }, []);
-
-  const syncHistoryRemote = useCallback(async (acct: WalletAccount, r: BalanceRange) => {
-    const seq = historySeqRef.current.next();
-    setHistorySyncing(true);
-    try {
-      const [h, tracked] = await Promise.all([
-        callBackend<BalanceHistoryDto>("fetch_wallet_balance_history", {
+  const loadCachedHistory = useCallback(
+    async (
+      acct: WalletAccount,
+      r: BalanceRange,
+      flt: string = activityFilter,
+      off: number = pageOffset,
+      lim: number = pageLimit
+    ) => {
+      const seq = historySeqRef.current.next();
+      try {
+        const cached = await callBackend<BalanceHistoryDto>("read_cached_balance_history", {
           address: acct.address,
           accountId: acct.id,
           range: r,
-        }),
-        callBackend<TrackedTransferItemDto[]>("list_tracked_transfers", {
-          accountId: acct.id,
-        }).catch(() => []),
-      ]);
-      if (!historySeqRef.current.isCurrent(seq)) return;
-      setHistory(h);
-      setHistoryError("");
-      const nextMap: Record<string, TrackedTransferItemDto> = {};
-      for (const t of tracked) {
-        if (t?.txid) nextMap[t.txid] = t;
+          filter: flt,
+          pageOffset: off,
+          pageLimit: lim,
+        });
+        if (!historySeqRef.current.isCurrent(seq)) return;
+        setHistory(cached);
+        setHistoryError("");
+      } catch {
+        // Cache may be empty on first run.
       }
-      setTrackedMap(nextMap);
-    } catch (e) {
-      if (!historySeqRef.current.isCurrent(seq)) return;
-      setHistoryError(String(e));
-    } finally {
-      if (historySeqRef.current.isCurrent(seq)) {
-        setHistorySyncing(false);
+    },
+    [activityFilter, pageOffset, pageLimit]
+  );
+
+  const syncHistoryRemote = useCallback(
+    async (
+      acct: WalletAccount,
+      r: BalanceRange,
+      flt: string = activityFilter,
+      off: number = pageOffset,
+      lim: number = pageLimit
+    ) => {
+      const seq = historySeqRef.current.next();
+      setHistorySyncing(true);
+      try {
+        const [h, tracked, journal] = await Promise.all([
+          callBackend<BalanceHistoryDto>("fetch_wallet_balance_history", {
+            address: acct.address,
+            accountId: acct.id,
+            range: r,
+            filter: flt,
+            pageOffset: off,
+            pageLimit: lim,
+          }),
+          callBackend<TrackedTransferItemDto[]>("list_tracked_transfers", {
+            accountId: acct.id,
+          }).catch(() => []),
+          callBackend<JournalEntryDto[]>("list_tx_journal").catch(() => []),
+        ]);
+        if (!historySeqRef.current.isCurrent(seq)) return;
+        setHistory(h);
+        setHistoryError("");
+        setJournalEntries(
+          journal.filter(
+            (j) =>
+              j.account_id === acct.id &&
+              (j.state === "uncertain_broadcast" || j.state === "signed")
+          )
+        );
+        const nextMap: Record<string, TrackedTransferItemDto> = {};
+        for (const t of tracked) {
+          if (t?.txid) nextMap[t.txid] = t;
+        }
+        setTrackedMap(nextMap);
+      } catch (e) {
+        if (!historySeqRef.current.isCurrent(seq)) return;
+        setHistoryError(String(e));
+      } finally {
+        if (historySeqRef.current.isCurrent(seq)) {
+          setHistorySyncing(false);
+        }
       }
-    }
-  }, []);
+    },
+    [activityFilter, pageOffset, pageLimit]
+  );
 
   useEffect(() => {
     if (subTab !== "send") return;
@@ -273,7 +320,8 @@ export function WalletView({
     setMaxEstimate(null);
     clearDraft();
     if (activeAcct) {
-      void loadCachedHistory(activeAcct, range);
+      setPageOffset(0);
+      void loadCachedHistory(activeAcct, range, activityFilter, 0, pageLimit);
       callBackend<AccountSigningCapabilityDto>("get_account_signing_capability", {
         accountId: activeAcct.id,
       })
@@ -296,6 +344,78 @@ export function WalletView({
     if (!activeAcct) return;
     void syncHistoryRemote(activeAcct, range);
   }, [activeAcct?.id, balance?.utxo_count, balance?.total_confirmed_atomic, tipHeight, mempoolTxCount]);
+
+  // Tick 1s timer while any journal entry has an active Retry-After countdown (R09).
+  useEffect(() => {
+    const hasCountdown = journalEntries.some((j) => (j.retry_after_unix ?? 0) > Math.floor(Date.now() / 1000));
+    if (!hasCountdown) return;
+    const t = window.setInterval(() => setNowUnix(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(t);
+  }, [journalEntries]);
+
+  // Keep QR modal aligned or closed safely if its account disappears (R19).
+  useEffect(() => {
+    if (!qrAccount) return;
+    const fresh = accounts.find((a) => a.id === qrAccount.id);
+    if (!fresh) {
+      setQrAccount(null);
+    } else if (fresh.label !== qrAccount.label || fresh.address !== qrAccount.address) {
+      setQrAccount(fresh);
+    }
+  }, [accounts, qrAccount]);
+
+  const openRename = (acct: WalletAccount) => {
+    setAcctMenuOpen(false);
+    setRenameTarget(acct);
+    setRenameDraft(acct.label);
+    setRenameError("");
+  };
+
+  const handleSaveRename = async () => {
+    if (!renameTarget || renameBusy) return;
+    const checked = validateAccountLabel(renameDraft);
+    if (!checked.ok) {
+      setRenameError(checked.error);
+      return;
+    }
+    setRenameBusy(true);
+    setRenameError("");
+    try {
+      await callBackend("rename_wallet_account", {
+        accountId: renameTarget.id,
+        newLabel: checked.value,
+      });
+      onNotify("ok", `Renamed account to "${checked.value}"`);
+      setRenameTarget(null);
+      onRefreshWallet();
+    } catch (e) {
+      setRenameError(String(e));
+    } finally {
+      setRenameBusy(false);
+    }
+  };
+
+  const handleRetryJournalTx = async (approvalKey: string) => {
+    if (!activeAcct || retryBusyKey) return;
+    setRetryBusyKey(approvalKey);
+    try {
+      const res = await callBackend<{ status: string; txid?: string; message: string }>(
+        "retry_journal_tx",
+        { approvalKey }
+      );
+      if (res.status === "mempool_accepted") {
+        onNotify("ok", `Retry accepted: ${String(res.txid ?? "").slice(0, 12)}…`);
+      } else {
+        onNotify("warn", res.message || `Retry status: ${res.status}`);
+      }
+      onRefreshWallet();
+      void syncHistoryRemote(activeAcct, range);
+    } catch (e) {
+      onNotify("bad", String(e));
+    } finally {
+      setRetryBusyKey(null);
+    }
+  };
 
   // Isolate transfer drafts per tab/mode so previews never bleed across modes.
   useEffect(() => {
@@ -659,6 +779,15 @@ export function WalletView({
               <button
                 type="button"
                 className="mm-chip-icon-btn"
+                title="Rename account"
+                aria-label="Rename account"
+                onClick={() => openRename(activeAcct)}
+              >
+                <Pencil size={13} />
+              </button>
+              <button
+                type="button"
+                className="mm-chip-icon-btn"
                 title="Copy full address"
                 aria-label="Copy full address"
                 onClick={() => copyText(activeAcct.address, "Address")}
@@ -722,6 +851,15 @@ export function WalletView({
                           </div>
                         </button>
                         <div className="mm-account-row-actions">
+                          <button
+                            type="button"
+                            className="mm-chip-icon-btn"
+                            title={`Rename ${a.label}`}
+                            aria-label={`Rename ${a.label}`}
+                            onClick={() => openRename(a)}
+                          >
+                            <Pencil size={12} />
+                          </button>
                           <button
                             type="button"
                             className="mm-chip-icon-btn"
@@ -856,7 +994,10 @@ export function WalletView({
                   txCount: p.tx_count,
                 }))}
                 range={range}
-                onRangeChange={setRange}
+                onRangeChange={(nextRange) => {
+                  setPageOffset(0);
+                  setRange(nextRange);
+                }}
                 syncing={historySyncing}
               />
 
@@ -895,11 +1036,75 @@ export function WalletView({
             </div>
 
             <div className="upow-card mm-activity-card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              {journalEntries.length > 0 && (
+                <div style={{ display: "grid", gap: 8, marginBottom: 12, padding: "10px 12px", borderRadius: 8, border: "1px solid var(--warn)", background: "var(--surface-2)" }}>
+                  <div style={{ fontSize: 12, fontWeight: 650, color: "var(--warn)" }}>
+                    Pending / Uncertain Submissions ({journalEntries.length})
+                  </div>
+                  {journalEntries.map((je) => {
+                    const retryCheck = canRetryJournalEntry(je, nowUnix);
+                    return (
+                      <div key={je.approval_key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="mono" style={{ fontSize: 11 }}>
+                            {je.txid_hex ? `${je.txid_hex.slice(0, 12)}…${je.txid_hex.slice(-6)}` : je.approval_key}
+                          </div>
+                          <div style={{ color: "var(--muted)", fontSize: 11 }}>
+                            {je.state.replace(/_/g, " ")} · {retryCheck.reason}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="upow-btn sm"
+                          disabled={!retryCheck.allowed || retryBusyKey === je.approval_key || isWatchOnly}
+                          onClick={() => void handleRetryJournalTx(je.approval_key)}
+                        >
+                          {retryBusyKey === je.approval_key
+                            ? "Retrying…"
+                            : retryCheck.waitSecs > 0
+                              ? `Retry in ${retryCheck.waitSecs}s`
+                              : "Retry Exact Tx"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
                 <span style={{ fontWeight: 600, fontSize: 14 }}>Activity</span>
                 <span style={{ fontSize: 12, color: "var(--muted)" }} className="tabular">
-                  {(history?.events ?? []).length} events · {rangeLabel}
+                  {typeof history?.total_events === "number"
+                    ? `${history.total_events.toLocaleString("en-US")} events`
+                    : `${(history?.events ?? []).length} events`}{" "}
+                  · {rangeLabel}
                 </span>
+              </div>
+              <div className="wallet-range-pills" role="tablist" aria-label="Activity filter" style={{ marginBottom: 10, flexWrap: "wrap" }}>
+                {(
+                  [
+                    ["all", "All"],
+                    ["incoming", "Received"],
+                    ["outgoing", "Sent"],
+                    ["reward", "Mining"],
+                    ["burn", "Burns"],
+                    ["pending", "Pending"],
+                  ] as const
+                ).map(([fid, flabel]) => (
+                  <button
+                    key={fid}
+                    type="button"
+                    role="tab"
+                    aria-selected={activityFilter === fid}
+                    className={`wallet-range-btn${activityFilter === fid ? " active" : ""}`}
+                    onClick={() => {
+                      setActivityFilter(fid);
+                      setPageOffset(0);
+                      if (activeAcct) void loadCachedHistory(activeAcct, range, fid, 0, pageLimit);
+                    }}
+                  >
+                    {flabel}
+                  </button>
+                ))}
               </div>
               {(history?.events ?? []).length === 0 ? (
                 <div style={{ color: "var(--muted)", fontSize: 13, padding: "28px 0", textAlign: "center" }}>
@@ -920,6 +1125,11 @@ export function WalletView({
                             : isNeg
                               ? "out"
                               : "in";
+                    const tip = tipHeight && /^[0-9]+$/.test(tipHeight) ? BigInt(tipHeight) : null;
+                    const included = ev.confirmed && Number.isSafeInteger(ev.block_height) && ev.block_height > 0
+                      ? BigInt(ev.block_height) : null;
+                    const confirmations = included !== null && tip !== null && tip >= included
+                      ? (tip - included + 1n).toLocaleString("en-US") : null;
                     const IconComp =
                       ev.kind === "reward"
                         ? Pickaxe
@@ -951,7 +1161,13 @@ export function WalletView({
                         <div className="mm-tx-meta">
                           <div className="mm-tx-title">
                             <span>{label}</span>
-                            {!ev.confirmed && <StatusBadge tone="warn">Mempool</StatusBadge>}
+                            {!ev.confirmed ? <StatusBadge tone="warn">Pending</StatusBadge>
+                              : included !== null && tip !== null && tip < included
+                                ? <StatusBadge tone="warn">Syncing</StatusBadge>
+                                : <StatusBadge tone="ok">Confirmed{confirmations && " (" + confirmations + ")"}</StatusBadge>}
+                            {included !== null && ev.kind === "reward" && (
+                              <small>Earliest spend block #{(included + COINBASE_MATURITY).toLocaleString("en-US")}</small>
+                            )}
                             {!ev.confirmed && trackedMap[ev.txid]?.can_speed_up && !isWatchOnly && (
                               <button
                                 type="button"
@@ -993,6 +1209,36 @@ export function WalletView({
                   })}
                 </div>
               )}
+              <PaginationBar
+                label="Wallet activity"
+                offset={pageOffset}
+                limit={pageLimit}
+                itemCount={(history?.events ?? []).length}
+                total={typeof history?.total_events === "number" ? history.total_events : null}
+                hasPrev={pageOffset > 0}
+                hasNext={
+                  history?.has_more === true ||
+                  (typeof history?.total_events === "number" &&
+                    pageOffset + pageLimit < history.total_events)
+                }
+                pageSizeOptions={[10, 25, 50, 100]}
+                busy={historySyncing}
+                partialNote={
+                  history?.backfill_incomplete
+                    ? `Indexed from block #${(history.oldest_cached_height ?? 0).toLocaleString("en-US")}+`
+                    : undefined
+                }
+                onPageChange={(nextOff) => {
+                  setPageOffset(nextOff);
+                  if (activeAcct) void loadCachedHistory(activeAcct, range, activityFilter, nextOff, pageLimit);
+                }}
+                onPageSizeChange={(nextLimit) => {
+                  const nextOff = Math.floor(pageOffset / nextLimit) * nextLimit;
+                  setPageLimit(nextLimit);
+                  setPageOffset(nextOff);
+                  if (activeAcct) void loadCachedHistory(activeAcct, range, activityFilter, nextOff, nextLimit);
+                }}
+              />
             </div>
           </div>
         </div>
@@ -1115,13 +1361,14 @@ export function WalletView({
                 </div>
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 8, flexWrap: "wrap" }}>
-                    <span className="upow-label" style={{ margin: 0 }}>Fee Priority (Strict RBF-ready)</span>
+                    <span className="upow-label" style={{ margin: 0 }}>Fee priority</span>
                     {feeTiers && (
                       <span style={{ fontSize: 11.5, color: "var(--muted)" }} className="tabular">
                         Mempool {feeTiers.occupancy_pct}% full
                       </span>
                     )}
                   </div>
+                  <small>Estimates depend on transaction size. A higher fee can improve priority but cannot guarantee the next block. Check the final fee before signing.</small>
                   <div className="wallet-range-pills" role="radiogroup" aria-label="Fee priority">
                     {(
                       [
@@ -1454,47 +1701,148 @@ export function WalletView({
         </div>
       )}
 
-      {/* Compact Receive QR Modal (opened from Account switcher or inline QR button) */}
-      {qrAccount && (
+      {/* Compact Receive QR Modal (real local offline SVG QR, ISO 18004 quiet zone = 4) (R19) */}
+      {qrAccount && (() => {
+        const qr = renderReceiveAddressQrSvgPath(qrAccount.address);
+        return (
+          <div
+            className="mm-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${qrAccount.label} receive QR code`}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setQrAccount(null);
+            }}
+          >
+            <div className="upow-card mm-qr-modal" style={{ display: "grid", gap: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  <QrCode size={16} style={{ color: "var(--accent-strong)", flex: "none" }} />
+                  <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {qrAccount.label}
+                  </strong>
+                  <StatusBadge tone="accent">UPOW-TESTNET-2</StatusBadge>
+                </div>
+                <button
+                  type="button"
+                  className="mm-chip-icon-btn"
+                  aria-label="Close QR dialog"
+                  onClick={() => setQrAccount(null)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div style={{ display: "flex", justifyContent: "center", padding: 12, background: "#ffffff", borderRadius: 10 }}>
+                {qr ? (
+                  <svg
+                    role="img"
+                    aria-label={`QR code for ${qrAccount.address}`}
+                    width={224}
+                    height={224}
+                    viewBox={`0 0 ${qr.size} ${qr.size}`}
+                    shapeRendering="crispEdges"
+                    style={{ display: "block", maxWidth: "100%", height: "auto", background: "#ffffff" }}
+                  >
+                    <rect width={qr.size} height={qr.size} fill="#ffffff" />
+                    <path d={qr.path} fill="#000000" />
+                  </svg>
+                ) : (
+                  <div style={{ color: "#991b1b", fontSize: 12.5, padding: 16, textAlign: "center" }}>
+                    Cannot encode QR: invalid canonical ut21 testnet address.
+                  </div>
+                )}
+              </div>
+              <AddressCard address={qrAccount.address} label="Full Canonical UPOW-TESTNET-2 Receive Address" />
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  className="upow-btn primary"
+                  onClick={() => copyText(qrAccount.address, "Receive address")}
+                >
+                  <Copy size={14} />
+                  Copy Address
+                </button>
+                <button type="button" className="upow-btn ghost" onClick={() => setQrAccount(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Inline Rename Account Modal (R19) */}
+      {renameTarget && (
         <div
           className="mm-modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label={`${qrAccount.label} receive QR code`}
+          aria-labelledby="rename-acct-title"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setQrAccount(null);
+            if (e.target === e.currentTarget && !renameBusy) setRenameTarget(null);
           }}
         >
-          <div className="upow-card mm-qr-modal">
+          <form
+            className="upow-card mm-qr-modal"
+            style={{ display: "grid", gap: 12 }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveRename();
+            }}
+          >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <QrCode size={16} style={{ color: "var(--accent-strong)" }} />
-                <strong>{qrAccount.label}</strong>
-              </div>
+              <strong id="rename-acct-title">Rename Account</strong>
               <button
                 type="button"
                 className="mm-chip-icon-btn"
-                aria-label="Close QR dialog"
-                onClick={() => setQrAccount(null)}
+                aria-label="Close rename dialog"
+                disabled={renameBusy}
+                onClick={() => setRenameTarget(null)}
               >
                 <X size={14} />
               </button>
             </div>
-            <AddressCard address={qrAccount.address} label="Public UPOW-TESTNET-2 Receive Address" />
+            <div className="mono" style={{ fontSize: 11, color: "var(--muted)", overflowWrap: "anywhere" }}>
+              {renameTarget.address}
+            </div>
+            <div>
+              <label className="upow-label" htmlFor="rename-acct-input">
+                Account Label (1–48 characters)
+              </label>
+              <input
+                id="rename-acct-input"
+                autoFocus
+                className="upow-input"
+                value={renameDraft}
+                maxLength={64}
+                onChange={(e) => {
+                  setRenameDraft(e.target.value);
+                  setRenameError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !renameBusy) setRenameTarget(null);
+                }}
+              />
+              {renameError && (
+                <div role="alert" style={{ color: "var(--bad)", fontSize: 12, marginTop: 6 }}>
+                  {renameError}
+                </div>
+              )}
+            </div>
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button
                 type="button"
-                className="upow-btn primary"
-                onClick={() => copyText(qrAccount.address, "Receive address")}
+                className="upow-btn ghost"
+                disabled={renameBusy}
+                onClick={() => setRenameTarget(null)}
               >
-                <Copy size={14} />
-                Copy Address
+                Cancel
               </button>
-              <button type="button" className="upow-btn ghost" onClick={() => setQrAccount(null)}>
-                Done
+              <button type="submit" className="upow-btn primary" disabled={renameBusy}>
+                {renameBusy ? "Saving…" : "Save"}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
 

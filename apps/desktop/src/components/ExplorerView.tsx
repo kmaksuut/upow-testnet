@@ -13,6 +13,7 @@ import {
   Hash,
   Layers,
   MetricCard,
+  PaginationBar,
   Pickaxe,
   Search,
   StatusBadge,
@@ -91,8 +92,22 @@ export function ExplorerView({
   const [selectedAddr, setSelectedAddr] = useState<string | null>(null);
   const [addrBalance, setAddrBalance] = useState<WalletBalanceDto | null>(null);
   const [addrActivity, setAddrActivity] = useState<AddressActivityRow[]>([]);
+  const [addrActivityOffset, setAddrActivityOffset] = useState(0);
+  const [addrActivityDirection, setAddrActivityDirection] = useState<"all" | "incoming" | "outgoing" | "reward">("all");
+  const [addrActivityNextOffset, setAddrActivityNextOffset] = useState<number | null>(null);
   const [addrLoading, setAddrLoading] = useState(false);
   const [addrErr, setAddrErr] = useState("");
+
+  const [blocksOffset, setBlocksOffset] = useState(0);
+  const [blocksLimit, setBlocksLimit] = useState(25);
+  const [txsOffset, setTxsOffset] = useState(0);
+  const [txsLimit, setTxsLimit] = useState(25);
+  const [blockTxOffset, setBlockTxOffset] = useState(0);
+  const [blockTxLimit, setBlockTxLimit] = useState(25);
+  const [addrsOffset, setAddrsOffset] = useState(0);
+  const [addrsLimit, setAddrsLimit] = useState(25);
+  const [mempoolOffset, setMempoolOffset] = useState(0);
+  const [mempoolLimit, setMempoolLimit] = useState(25);
 
   const [recentTxs, setRecentTxs] = useState<IndexedTxRow[]>([]);
   const [recentTxsLoading, setRecentTxsLoading] = useState(false);
@@ -118,6 +133,7 @@ export function ExplorerView({
         }
         const det = await callBackend<BlockDetailDto>("fetch_chain_block_detail", { blockId });
         setSelectedBlock(det);
+        setBlockTxOffset(0);
         setSelectedTx(null);
         setTxStatusLookup(null);
         setSelectedAddr(null);
@@ -127,6 +143,30 @@ export function ExplorerView({
       }
     },
     [onNotify]
+  );
+
+  const loadAddressActivity = useCallback(
+    async (addr: string, direction: "all" | "incoming" | "outgoing" | "reward", offset: number) => {
+      setAddrLoading(true);
+      setAddrErr("");
+      try {
+        const act = await callBackend<{ activity?: AddressActivityRow[]; next_offset?: number | null }>(
+          "fetch_wallet_activity",
+          {
+            address: addr,
+            direction,
+            offset,
+          }
+        );
+        setAddrActivity(Array.isArray(act?.activity) ? act.activity : []);
+        setAddrActivityNextOffset(typeof act?.next_offset === "number" ? act.next_offset : null);
+      } catch (e) {
+        setAddrErr(String(e));
+      } finally {
+        setAddrLoading(false);
+      }
+    },
+    []
   );
 
   const inspectAddress = useCallback(
@@ -143,18 +183,22 @@ export function ExplorerView({
       setAddrLoading(true);
       setAddrBalance(null);
       setAddrActivity([]);
+      setAddrActivityDirection("all");
+      setAddrActivityOffset(0);
+      setAddrActivityNextOffset(null);
       setTab("addresses");
       try {
         const [bal, act] = await Promise.all([
           callBackend<WalletBalanceDto>("fetch_wallet_balance", { address: clean }),
-          callBackend<{ activity?: AddressActivityRow[] }>("fetch_wallet_activity", {
+          callBackend<{ activity?: AddressActivityRow[]; next_offset?: number | null }>("fetch_wallet_activity", {
             address: clean,
             direction: "all",
             offset: 0,
-          }).catch(() => ({ activity: [] })),
+          }).catch(() => ({ activity: [], next_offset: null })),
         ]);
         setAddrBalance(bal);
         setAddrActivity(Array.isArray(act?.activity) ? act.activity : []);
+        setAddrActivityNextOffset(typeof act?.next_offset === "number" ? act.next_offset : null);
       } catch (e) {
         setAddrErr(String(e));
       } finally {
@@ -217,6 +261,7 @@ export function ExplorerView({
       try {
         const det = await callBackend<BlockDetailDto>("fetch_chain_block_detail", { blockId: q });
         setSelectedBlock(det);
+        setBlockTxOffset(0);
         setSelectedTx(null);
         setTxStatusLookup(null);
         setSelectedAddr(null);
@@ -275,11 +320,11 @@ export function ExplorerView({
 
   useEffect(() => {
     if (tab === "mempool") {
-      callBackend<MempoolTxsPageDto>("fetch_mempool_txs", { offset: 0, limit: 25 })
+      callBackend<MempoolTxsPageDto>("fetch_mempool_txs", { offset: mempoolOffset, limit: mempoolLimit })
         .then(setMempool)
-        .catch(() => setMempool({ total: 0, offset: 0, limit: 25, items: [] }));
+        .catch(() => setMempool({ total: 0, offset: mempoolOffset, limit: mempoolLimit, items: [] }));
     }
-  }, [tab]);
+  }, [tab, mempoolOffset, mempoolLimit]);
 
   const filteredBlocks = useMemo(() => {
     const fq = searchText.trim().toLowerCase();
@@ -531,7 +576,7 @@ export function ExplorerView({
                     </tr>
                   </thead>
                   <tbody>
-                    {(selectedBlock.transactions ?? []).map((tx) => (
+                    {(selectedBlock.transactions ?? []).slice(blockTxOffset, blockTxOffset + blockTxLimit).map((tx) => (
                       <tr key={tx.txid}>
                         <td><TxLink txid={tx.txid} /></td>
                         <td>
@@ -550,6 +595,21 @@ export function ExplorerView({
                   </tbody>
                 </table>
               </div>
+              <PaginationBar
+                label="Block transactions"
+                offset={blockTxOffset}
+                limit={blockTxLimit}
+                itemCount={(selectedBlock.transactions ?? []).slice(blockTxOffset, blockTxOffset + blockTxLimit).length}
+                total={(selectedBlock.transactions ?? []).length}
+                hasPrev={blockTxOffset > 0}
+                hasNext={blockTxOffset + blockTxLimit < (selectedBlock.transactions ?? []).length}
+                pageSizeOptions={[10, 25, 50, 100]}
+                onPageChange={setBlockTxOffset}
+                onPageSizeChange={(nextLimit) => {
+                  setBlockTxOffset(Math.floor(blockTxOffset / nextLimit) * nextLimit);
+                  setBlockTxLimit(nextLimit);
+                }}
+              />
             </div>
           )}
 
@@ -566,7 +626,7 @@ export function ExplorerView({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredBlocks.map((b) => (
+                  {filteredBlocks.slice(blocksOffset, blocksOffset + blocksLimit).map((b) => (
                     <tr key={b.block_id}>
                       <td className="tabular">
                         <button
@@ -588,6 +648,21 @@ export function ExplorerView({
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              label="Canonical blocks"
+              offset={blocksOffset}
+              limit={blocksLimit}
+              itemCount={filteredBlocks.slice(blocksOffset, blocksOffset + blocksLimit).length}
+              total={filteredBlocks.length}
+              hasPrev={blocksOffset > 0}
+              hasNext={blocksOffset + blocksLimit < filteredBlocks.length}
+              pageSizeOptions={[10, 25, 50]}
+              onPageChange={setBlocksOffset}
+              onPageSizeChange={(nextLimit) => {
+                setBlocksOffset(Math.floor(blocksOffset / nextLimit) * nextLimit);
+                setBlocksLimit(nextLimit);
+              }}
+            />
           </div>
         </div>
       )}
@@ -726,7 +801,7 @@ export function ExplorerView({
                     </tr>
                   </thead>
                   <tbody>
-                    {recentTxs.map((r) => (
+                    {recentTxs.slice(txsOffset, txsOffset + txsLimit).map((r) => (
                       <tr key={r.tx.txid}>
                         <td><TxLink txid={r.tx.txid} /></td>
                         <td className="tabular">
@@ -748,6 +823,21 @@ export function ExplorerView({
                 </table>
               </div>
             )}
+            <PaginationBar
+              label="Recent transactions"
+              offset={txsOffset}
+              limit={txsLimit}
+              itemCount={recentTxs.slice(txsOffset, txsOffset + txsLimit).length}
+              total={recentTxs.length}
+              hasPrev={txsOffset > 0}
+              hasNext={txsOffset + txsLimit < recentTxs.length}
+              pageSizeOptions={[10, 25, 50, 100]}
+              onPageChange={setTxsOffset}
+              onPageSizeChange={(nextLimit) => {
+                setTxsOffset(Math.floor(txsOffset / nextLimit) * nextLimit);
+                setTxsLimit(nextLimit);
+              }}
+            />
           </div>
         </div>
       )}
@@ -786,7 +876,27 @@ export function ExplorerView({
               )}
 
               <div>
-                <strong style={{ fontSize: 13.5, display: "block", marginBottom: 8 }}>Account Transactions</strong>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                  <strong style={{ fontSize: 13.5 }}>Account Transactions</strong>
+                  <div className="wallet-range-pills" role="tablist" aria-label="Activity direction">
+                    {(["all", "incoming", "outgoing", "reward"] as const).map((dir) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        role="tab"
+                        aria-selected={addrActivityDirection === dir}
+                        className={`wallet-range-btn${addrActivityDirection === dir ? " active" : ""}`}
+                        onClick={() => {
+                          setAddrActivityDirection(dir);
+                          setAddrActivityOffset(0);
+                          void loadAddressActivity(selectedAddr, dir, 0);
+                        }}
+                      >
+                        {dir === "all" ? "All" : dir === "incoming" ? "In" : dir === "outgoing" ? "Out" : "Rewards"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 {addrActivity.length === 0 ? (
                   <div style={{ fontSize: 13, color: "var(--muted)" }}>
                     {addrLoading ? "Fetching account activity…" : "No indexed transactions returned for this address."}
@@ -846,6 +956,21 @@ export function ExplorerView({
                     </table>
                   </div>
                 )}
+                <PaginationBar
+                  label="Account activity"
+                  offset={addrActivityOffset}
+                  limit={50}
+                  itemCount={addrActivity.length}
+                  total={null}
+                  hasPrev={addrActivityOffset > 0}
+                  hasNext={addrActivityNextOffset !== null}
+                  busy={addrLoading}
+                  partialNote="Cursor-paged from node owner activity."
+                  onPageChange={(nextOff) => {
+                    setAddrActivityOffset(nextOff);
+                    if (selectedAddr) void loadAddressActivity(selectedAddr, addrActivityDirection, nextOff);
+                  }}
+                />
               </div>
             </div>
           )}
@@ -889,7 +1014,7 @@ export function ExplorerView({
                     </tr>
                   </thead>
                   <tbody>
-                    {activeAddresses.map((a) => (
+                    {activeAddresses.slice(addrsOffset, addrsOffset + addrsLimit).map((a) => (
                       <tr key={a.address}>
                         <td><AddrLink address={a.address} /></td>
                         <td className="tabular">{a.txs}</td>
@@ -905,6 +1030,21 @@ export function ExplorerView({
                 </table>
               </div>
             )}
+            <PaginationBar
+              label="Active addresses"
+              offset={addrsOffset}
+              limit={addrsLimit}
+              itemCount={activeAddresses.slice(addrsOffset, addrsOffset + addrsLimit).length}
+              total={activeAddresses.length}
+              hasPrev={addrsOffset > 0}
+              hasNext={addrsOffset + addrsLimit < activeAddresses.length}
+              pageSizeOptions={[10, 25, 50]}
+              onPageChange={setAddrsOffset}
+              onPageSizeChange={(nextLimit) => {
+                setAddrsOffset(Math.floor(addrsOffset / nextLimit) * nextLimit);
+                setAddrsLimit(nextLimit);
+              }}
+            />
           </div>
         </div>
       )}
@@ -944,6 +1084,23 @@ export function ExplorerView({
                 </tbody>
               </table>
             </div>
+          )}
+          {mempool && (
+            <PaginationBar
+              label="Mempool transactions"
+              offset={mempoolOffset}
+              limit={mempoolLimit}
+              itemCount={(mempool.items ?? []).length}
+              total={mempool.total}
+              hasPrev={mempoolOffset > 0}
+              hasNext={mempoolOffset + mempoolLimit < mempool.total}
+              pageSizeOptions={[10, 25, 50]}
+              onPageChange={setMempoolOffset}
+              onPageSizeChange={(nextLimit) => {
+                setMempoolOffset(Math.floor(mempoolOffset / nextLimit) * nextLimit);
+                setMempoolLimit(nextLimit);
+              }}
+            />
           )}
         </div>
       )}

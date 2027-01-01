@@ -280,7 +280,7 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeEvalRemoteWor
 ) -> JString {
     let jj = jstring_to_rust(env, job_json);
     let mn = max_nonces.clamp(1, 32) as u64;
-    let duty = cpu_duty_pct.clamp(10, 85) as u8;
+    let duty = cpu_duty_pct.clamp(10, 100) as u8;
     let out = run_jni_safe(|| {
         crate::remote_miner::eval_remote_job_slice(&jj, mn, duty).unwrap_or_else(|e| json_err(&e))
     });
@@ -300,10 +300,39 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeEvalRemoteWor
 ) -> JString {
     let jj = jstring_to_rust(env, job_json);
     let mn = max_nonces.clamp(1, 32) as u64;
-    let duty = cpu_duty_pct.clamp(10, 85) as u8;
+    let duty = cpu_duty_pct.clamp(10, 100) as u8;
     let out = run_jni_safe(|| {
         crate::remote_miner::eval_remote_job_slice_with_gen(&jj, mn, duty, session_gen as u64)
             .unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeEvalRemoteWorkSliceWithGenSlot(
+    env: JniEnvPtr,
+    _cls: JObject,
+    job_json: JString,
+    max_nonces: JInt,
+    cpu_duty_pct: JInt,
+    session_gen: JLong,
+    worker_slot: JInt,
+) -> JString {
+    let jj = jstring_to_rust(env, job_json);
+    let mn = max_nonces.clamp(1, 32) as u64;
+    let duty = cpu_duty_pct.clamp(10, 100) as u8;
+    let slot = worker_slot.max(0) as usize;
+    let out = run_jni_safe(|| {
+        crate::remote_miner::eval_remote_job_slice_with_gen_slot(
+            &jj,
+            mn,
+            duty,
+            session_gen as u64,
+            slot,
+        )
+        .unwrap_or_else(|e| json_err(&e))
     });
     rust_to_jstring(env, &out)
 }
@@ -531,6 +560,34 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeVerifyRelease
             &raw, &sig, &roots, &floor, &net, &ch, &plat, &origin, now, &cur,
         )
         .unwrap_or_else(|e| json_err(&e))
+    });
+    rust_to_jstring(env, &out)
+}
+
+/// # Safety
+/// Called by JNI with valid environment and string references.
+#[no_mangle]
+pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativePoolControl(
+    env: JniEnvPtr,
+    _cls: JObject,
+    request: JString,
+) -> JString {
+    let input = jstring_to_rust(env, request);
+    let out = run_jni_safe(|| {
+        let Ok(req) = serde_json::from_str::<serde_json::Value>(&input) else {
+            return json_err("Invalid pool request");
+        };
+        let field = |key: &str| req[key].as_str().unwrap_or_default();
+        match field("action") {
+            "start" => crate::pool_session::start(
+                field("server"), field("pin"), field("payout"),
+                req["threads"].as_u64().unwrap_or(0).try_into().unwrap_or(0),
+                req["duty"].as_u64().unwrap_or(0).try_into().unwrap_or(0),
+            ).map(|v| v.to_string()).unwrap_or_else(|e| json_err(&e)),
+            "status" => crate::pool_session::status(false).to_string(),
+            "stop" => crate::pool_session::status(true).to_string(),
+            _ => json_err("Unknown pool action"),
+        }
     });
     rust_to_jstring(env, &out)
 }

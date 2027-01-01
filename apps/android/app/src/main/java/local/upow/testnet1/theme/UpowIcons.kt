@@ -61,12 +61,36 @@ object UpowIcons {
 
     val Settings: ImageVector by lazy {
         vec("Settings") {
-            path(stroke = stroke, strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
-                moveTo(12f, 15.5f); arcTo(3.5f, 3.5f, 0f, true, true, 12f, 8.5f); arcTo(3.5f, 3.5f, 0f, true, true, 12f, 15.5f)
-                moveTo(12f, 2.5f); lineTo(12f, 5f); moveTo(12f, 19f); lineTo(12f, 21.5f)
-                moveTo(2.5f, 12f); lineTo(5f, 12f); moveTo(19f, 12f); lineTo(21.5f, 12f)
-                moveTo(5.3f, 5.3f); lineTo(7.1f, 7.1f); moveTo(16.9f, 16.9f); lineTo(18.7f, 18.7f)
-                moveTo(18.7f, 5.3f); lineTo(16.9f, 7.1f); moveTo(7.1f, 16.9f); lineTo(5.3f, 18.7f)
+            // Toothed gear outline with central opening (R22)
+            path(stroke = stroke, strokeLineWidth = 1.85f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 15.2f)
+                arcTo(3.2f, 3.2f, 0f, true, true, 12f, 8.8f)
+                arcTo(3.2f, 3.2f, 0f, true, true, 12f, 15.2f)
+                moveTo(19.4f, 15f)
+                lineTo(20.9f, 16.2f)
+                lineTo(19.2f, 19.2f)
+                lineTo(17.3f, 18.6f)
+                lineTo(15.6f, 19.6f)
+                lineTo(15.2f, 21.5f)
+                lineTo(8.8f, 21.5f)
+                lineTo(8.4f, 19.6f)
+                lineTo(6.7f, 18.6f)
+                lineTo(4.8f, 19.2f)
+                lineTo(3.1f, 16.2f)
+                lineTo(4.6f, 15f)
+                lineTo(4.6f, 13f)
+                lineTo(3.1f, 11.8f)
+                lineTo(4.8f, 8.8f)
+                lineTo(6.7f, 9.4f)
+                lineTo(8.4f, 8.4f)
+                lineTo(8.8f, 6.5f)
+                lineTo(15.2f, 6.5f)
+                lineTo(15.6f, 8.4f)
+                lineTo(17.3f, 9.4f)
+                lineTo(19.2f, 8.8f)
+                lineTo(20.9f, 11.8f)
+                lineTo(19.4f, 13f)
+                close()
             }
         }
     }

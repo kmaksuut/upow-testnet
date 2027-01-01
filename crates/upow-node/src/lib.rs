@@ -11,7 +11,7 @@ pub mod stratum;
 pub mod sync;
 
 pub use mining::{start_miner_ipc_server, RunningMinerIpc};
-pub use upow_net::{IdentityError, NodeIdentity};
+pub use upow_net::{IdentityError, NodeIdentity, PeerAuthPolicy, PeerId};
 pub use p2pool::{P2PoolConfig, P2PoolEngine, P2PoolError, P2PoolStats, ShareAdmitResult, ShareRecord};
 pub use stratum::{
     run_stratum_miner, scale_target, start_stratum_server, RunningStratumServer,

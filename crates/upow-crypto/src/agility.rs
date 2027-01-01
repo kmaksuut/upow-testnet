@@ -232,6 +232,9 @@ pub struct ReleaseFloorEntry {
     pub release_sequence: u64,
     pub version: String,
     pub updated_at_unix: u64,
+    /// Optional SHA-384 digest of the verified manifest bytes for same-sequence identity conflict detection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_sha384_hex: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

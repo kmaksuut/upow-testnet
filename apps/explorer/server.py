@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import seo
+import pools
 HEX_ID = re.compile(r"[0-9a-f]{96}")
 BASE32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32M = 0x2BC830A3
@@ -88,11 +89,16 @@ SAFE_STORAGE_ALLOWLIST = (
     "db_file_bytes",
     "wal_file_bytes",
     "shm_file_bytes",
+    "sqlite_files_bytes",
     "spool_bytes",
+    "spool_bytes_measured",
+    "total_storage_bytes",
     "utxo_count",
     "canonical_chain_bytes",
     "archive_storage_bytes",
     "pruned_storage_bytes",
+    "effective_retention_mode",
+    "measured_at_unix",
     "block_count",
     "header_count",
     "pruned_block_count",
@@ -104,7 +110,9 @@ SAFE_STORAGE_ALLOWLIST = (
 
 def is_valid_spa_route(path: str) -> str | None:
     """Return canonical route string for valid SPA HTML routes, or None for genuine 404s."""
-    if path in ("/", "/mine/", "/guide", "/whitepaper", "/legal"):
+    if path.startswith("/pools/"):
+        return path if pools.SLUG.fullmatch(path[7:]) and pools.response(path[7:])[0] == 200 else None
+    if path in ("/", "/mine/", "/pools", "/guide", "/whitepaper", "/legal"):
         return path
     if path == "/explorer/":
         return "/explorer"
@@ -705,7 +713,8 @@ class Explorer:
         q = query.get("q", [""])[0].strip().lower()
         if path == "/api/mempool":
             offset = max(0, int(query.get("offset", ["0"])[0]))
-            return self.mempool_page(source, filename, offset)
+            limit = max(1, min(ADDRESS_PAGE_MAX, int(query.get("limit", [str(MEMPOOL_PAGE_SIZE)])[0])))
+            return self.mempool_page(source, filename, offset, limit)
         pending_pool, pending = self.mempools[source].read() if path == "/api/search" and HEX_ID.fullmatch(q) else ({}, {})
         live = api_get(port, "/v1/status") if path == "/api/dashboard" else {}
         if live and live.get("network") not in (None, NETWORK_NAME):
@@ -725,22 +734,45 @@ class Explorer:
             if path == "/api/dashboard":
                 return self.dashboard(db, index, source, live, peer_live, pool, storage)
             if path == "/api/blocks":
-                before = int(query.get("before", [str(tip+1)])[0])
-                return [block_view(row, index) for row in recent_headers(db, 30, max(0, min(before, tip+1)))]
+                if query.get("paged", ["0"])[0] == "1":
+                    at_h_raw = query.get("at_height", [str(tip)])[0]
+                    snap_h = max(0, min(int(at_h_raw), tip))
+                    offset = max(0, int(query.get("offset", ["0"])[0]))
+                    limit = max(1, min(ADDRESS_PAGE_MAX, int(query.get("limit", [str(ADDRESS_PAGE_DEFAULT)])[0])))
+                    total_blocks = snap_h + 1
+                    before_h = max(0, snap_h + 1 - offset)
+                    rows = [block_view(row, index) for row in recent_headers(db, limit, before_h)] if offset < total_blocks else []
+                    snap_bid = index.blocks[snap_h][0].hex() if 0 <= snap_h < len(index.blocks) else ""
+                    return {
+                        "snapshot_height": snap_h,
+                        "snapshot_block_id": snap_bid,
+                        "total_blocks": total_blocks,
+                        "offset": offset,
+                        "limit": limit,
+                        "rows": rows,
+                        "previous_offset": max(0, offset - limit) if offset > 0 else None,
+                        "next_offset": offset + limit if offset + limit < total_blocks else None,
+                    }
+                before = int(query.get("before", [str(tip + 1)])[0])
+                limit = max(1, min(ADDRESS_PAGE_MAX, int(query.get("limit", ["30"])[0])))
+                return [block_view(row, index) for row in recent_headers(db, limit, max(0, min(before, tip + 1)))]
+            if path == "/api/transactions":
+                return self.transactions_page(index, tip, query)
             if path == "/api/addresses":
                 return self.addresses_ranking(db, index, tip, query, q)
             if path != "/api/search":
                 return None
             offset = max(0, min(int(query.get("offset", ["0"])[0]), 1_000_000))
+            detail_limit = max(1, min(ADDRESS_PAGE_MAX, int(query.get("limit", ["50"])[0])))
             if q.isdecimal() and len(q) <= 15 and int(q) <= tip:
-                return self.block_detail(db, index, int(q), tip, offset)
+                return self.block_detail(db, index, int(q), tip, offset, detail_limit)
             if HEX_ID.fullmatch(q):
                 hit = index.txs.get(q)
                 if hit:
                     return {"type": "transaction", **tx_view(hit, tip, index)}
                 active = db.execute("SELECT height FROM active_chain WHERE block_id=?", (bytes.fromhex(q),)).fetchone()
                 if active:
-                    return self.block_detail(db, index, active[0], tip, offset)
+                    return self.block_detail(db, index, active[0], tip, offset, detail_limit)
                 if q in pending and pending_pool.get("tip_id") == index.blocks[tip][0].hex():
                     return {"type": "pending_transaction", "source": source, **pending[q]}
                 return None
@@ -758,14 +790,62 @@ class Explorer:
                 direction = query.get("direction", ["all"])[0]
                 if direction not in {"all", "incoming", "outgoing", "reward"}:
                     raise ValueError("Unknown transaction direction.")
-                filtered = (item for item in owner_activity(index, owner) if direction == "all" or item["kind"] == direction)
-                latest = list(islice(filtered, offset, offset + 51))
+                all_filtered = [item for item in owner_activity(index, owner) if direction == "all" or item["kind"] == direction]
+                total_activity = len(all_filtered)
+                page = all_filtered[offset : offset + detail_limit]
                 return {"type": "address", "address": q_addr, "total_atomic": str(total),
                         "spendable_atomic": str(total - immature), "immature_atomic": str(immature),
-                        "utxos": len(rows), "history_count": len(activity), "seen_on_chain": bool(activity or rows),
+                        "utxos": len(rows), "history_count": len(activity), "total_activity": total_activity,
+                        "offset": offset, "limit": detail_limit, "seen_on_chain": bool(activity or rows),
                         "tip_height": tip, "tip_id": index.blocks[tip][0].hex(), "history_complete": index.missing_bodies == 0,
-                        "next_offset": offset + 50 if len(latest) > 50 else None, "activity": latest[:50]}
+                        "previous_offset": max(0, offset - detail_limit) if offset > 0 else None,
+                        "next_offset": offset + detail_limit if offset + detail_limit < total_activity else None,
+                        "activity": page}
             return None
+
+    def transactions_page(self, index, tip, query):
+        """Paginated canonical transactions pinned to a snapshot height (R13)."""
+        kind = query.get("kind", ["all"])[0]
+        if kind not in {"all", "transfer", "burn", "reward"}:
+            raise ValueError("Unknown transaction kind.")
+        at_h_raw = query.get("at_height", [str(tip)])[0]
+        snap_h = max(0, min(int(at_h_raw), tip))
+        offset = max(0, int(query.get("offset", ["0"])[0]))
+        limit = max(1, min(ADDRESS_PAGE_MAX, int(query.get("limit", [str(ADDRESS_PAGE_DEFAULT)])[0])))
+        matched = []
+        for h in range(snap_h, -1, -1):
+            _bid, raw_txs, _touched = index.blocks[h]
+            if not raw_txs:
+                continue
+            for tx in sorted(
+                raw_txs,
+                key=lambda t: (t[3], t[0].hex() if isinstance(t[0], (bytes, bytearray)) else str(t[0])),
+                reverse=True,
+            ):
+                ordinal = tx[3]
+                has_burn = int(tx[7]) > 0
+                if kind == "reward" and ordinal != 0:
+                    continue
+                if kind == "transfer" and ordinal == 0:
+                    continue
+                if kind == "burn" and (ordinal == 0 or not has_burn):
+                    continue
+                matched.append(tx)
+        total = len(matched)
+        page_rows = [tx_view(tx, tip, index) for tx in matched[offset : offset + limit]]
+        snap_bid = index.blocks[snap_h][0].hex() if 0 <= snap_h < len(index.blocks) else ""
+        return {
+            "snapshot_height": snap_h,
+            "snapshot_block_id": snap_bid,
+            "history_complete": index.missing_bodies == 0,
+            "total_transactions": total,
+            "offset": offset,
+            "limit": limit,
+            "kind": kind,
+            "rows": page_rows,
+            "previous_offset": max(0, offset - limit) if offset > 0 else None,
+            "next_offset": offset + limit if offset + limit < total else None,
+        }
 
     def addresses_ranking(self, db, index, tip, query, q):
         """3-tab snapshot-pinned address rankings (WEB-02 / Section 5.4)."""
@@ -976,22 +1056,24 @@ class Explorer:
             "previous_offset": max(0, offset - limit) if offset else None,
         }
 
-    def mempool_page(self, source, filename, offset):
+    def mempool_page(self, source, filename, offset, limit=MEMPOOL_PAGE_SIZE):
         pool, pending = self.mempools[source].read()
         with snapshot(filename) as db:
             tip = db.execute("SELECT active_tip_id FROM meta WHERE id=1").fetchone()
         if tip is None or pool.get("tip_id") != tip[0].hex() or "tx_count" not in pool:
-            return {"source": source, "available": False, "rows": []}
+            return {"source": source, "available": False, "rows": [], "offset": 0, "limit": limit, "total": 0}
         count = pool["tx_count"]
         rows = sorted(pending.values(), key=lambda item: (item["seen_unix_ms"], item["txid"]), reverse=True)
-        offset = min(offset, max(0, (len(rows) - 1) // MEMPOOL_PAGE_SIZE) * MEMPOOL_PAGE_SIZE)
-        end = offset + MEMPOOL_PAGE_SIZE
-        return {"source": source, "available": True, "tx_count": count,
+        safe_limit = max(1, min(ADDRESS_PAGE_MAX, int(limit)))
+        offset = max(0, min(offset, max(0, (len(rows) - 1) // safe_limit) * safe_limit)) if rows else 0
+        end = offset + safe_limit
+        return {"source": source, "available": True, "tx_count": count, "total": len(rows),
+                "offset": offset, "limit": safe_limit,
                 "complete": len(rows) == count, "rows": rows[offset:end],
                 "next_offset": end if end < len(rows) else None,
-                "previous_offset": max(0, offset - MEMPOOL_PAGE_SIZE) if offset else None}
+                "previous_offset": max(0, offset - safe_limit) if offset else None}
 
-    def block_detail(self, db, index, height, tip, offset):
+    def block_detail(self, db, index, height, tip, offset, limit=50):
         row = recent_headers(db, 1, height+1)[0]
         raw_txs = index.blocks[height][1]
         has_body = row["body_bytes"] is not None and raw_txs is not None
@@ -1038,7 +1120,8 @@ class Explorer:
             capacity_breakdown = None
         rel_diff = relative_difficulty_str(row["target"])
         page_items = []
-        for tx in txs[offset:offset+100]:
+        safe_limit = max(1, min(ADDRESS_PAGE_MAX, int(limit)))
+        for tx in txs[offset:offset + safe_limit]:
             tv = tx_view(tx, tip, index)
             badges = []
             if tx[3] == 0:
@@ -1067,7 +1150,11 @@ class Explorer:
             "utilization_pct": util_pct,
             "capacity": capacity_breakdown,
             "relative_difficulty": rel_diff,
-            "next_offset": offset + 100 if offset + 100 < len(txs) else None,
+            "total_transactions": len(txs),
+            "offset": offset,
+            "limit": safe_limit,
+            "previous_offset": max(0, offset - safe_limit) if offset > 0 else None,
+            "next_offset": offset + safe_limit if offset + safe_limit < len(txs) else None,
             "transactions": page_items,
         }
 
@@ -1137,7 +1224,7 @@ def make_handler(explorer):
     streams = BoundedSemaphore(24)
     compressible_types = {
         "text/html", "text/css", "text/javascript", "application/javascript",
-        "application/json", "application/manifest+json", "application/xml",
+        "application/json", "application/ai-catalog+json", "application/manifest+json", "application/xml",
         "image/svg+xml", "text/plain", "text/markdown",
     }
 
@@ -1202,6 +1289,19 @@ def make_handler(explorer):
                 self.wfile.write(body)
 
         def do_HEAD(self):
+            url = urlsplit(self.path)
+            if url.path == "/api/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                for hk, hv in self._security_headers(allow_wasm=False).items():
+                    self.send_header(hk, hv)
+                self.end_headers()
+                return
+            if url.path == "/api/live":
+                self.send(405, b'{"error":"method_not_allowed"}', "application/json", extra_headers={"Allow": "GET"})
+                return
             self.do_GET()
 
         def send_events(self):
@@ -1213,6 +1313,7 @@ def make_handler(explorer):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
                 for hk, hv in self._security_headers(allow_wasm=False).items():
                     self.send_header(hk, hv)
                 self.end_headers()
@@ -1311,25 +1412,37 @@ def make_handler(explorer):
                 if not gw_port:
                     self.send(503, b'{"error":"browser_work_unavailable"}', "application/json")
                     return
+                if self.headers.get("Transfer-Encoding"):
+                    self.send(400, b'{"error":"transfer_encoding_rejected"}', "application/json")
+                    return
+                cl_values = self.headers.get_all("Content-Length") or []
+                if len(cl_values) > 1:
+                    self.send(400, b'{"error":"duplicate_content_length"}', "application/json")
+                    return
                 try:
-                    length = int(self.headers.get("Content-Length", "0"))
+                    length = int(cl_values[0]) if cl_values else 0
                 except ValueError:
                     self.send(400, b'{"error":"invalid_length"}', "application/json")
                     return
-                if length <= 0 or length > 8192:
+                if length <= 0:
+                    self.send(400, b'{"error":"empty_body"}', "application/json")
+                    return
+                if length > 8192:
                     self.send(413, b'{"error":"body_too_large"}', "application/json")
                     return
                 payload = self.rfile.read(length)
                 target = "/api/work/lease" if url.path.endswith("/lease") else "/api/work/submit"
                 import urllib.request as _ur
                 import urllib.error as _ue
+                peer_ip = self.client_address[0]
+                client_ip = (self.headers.get("X-Upow-Client") or peer_ip) if peer_ip in ("127.0.0.1", "::1") else peer_ip
                 req = _ur.Request(
                     f"http://127.0.0.1:{gw_port}{target}",
                     data=payload,
                     method="POST",
                     headers={
                         "Content-Type": "application/json",
-                        "X-Upow-Client": self.headers.get("X-Upow-Client") or self.client_address[0],
+                        "X-Upow-Client": client_ip,
                     },
                 )
                 try:
@@ -1350,6 +1463,11 @@ def make_handler(explorer):
             url = urlsplit(self.path)
             query = parse_qs(url.query, max_num_fields=12)
             origin = seo.resolve_origin(self.headers)
+            if url.path == "/api/pools" or url.path.startswith("/api/pools/"):
+                slug = None if url.path == "/api/pools" else url.path[len("/api/pools/"):]
+                status, payload = pools.response(slug)
+                self.send(status, json.dumps(payload, allow_nan=False).encode(), "application/json")
+                return
             # Current edition only: never silently fall back to older whitepaper revisions.
             wp_md = WHITEPAPER_MD_PATH
             wp_pdf = WHITEPAPER_PDF_PATH
@@ -1391,6 +1509,9 @@ def make_handler(explorer):
                 return
             if url.path == "/openapi.json":
                 self.send(200, seo.build_openapi_json(origin, APP_VERSION, NETWORK_NAME), "application/json", cache_control="public, max-age=300")
+                return
+            if url.path in ("/.well-known/ard.json", "/.well-known/ai-catalog.json"):
+                self.send(200, seo.build_ard_json(origin, APP_VERSION, NETWORK_NAME), "application/ai-catalog+json", cache_control="public, max-age=300")
                 return
             if url.path == "/.well-known/agent-card.json":
                 self.send(200, seo.build_agent_card_json(origin, APP_VERSION, NETWORK_NAME), "application/json", cache_control="public, max-age=300")
@@ -1457,7 +1578,7 @@ def make_handler(explorer):
                 spa_index = SPA_DIST_DIR / "index.html"
                 if spa_index.is_file():
                     html_bytes = seo.render_ssr_html(spa_index.read_text(encoding="utf-8"), "/guide", origin, APP_VERSION, NETWORK_NAME, _current_tip_height())
-                    self.send(200, html_bytes, "text/html", cache_control="public, max-age=60, stale-while-revalidate=300", extra_headers={"Link": '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/openapi+json"'})
+                    self.send(200, html_bytes, "text/html", cache_control="public, max-age=60, stale-while-revalidate=300", extra_headers={"Link": '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/openapi+json", </.well-known/ard.json>; rel="ard", </.well-known/ai-catalog.json>; rel="ai-catalog"'})
                 else:
                     self.send(200, render_guide_html(), "text/html")
                 return
@@ -1489,6 +1610,7 @@ def make_handler(explorer):
                                 "Cross-Origin-Opener-Policy": "same-origin",
                                 "Cross-Origin-Embedder-Policy": "require-corp",
                                 "Cross-Origin-Resource-Policy": "same-origin",
+                                "Link": '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/openapi+json", </.well-known/ard.json>; rel="ard", </.well-known/ai-catalog.json>; rel="ai-catalog"',
                             },
                         )
                         return
@@ -1706,7 +1828,7 @@ def make_handler(explorer):
                         html_bytes,
                         "text/html",
                         cache_control="public, max-age=60, stale-while-revalidate=300",
-                        extra_headers={"Link": '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/openapi+json"'},
+                        extra_headers={"Link": '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/openapi+json", </.well-known/ard.json>; rel="ard", </.well-known/ai-catalog.json>; rel="ai-catalog"'},
                     )
                     return
                 if canonical_spa == "/guide":
@@ -1723,7 +1845,7 @@ def make_handler(explorer):
                 ).encode("utf-8")
                 self.send(503, missing_html, "text/html")
                 return
-            if url.path not in {"/api/dashboard", "/api/blocks", "/api/search", "/api/addresses", "/api/mempool"}:
+            if url.path not in {"/api/dashboard", "/api/blocks", "/api/transactions", "/api/search", "/api/addresses", "/api/mempool"}:
                 self.send(404, b'{"error":"not_found"}', "application/json")
                 return
             try:

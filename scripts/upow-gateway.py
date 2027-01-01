@@ -83,7 +83,7 @@ HTML_PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>U-PoW 1.0.2 gateway</title>
+<title>U-PoW {GATEWAY_VERSION} gateway</title>
 <style>
 body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;background:#0f172a;color:#e2e8f0}
 .card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:1rem 1.25rem;margin:1rem 0}
@@ -91,7 +91,7 @@ small{color:#94a3b8} code{word-break:break-all;color:#7dd3fc}
 </style>
 </head>
 <body>
-<h1>U-PoW 1.0.2 gateway</h1>
+<h1>U-PoW {GATEWAY_VERSION} gateway</h1>
 <div class="card"><small>Testnet gateway (UPOW-TESTNET-2). Clients relying on this gateway do not validate blocks independently.</small></div>
 </body></html>"""
 
@@ -546,7 +546,8 @@ def make_handler(
                     self.send_header(k, str(v))
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if not getattr(self, "_head_only", False):
+                self.wfile.write(body)
 
         def _fetch_node(self, path: str):
             with urllib.request.urlopen(f"{node_api_url}{path}", timeout=5) as r:
@@ -640,6 +641,13 @@ def make_handler(
                     if req_tip_id is not None:
                         return None
             raise RuntimeError("stale_snapshot")
+
+        def do_HEAD(self):
+            self._head_only = True
+            try:
+                self.do_GET()
+            finally:
+                self._head_only = False
 
         def do_GET(self):
             now_utc = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -845,6 +853,68 @@ def make_handler(
                     })
                 return
 
+            if path.startswith("/api/wallet/") and path.endswith("/activity"):
+                if not self._authorized_read():
+                    self._send_json(401, {"error": "unauthorized_read"})
+                    return
+                owner_hex = path[len("/api/wallet/"):-len("/activity")]
+                if not OWNER_RE.match(owner_hex):
+                    self._send_json(400, {"error": "invalid_owner"})
+                    return
+                owner_hex = owner_hex.lower()
+                direction = str(qs.get("direction", ["all"])[0]).strip().lower()
+                if direction not in ("all", "incoming", "outgoing", "reward"):
+                    self._send_json(400, {"error": "invalid_direction"})
+                    return
+                try:
+                    req_offset = max(0, int(qs.get("offset", ["0"])[0]))
+                    req_limit = max(1, min(100, int(qs.get("limit", ["25"])[0])))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_pagination"})
+                    return
+                try:
+                    _, st = self._fetch_node("/v1/status")
+                    health = compute_health(st)
+                    _, act = self._fetch_node(
+                        f"/v1/owners/{owner_hex}/activity?direction={direction}&offset={req_offset}&limit={req_limit}"
+                    )
+                    self._send_json(200, {
+                        "source_node_id": node_id,
+                        "source_role": role,
+                        "source_kind": "trusted_remote_gateway",
+                        "locally_verified": False,
+                        "fetched_at_utc": now_utc,
+                        "stale": bool(health["stale"]),
+                        "stale_reason": str(health["stale_reason"]),
+                        "owner": act.get("owner", owner_hex),
+                        "tip_id": act.get("tip_id"),
+                        "tip_height": act.get("tip_height"),
+                        "direction": direction,
+                        "offset": req_offset,
+                        "limit": req_limit,
+                        "next_offset": act.get("next_offset"),
+                        "history_complete": bool(act.get("history_complete", False)),
+                        "activity": act.get("activity", []),
+                    })
+                except urllib.error.HTTPError as e:
+                    code = 501 if e.code == 501 else (409 if e.code == 409 else 503)
+                    self._send_json(code, {
+                        "source_node_id": node_id,
+                        "source_role": role,
+                        "fetched_at_utc": now_utc,
+                        "stale": True,
+                        "error": "index_disabled" if e.code == 501 else "node_unavailable",
+                    })
+                except Exception:
+                    self._send_json(503, {
+                        "source_node_id": node_id,
+                        "source_role": role,
+                        "fetched_at_utc": now_utc,
+                        "stale": True,
+                        "error": "node_unavailable",
+                    })
+                return
+
             if path.startswith("/api/wallet/") and path.endswith("/summary"):
                 if not self._authorized_read():
                     self._send_json(401, {"error": "unauthorized_read"})
@@ -982,6 +1052,13 @@ def make_handler(
             if path in ("/api/work/lease", "/api/work/submit"):
                 is_public = self._is_trusted_public_edge()
                 client = self._client_key()
+                if not self._rate_allow(f"work:{client}", max_per_min=120):
+                    self._send_json(
+                        429,
+                        {"error": "work_rate_limited"},
+                        extra_headers={"Retry-After": "2"},
+                    )
+                    return
                 if (not is_public and not work_token_file) or (not node_ipc and work_ipc_fn is None):
                     self._send_json(403, {"error": "work_provider_disabled"})
                     return
@@ -991,13 +1068,23 @@ def make_handler(
                 if not ok:
                     self._send_json(401, {"error": reason})
                     return
+                if self.headers.get("Transfer-Encoding"):
+                    self._send_json(400, {"error": "transfer_encoding_unsupported"})
+                    return
+                cl_vals = self.headers.get_all("Content-Length") or []
+                if len(cl_vals) > 1:
+                    self._send_json(400, {"error": "duplicate_content_length"})
+                    return
                 try:
-                    length = int(self.headers.get("Content-Length", "0"))
+                    length = int(cl_vals[0]) if cl_vals else 0
                 except ValueError:
                     self._send_json(400, {"error": "invalid_content_length"})
                     return
-                if length <= 0 or length > 8192:
-                    self._send_json(413, {"error": "invalid_body_size"})
+                if length <= 0:
+                    self._send_json(400, {"error": "empty_body"})
+                    return
+                if length > 8192:
+                    self._send_json(413, {"error": "body_too_large"})
                     return
                 try:
                     body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -1257,7 +1344,7 @@ def build_tls_server_context(cert_path: str | None = None, key_path: str | None 
 
 
 def main():
-    ap = argparse.ArgumentParser(description="U-PoW 1.0.2 Narrow Testnet Gateway")
+    ap = argparse.ArgumentParser(description=f"U-PoW {GATEWAY_VERSION} Narrow Testnet Gateway")
     ap.add_argument("--listen", default="127.0.0.1:8443")
     ap.add_argument("--node-api", default="http://127.0.0.1:14202")
     ap.add_argument("--node-token-file")

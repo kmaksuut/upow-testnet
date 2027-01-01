@@ -4,11 +4,23 @@ import { StatusBadge, ToastHost, UpowMark, type ToastItem, type ToastTone } from
 import type { DashboardResponse, StatusResponse } from "./types";
 import { isValidUt21Fallback, parseRoute, routeTitle } from "./routes";
 
-const HomePage = lazy(() => import("./pages/HomePage"));
+import HomePage from "./pages/HomePage";
 const ExplorerPage = lazy(() => import("./pages/ExplorerPage"));
+const PoolsPage = lazy(() => import("./pages/PoolsPage"));
 const MinePage = lazy(() => import("./pages/MinePage"));
 const DocsPage = lazy(() => import("./pages/DocsPage"));
 const LegalPage = lazy(() => import("./pages/LegalPage"));
+
+function RouteSkeleton() {
+  return (
+    <section className="route-skeleton" role="status" aria-label="Loading view">
+      <div className="skeleton-bar" style={{ width: "36%", height: 28 }} />
+      <div className="skeleton-bar" style={{ width: "70%", height: 14 }} />
+      <div className="upow-card" style={{ minHeight: 112 }} />
+      <div className="upow-card" style={{ minHeight: 360 }} />
+    </section>
+  );
+}
 
 export function App() {
   const [loc, setLoc] = useState(() => ({
@@ -113,7 +125,7 @@ export function App() {
   // - Home / Mine: single lightweight snapshot fetch, ZERO SSE.
   // - Explorer: ONE SSE stream; fallback polling cleared cleanly when SSE opens.
   useEffect(() => {
-    if (parsed.section === "guide" || parsed.section === "whitepaper" || parsed.section === "legal" || parsed.section === "notfound") {
+    if (parsed.section === "pools" || parsed.section === "guide" || parsed.section === "whitepaper" || parsed.section === "legal" || parsed.section === "notfound") {
       return;
     }
 
@@ -314,6 +326,7 @@ export function App() {
   const navItems = [
     { id: "home", to: "/", label: t("navHome") },
     { id: "explorer", to: "/explorer", label: t("navExplorer") },
+    { id: "pools", to: "/pools", label: "Pools" },
     { id: "mine", to: "/mine/", label: t("navMine") },
     { id: "guide", to: "/guide", label: t("navGuide") },
     { id: "whitepaper", to: "/whitepaper", label: t("navWhitepaper") },
@@ -407,7 +420,7 @@ export function App() {
       )}
 
       <main id="main-content">
-        <Suspense fallback={<div className="loading-fallback" role="status">Loading view…</div>}>
+        <Suspense fallback={<RouteSkeleton />}>
           {parsed.section === "home" && (
             <HomePage dash={dash} dashError={dashError} onNavigate={navigate} />
           )}
@@ -444,7 +457,8 @@ export function App() {
               onNavigate={navigate}
             />
           )}
-          {parsed.section === "guide" && <DocsPage kind="guide" />}
+          {parsed.section === "pools" && <PoolsPage key={parsed.canonicalPath} slug={parsed.entityId} />}
+        {parsed.section === "guide" && <DocsPage kind="guide" />}
           {parsed.section === "whitepaper" && <DocsPage kind="whitepaper" />}
           {parsed.section === "legal" && <LegalPage />}
           {parsed.section === "notfound" && (

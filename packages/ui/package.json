@@ -3,6 +3,7 @@
   "version": "1.0.8",
   "private": true,
   "type": "module",
+  "sideEffects": ["*.css"],
   "exports": {
     ".": "./src/index.ts",
     "./theme.css": "./src/theme.css"

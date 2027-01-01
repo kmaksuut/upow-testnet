@@ -55,6 +55,11 @@ fun MinerScreen(
     val scroll = rememberScrollState()
     var showDetails by remember { mutableStateOf(false) }
     var showEventHistory by remember { mutableStateOf(false) }
+    var custom by remember { mutableStateOf(false) }
+    var poolServer by remember { mutableStateOf("") }
+    var poolPin by remember { mutableStateOf("") }
+    val selectedServer = if (custom) poolServer.trim() else BuildConfig.OFFICIAL_POOL
+    val selectedPin = if (custom) poolPin.trim() else BuildConfig.OFFICIAL_POOL_PIN
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
     val stateTone = when {
@@ -73,7 +78,7 @@ fun MinerScreen(
         // Flavor gate for Play Store distribution
         if (!BuildConfig.MINING_ENABLED) {
             UpowCard {
-                Text("Solo CPU Miner", style = MaterialTheme.typography.titleLarge, color = UpowColors.Text)
+                Text("Pool mining", style = MaterialTheme.typography.titleLarge, color = UpowColors.Text)
                 NoticeBanner(
                     tone = PillTone.INFO,
                     title = "Not included in Play Store build",
@@ -91,7 +96,7 @@ fun MinerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("Solo CPU Miner", style = MaterialTheme.typography.titleLarge, color = UpowColors.Text)
+                    Text("Pool mining", style = MaterialTheme.typography.titleLarge, color = UpowColors.Text)
                     Text("Argon2d · 128 MiB scratchpad", style = MaterialTheme.typography.bodySmall, color = UpowColors.Muted)
                 }
                 StatusPill(
@@ -108,6 +113,26 @@ fun MinerScreen(
                 color = if (miner.isRunning) UpowColors.Green else UpowColors.Text,
             )
 
+            if (miner.isRunning) {
+                Text("Pool target " + miner.providerUrl, color = UpowColors.Muted)
+                Text("Stop before changing CPU settings or pools.", color = UpowColors.Muted)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = custom, onCheckedChange = { custom = it })
+                    Text("  Use a custom pool", color = UpowColors.Text)
+                }
+                if (custom) {
+                    OutlinedTextField(value = poolServer, onValueChange = { poolServer = it.take(64) },
+                        label = { Text("Private pool IP and port") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = poolPin, onValueChange = { poolPin = it.take(64) },
+                        label = { Text("Pool ID (64 hex digits)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("Check the ID with the operator before sharing your payout address.", color = UpowColors.Muted)
+                } else {
+                    Text(if (selectedServer.isBlank()) "Official U-PoW pool unavailable in this build."
+                         else "Official U-PoW pool at " + selectedServer, color = UpowColors.Muted)
+                }
+            }
+            Text("Accepted shares record work. Only a block can pay a reward. Mining outputs mature after 100 blocks.", color = UpowColors.Muted)
             OutlinedTextField(
                 value = miner.payoutAddress,
                 onValueChange = MinerController::setPayoutAddress,
@@ -159,13 +184,12 @@ fun MinerScreen(
                 PrimaryActionButton(
                     label = "Start mining",
                     icon = UpowIcons.Play,
-                    enabled = miner.consentGranted,
+                    enabled = miner.consentGranted && selectedServer.isNotBlank() && selectedPin.length == 64,
                     onClick = {
                         val err = MinerController.start(
                             context = context,
-                            gatewayBaseUrl = ui.gatewayUrl,
-                            allowedHostsCsv = BuildConfig.GATEWAY_HOSTS,
-                            workToken = ui.gatewayWorkToken,
+                            server = selectedServer,
+                            pin = selectedPin,
                         )
                         if (err != null) onPostMessage(err)
                     },
@@ -174,30 +198,82 @@ fun MinerScreen(
             }
         }
 
-        // Device safety & CPU duty cycle
+        // Device safety & CPU duty cycle (R23: charging bypass, low-battery toggle, opt-in 100% CPU & multi-thread)
+        val settings = ui.settings
+        val onPower = miner.safety.isPluggedIn || miner.safety.isCharging
+        val batteryLowWarn = settings.lowBatteryGuardEnabled &&
+            !onPower &&
+            miner.safety.batteryPct in 0..settings.lowBatteryThresholdPct
+        val batteryText = when {
+            miner.safety.batteryPct < 0 -> "Unavailable"
+            onPower -> "${miner.safety.pluggedSource} · ${miner.safety.batteryPct}%"
+            else -> "${miner.safety.batteryPct}%"
+        }
+        val batteryColor = when {
+            miner.safety.batteryPct < 0 -> UpowColors.Muted
+            onPower -> UpowColors.Green
+            batteryLowWarn -> UpowColors.Neg
+            else -> UpowColors.Text
+        }
+        val dutyChoices = if (settings.allowFullCpuUsage) {
+            listOf(25 to "25%", 50 to "50%", 75 to "75%", 100 to "100% Max")
+        } else {
+            listOf(25 to "Quiet 25%", 50 to "Balanced 50%", 75 to "High 75%")
+        }
         UpowCard {
             Text("Device Safety & CPU", style = MaterialTheme.typography.titleMedium, color = UpowColors.Text)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(25 to "Quiet 25%", 50 to "Balanced 50%", 75 to "High 75%").forEach { (pct, label) ->
-                    SelectablePillChip(
-                        label = label,
-                        selected = miner.dutyPct == pct,
-                        onClick = { MinerController.setDutyPct(pct) },
-                        modifier = Modifier.weight(1f),
+            if (miner.isRunning) {
+                Text("CPU duty " + miner.dutyPct + "% / threads " + miner.threadCount, color = UpowColors.Muted)
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    dutyChoices.forEach { (pct, label) ->
+                        SelectablePillChip(
+                            label = label,
+                            selected = miner.dutyPct == pct,
+                            onClick = { MinerController.setDutyPct(pct) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                if (settings.allowFullCpuUsage && miner.maxAllowedThreads > 1) {
+                    val threadChoices = listOf(1, 2, 4, miner.maxAllowedThreads)
+                        .filter { it in 1..miner.maxAllowedThreads }
+                        .distinct()
+                        .sorted()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Threads", style = MaterialTheme.typography.labelSmall, color = UpowColors.Muted)
+                        threadChoices.forEach { tc ->
+                            SelectablePillChip(
+                                label = "${tc}T",
+                                selected = miner.threadCount == tc,
+                                onClick = { MinerController.setThreadCount(tc) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                } else if (!settings.allowFullCpuUsage) {
+                    Text(
+                        "100% CPU & multi-thread controls are locked. Enable \"Allow 100% CPU & Multi-Thread\" in Settings to unlock.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = UpowColors.Subtle,
                     )
                 }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MetricBox(
-                    label = "Battery",
-                    value = if (miner.safety.batteryPct >= 0) "${miner.safety.batteryPct}%" else "Unavailable",
-                    valueColor = if (miner.safety.batteryPct in 0..20) UpowColors.Neg else if (miner.safety.batteryPct < 0) UpowColors.Muted else UpowColors.Text,
+                    label = if (onPower) "Power" else "Battery",
+                    value = batteryText,
+                    valueColor = batteryColor,
                     modifier = Modifier.weight(1f),
                 )
                 MetricBox(
                     label = "Temp",
                     value = if (miner.safety.tempCelsius > 0f) String.format(Locale.US, "%.1f°C", miner.safety.tempCelsius) else "Unavailable",
-                    valueColor = if (miner.safety.tempCelsius >= 42f) UpowColors.Neg else if (miner.safety.tempCelsius >= 38f) UpowColors.Warn else if (miner.safety.tempCelsius <= 0f) UpowColors.Muted else UpowColors.Text,
+                    valueColor = if (settings.thermalGuardEnabled && miner.safety.tempCelsius >= settings.thermalLimitCelsius) UpowColors.Neg else if (miner.safety.tempCelsius >= settings.thermalLimitCelsius - 4f) UpowColors.Warn else if (miner.safety.tempCelsius <= 0f) UpowColors.Muted else UpowColors.Text,
                     modifier = Modifier.weight(1f),
                 )
                 MetricBox(
@@ -212,8 +288,14 @@ fun MinerScreen(
                     modifier = Modifier.weight(1f),
                 )
             }
+            val batPolicyText = when {
+                !settings.lowBatteryGuardEnabled -> "Low-battery stop disabled in Settings"
+                onPower -> "Charging (${miner.safety.pluggedSource}) — low-battery stop bypassed"
+                else -> "≤ ${settings.lowBatteryThresholdPct}% battery (on battery only)"
+            }
+            val thermPolicyText = if (settings.thermalGuardEnabled) "≥ ${settings.thermalLimitCelsius}.0°C / severe thermal" else "thermal guard disabled"
             Text(
-                "Auto-stop thresholds: ≤ 20% battery, ≥ 42.0°C battery temperature, severe OS thermal status, or low memory.",
+                "Active guards: $batPolicyText · $thermPolicyText · low memory.",
                 style = MaterialTheme.typography.labelSmall,
                 color = UpowColors.Subtle,
             )
@@ -310,10 +392,10 @@ fun MinerScreen(
             AnimatedVisibility(visible = showDetails) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     KeyValueRow("Attempts", "${miner.attempts}")
-                    KeyValueRow("Found / Accepted", "${miner.found} / ${miner.accepted}")
-                    KeyValueRow("Stale jobs", "${miner.stale}")
+                    KeyValueRow("Blocks / accepted shares", "${miner.found} / ${miner.accepted}")
+                    KeyValueRow("Rejected shares", "${miner.stale}")
                     KeyValueRow("Last stop reason", miner.lastStopReason)
-                    KeyValueRow("Work provider", miner.providerUrl.ifBlank { ui.gatewayUrl }, monospace = true)
+                    KeyValueRow("Pool", miner.providerUrl.ifBlank { selectedServer.ifBlank { "Unavailable" } }, monospace = true)
                     Text(
                         "Session H/s measures this phone only. Network hashrate is estimated separately on the explorer.",
                         style = MaterialTheme.typography.labelSmall,

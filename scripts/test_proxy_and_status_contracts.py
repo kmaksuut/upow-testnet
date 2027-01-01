@@ -73,6 +73,38 @@ class TestProxyAndStatusContracts(unittest.TestCase):
         self.assertIsNotNone(self.rt.READ.fullmatch("/api/v1/gateway-status"))
         self.assertIsNotNone(self.rt.READ.fullmatch("/api/pilot-status"))
         self.assertIsNotNone(self.rt.READ.fullmatch("/api/status"))
+        # R13: paginated Android wallet activity route
+        sample_owner = "ab" * 48
+        self.assertIsNotNone(
+            self.rt.READ.fullmatch(f"/api/wallet/{sample_owner}/activity?direction=all&offset=25&limit=25")
+        )
+
+    def test_nginx_child_location_inheritance_and_sse_r17(self):
+        # /mine/ must re-declare Referrer-Policy alongside COOP/COEP
+        mine_loc = re.search(r"location\s+/mine/\s*\{[^{}]*\}", self.nginx)
+        self.assertIsNotNone(mine_loc)
+        self.assertIn("Referrer-Policy", mine_loc.group(0))
+        self.assertIn("Strict-Transport-Security", mine_loc.group(0))
+        # / must re-declare proxy_set_header stripping directives
+        root_loc = re.search(r"location\s+/\s*\{[^{}]*\}", self.nginx)
+        self.assertIsNotNone(root_loc)
+        for hdr in ["X-Upow-Client", "X-Upow-User", "Tailscale-User-Login", "Authorization", "Host"]:
+            self.assertIn(f"proxy_set_header {hdr}", root_loc.group(0))
+        # /api/events must disable proxy_buffering
+        sse_loc = re.search(r"location\s*=\s*/api/events\s*\{(?:[^{}]|\{[^{}]*\})*\}", self.nginx)
+        self.assertIsNotNone(sse_loc)
+        self.assertIn("proxy_buffering off;", sse_loc.group(0))
+        # include mime.types must be present (no bare types {} override)
+        self.assertIn("include mime.types;", self.nginx)
+        self.assertIn("ard\\.json", self.nginx)
+
+    def test_caddy_forwarding_and_work_body_limits_r17(self):
+        self.assertIn("header_up X-Upow-Client {remote_host}", self.caddy)
+        self.assertIn("header_up -X-Upow-User", self.caddy)
+        self.assertIn("header_up -Authorization", self.caddy)
+        self.assertIn("flush_interval -1", self.caddy)
+        self.assertIn("redir /integration-guide/ /guide 308", self.caddy)
+        self.assertIn("max_size 8KB", self.caddy)
 
     def test_gateway_status_v2_and_submit_gating(self):
         now = int(time.time())

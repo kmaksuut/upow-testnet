@@ -23,6 +23,12 @@ android {
         val gatewaysCsv = providers.gradleProperty("gatewayHosts").orElse(gateway).get()
         require(gatewaysCsv.matches(Regex("[a-z0-9.,:-]+")))
         buildConfigField("String", "GATEWAY_HOST", "\"" + gateway + "\"")
+        val officialPool = providers.gradleProperty("upowPoolAddress").orNull.orEmpty()
+        val officialPin = providers.gradleProperty("upowPoolPin").orNull.orEmpty()
+        require((officialPool.isEmpty() && officialPin.isEmpty()) ||
+                (officialPool.matches(Regex("[0-9.]{7,15}:[0-9]{1,5}")) && officialPin.matches(Regex("[a-f0-9]{64}"))))
+        buildConfigField("String", "OFFICIAL_POOL", "\"" + officialPool + "\"")
+        buildConfigField("String", "OFFICIAL_POOL_PIN", "\"" + officialPin + "\"")
         buildConfigField("String", "GATEWAY_HOSTS", "\"" + gatewaysCsv + "\"")
         buildConfigField("String", "NETWORK_NAME", "\"UPOW-TESTNET-2\"")
         buildConfigField("String", "ADDRESS_HRP", "\"ut2\"")

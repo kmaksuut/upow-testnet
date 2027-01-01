@@ -19,6 +19,51 @@ pub const RELEASE_MANIFEST_SIGNING_CONTEXT: &[u8] = b"UPOW-RELEASE-MANIFEST-v1";
 pub const MAX_RELEASE_MANIFEST_BYTES: usize = 256 * 1024;
 pub const DIGEST_ALG_SHA384: &str = "sha-384";
 
+pub const RELEASE_INVENTORY_SCHEMA_VERSION: u32 = 1;
+pub const RELEASE_INVENTORY_SIGNING_CONTEXT: &[u8] = b"UPOW-RELEASE-INVENTORY-v1";
+
+/// Release inventory artifact role covering all distributable payloads and metadata (R02).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseInventoryRole {
+    Installer,
+    PortableZip,
+    Cli,
+    Solo,
+    Apk,
+    Document,
+    Checksums,
+    PlatformManifest,
+    PlatformSignature,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseInventoryEntry {
+    pub filename: String,
+    pub role: ReleaseInventoryRole,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    pub sha384: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseInventoryV1 {
+    pub schema_version: u32,
+    pub version: String,
+    pub network: String,
+    pub channel: String,
+    pub release_sequence: u64,
+    pub source_commit: String,
+    pub key_id: String,
+    pub issued_at_unix: u64,
+    pub expires_at_unix: u64,
+    pub entries: Vec<ReleaseInventoryEntry>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleaseArtifactRole {
@@ -126,6 +171,16 @@ pub enum ReleaseManifestError {
     ArtifactSha384Mismatch { name: String },
     #[error("artifact '{name}' SHA-256 digest mismatch")]
     ArtifactSha256Mismatch { name: String },
+    #[error("invalid version string '{0}': {1}")]
+    InvalidVersion(String, String),
+    #[error("conflicting release identity at sequence {sequence}: floor v{floor_ver}, candidate v{candidate_ver}")]
+    ConflictingReleaseIdentity {
+        sequence: u64,
+        floor_ver: String,
+        candidate_ver: String,
+    },
+    #[error("invalid release inventory: {0}")]
+    InvalidInventory(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -274,30 +329,182 @@ pub fn reject_duplicate_json_keys(raw: &[u8]) -> Result<(), ReleaseManifestError
     Ok(())
 }
 
-pub fn parse_semver_tuple(v: &str) -> Option<(u64, u64, u64, bool)> {
-    let trimmed = v.trim().strip_prefix('v').unwrap_or(v.trim());
-    let (core, pre) = match trimmed.split_once('-') {
-        Some((c, p)) => (c, !p.is_empty()),
-        None => (trimmed, false),
-    };
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next()?.parse::<u64>().ok()?;
-    let patch = parts.next()?.parse::<u64>().ok()?;
-    if parts.next().is_some() {
-        return None;
+/// Separates recognized release tag prefixes (`desktop-v`, `android-v`, `v`) from a version string.
+/// Returns `(prefix, version_part)`.
+pub fn strip_release_tag_prefix(raw: &str) -> (&str, &str) {
+    let s = raw.trim();
+    for pfx in ["desktop-v", "android-v", "v"] {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            return (pfx, rest);
+        }
     }
-    Some((major, minor, patch, pre))
+    ("", s)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrereleaseIdent {
+    Numeric(u64),
+    AlphaNum(String),
+}
+
+impl Ord for PrereleaseIdent {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNum(_)) => std::cmp::Ordering::Less,
+            (Self::AlphaNum(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::AlphaNum(a), Self::AlphaNum(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PrereleaseIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Strict SemVer 2.0.0 representation (build metadata validated and excluded from precedence).
+#[derive(Clone, Debug, Eq)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub prerelease: Vec<PrereleaseIdent>,
+    pub build: Option<String>,
+}
+
+impl PartialEq for SemVer {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => {
+                    for (a, b) in self.prerelease.iter().zip(other.prerelease.iter()) {
+                        let o = a.cmp(b);
+                        if o != std::cmp::Ordering::Equal {
+                            return o;
+                        }
+                    }
+                    self.prerelease.len().cmp(&other.prerelease.len())
+                }
+            })
+    }
+}
+
+fn parse_canonical_u64_ident(s: &str) -> Result<u64, String> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("non-numeric identifier '{s}'"));
+    }
+    if s.len() > 1 && s.starts_with('0') {
+        return Err(format!("leading zero not allowed in '{s}'"));
+    }
+    s.parse::<u64>()
+        .map_err(|_| format!("integer out of range in '{s}'"))
+}
+
+/// Parses a strict SemVer 2.0.0 version (rejects tag prefixes, missing fields, empty prerelease,
+/// leading zeros in numeric identifiers, and invalid build metadata characters).
+pub fn parse_semver(raw: &str) -> Result<SemVer, String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 128 {
+        return Err("version must be 1..=128 bytes".into());
+    }
+    if s.starts_with('v') || s.starts_with("desktop-v") || s.starts_with("android-v") {
+        return Err("tag prefix is not valid inside a SemVer version".into());
+    }
+    let (without_build, build) = match s.split_once('+') {
+        Some((main, b)) => {
+            if b.is_empty() {
+                return Err("empty build metadata".into());
+            }
+            for seg in b.split('.') {
+                if seg.is_empty()
+                    || !seg
+                        .bytes()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+                {
+                    return Err(format!("invalid build metadata identifier '{seg}'"));
+                }
+            }
+            (main, Some(b.to_string()))
+        }
+        None => (s, None),
+    };
+    let (core, pre_str) = match without_build.split_once('-') {
+        Some((c, p)) => {
+            if p.is_empty() {
+                return Err("empty prerelease suffix".into());
+            }
+            (c, Some(p))
+        }
+        None => (without_build, None),
+    };
+    let core_parts: Vec<&str> = core.split('.').collect();
+    if core_parts.len() != 3 {
+        return Err("expected MAJOR.MINOR.PATCH".into());
+    }
+    let major = parse_canonical_u64_ident(core_parts[0])?;
+    let minor = parse_canonical_u64_ident(core_parts[1])?;
+    let patch = parse_canonical_u64_ident(core_parts[2])?;
+
+    let mut prerelease = Vec::new();
+    if let Some(ps) = pre_str {
+        for seg in ps.split('.') {
+            if seg.is_empty() {
+                return Err("empty prerelease identifier".into());
+            }
+            if !seg
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+            {
+                return Err(format!("invalid character in prerelease identifier '{seg}'"));
+            }
+            if seg.bytes().all(|ch| ch.is_ascii_digit()) {
+                prerelease.push(PrereleaseIdent::Numeric(parse_canonical_u64_ident(seg)?));
+            } else {
+                prerelease.push(PrereleaseIdent::AlphaNum(seg.to_string()));
+            }
+        }
+    }
+    Ok(SemVer {
+        major,
+        minor,
+        patch,
+        prerelease,
+        build,
+    })
+}
+
+/// Legacy compatibility helper returning `(major, minor, patch, is_prerelease)`.
+/// Prefer `parse_semver` for strict precedence comparisons.
+pub fn parse_semver_tuple(v: &str) -> Option<(u64, u64, u64, bool)> {
+    let (_, ver_part) = strip_release_tag_prefix(v);
+    let sv = parse_semver(ver_part).ok()?;
+    Some((sv.major, sv.minor, sv.patch, !sv.prerelease.is_empty()))
+}
+
+/// Compares two SemVer 2.0.0 strings (stripping recognized tag prefixes only when absent? No:
+/// accepts exact SemVer; callers with release tags must call `strip_release_tag_prefix` first).
 pub fn compare_semver(a: &str, b: &str) -> Option<std::cmp::Ordering> {
-    let (ma, mia, pa, prea) = parse_semver_tuple(a)?;
-    let (mb, mib, pb, preb) = parse_semver_tuple(b)?;
-    Some(
-        (ma, mia, pa)
-            .cmp(&(mb, mib, pb))
-            .then_with(|| (!prea).cmp(&!preb)),
-    )
+    let sa = parse_semver(a).ok()?;
+    let sb = parse_semver(b).ok()?;
+    Some(sa.cmp(&sb))
 }
 
 pub fn floor_key(network: &str, platform: &str, channel: &str) -> String {
@@ -438,18 +645,23 @@ pub fn verify_release_manifest(
         }
         let origin_prefix = manifest.trusted_source_origin.trim_end_matches('/');
         if !art.url.starts_with("https://")
-            || (!art.url.starts_with(&format!("{origin_prefix}/"))
-                && !art.url.starts_with("https://github.com/"))
+            || !art.url.starts_with(&format!("{origin_prefix}/"))
         {
             return Err(ReleaseManifestError::InvalidArtifact(
                 art.name.clone(),
-                "artifact URL must use HTTPS on trusted origin".into(),
+                "artifact URL must use HTTPS strictly on the trusted source origin".into(),
             ));
         }
     }
 
+    let candidate_sv = parse_semver(&manifest.version)
+        .map_err(|e| ReleaseManifestError::InvalidVersion(manifest.version.clone(), e))?;
+    let candidate_manifest_sha384 = sha384_bytes_hex(manifest_raw_bytes);
+
     let fk = floor_key(&manifest.network, &manifest.platform, &manifest.channel);
     if let Some(floor) = policy_floor.release_floors.get(&fk) {
+        let floor_sv = parse_semver(&floor.version)
+            .map_err(|e| ReleaseManifestError::InvalidVersion(floor.version.clone(), e))?;
         if manifest.release_sequence < floor.release_sequence {
             return Err(ReleaseManifestError::RollbackRejected {
                 candidate_seq: manifest.release_sequence,
@@ -458,7 +670,7 @@ pub fn verify_release_manifest(
                 floor_ver: floor.version.clone(),
             });
         }
-        if let Some(std::cmp::Ordering::Less) = compare_semver(&manifest.version, &floor.version) {
+        if candidate_sv < floor_sv {
             return Err(ReleaseManifestError::RollbackRejected {
                 candidate_seq: manifest.release_sequence,
                 candidate_ver: manifest.version,
@@ -466,9 +678,30 @@ pub fn verify_release_manifest(
                 floor_ver: floor.version.clone(),
             });
         }
+        if manifest.release_sequence == floor.release_sequence {
+            if candidate_sv != floor_sv {
+                return Err(ReleaseManifestError::ConflictingReleaseIdentity {
+                    sequence: manifest.release_sequence,
+                    floor_ver: floor.version.clone(),
+                    candidate_ver: manifest.version,
+                });
+            }
+            if let Some(ref floor_digest) = floor.manifest_sha384_hex {
+                if !floor_digest.eq_ignore_ascii_case(&candidate_manifest_sha384) {
+                    return Err(ReleaseManifestError::ConflictingReleaseIdentity {
+                        sequence: manifest.release_sequence,
+                        floor_ver: floor.version.clone(),
+                        candidate_ver: manifest.version,
+                    });
+                }
+            }
+        }
     }
     if let Some(cur) = req.current_version {
-        if let Some(std::cmp::Ordering::Less) = compare_semver(&manifest.version, cur) {
+        let (_, cur_ver) = strip_release_tag_prefix(cur);
+        let cur_sv = parse_semver(cur_ver)
+            .map_err(|e| ReleaseManifestError::InvalidVersion(cur.to_string(), e))?;
+        if candidate_sv < cur_sv {
             return Err(ReleaseManifestError::RollbackRejected {
                 candidate_seq: manifest.release_sequence,
                 candidate_ver: manifest.version,
@@ -487,6 +720,16 @@ pub fn commit_release_floor(
     manifest: &ReleaseManifestV1,
     now_unix: u64,
 ) {
+    commit_release_floor_with_digest(policy_floor, manifest, now_unix, None);
+}
+
+/// Records the verified release and optional manifest SHA-384 digest for same-sequence conflict detection.
+pub fn commit_release_floor_with_digest(
+    policy_floor: &mut PolicyFloorState,
+    manifest: &ReleaseManifestV1,
+    now_unix: u64,
+    manifest_sha384_hex: Option<String>,
+) {
     let fk = floor_key(&manifest.network, &manifest.platform, &manifest.channel);
     policy_floor.release_floors.insert(
         fk,
@@ -494,8 +737,197 @@ pub fn commit_release_floor(
             release_sequence: manifest.release_sequence,
             version: manifest.version.clone(),
             updated_at_unix: now_unix,
+            manifest_sha384_hex,
         },
     );
+}
+
+/// Signs raw `ReleaseInventoryV1` JSON bytes with detached ML-DSA-87 under `UPOW-RELEASE-INVENTORY-v1`.
+pub fn sign_inventory_bytes(
+    inventory_raw_bytes: &[u8],
+    signing_key: &MlDsa87KeyPair,
+) -> Result<String, ReleaseManifestError> {
+    if inventory_raw_bytes.len() > MAX_RELEASE_MANIFEST_BYTES {
+        return Err(ReleaseManifestError::ManifestTooLarge);
+    }
+    let sig = signing_key
+        .sign_with_ctx(inventory_raw_bytes, RELEASE_INVENTORY_SIGNING_CONTEXT)
+        .map_err(|_| ReleaseManifestError::SignatureInvalid)?;
+    Ok(hex::encode(sig.as_bytes()))
+}
+
+/// Verifies a signed `ReleaseInventoryV1` document and optionally reconciles a staging/release directory
+/// (rejecting missing entries, mismatched digests/sizes, duplicate filenames, and unexpected leftovers
+/// without requiring circular self-hashing of the inventory or its detached signature).
+pub fn verify_release_inventory(
+    inventory_raw_bytes: &[u8],
+    signature_hex: &str,
+    pinned_roots: &BTreeMap<String, Vec<u8>>,
+    expected_network: &str,
+    expected_channel: &str,
+    now_unix: u64,
+    check_dir: Option<(&Path, &str, &str)>,
+) -> Result<ReleaseInventoryV1, ReleaseManifestError> {
+    if inventory_raw_bytes.len() > MAX_RELEASE_MANIFEST_BYTES {
+        return Err(ReleaseManifestError::ManifestTooLarge);
+    }
+    reject_duplicate_json_keys(inventory_raw_bytes)?;
+    let inv: ReleaseInventoryV1 = serde_json::from_slice(inventory_raw_bytes)
+        .map_err(|e| ReleaseManifestError::MalformedJson(e.to_string()))?;
+
+    if inv.schema_version != RELEASE_INVENTORY_SCHEMA_VERSION {
+        return Err(ReleaseManifestError::UnsupportedSchemaVersion(
+            inv.schema_version,
+        ));
+    }
+    parse_semver(&inv.version)
+        .map_err(|e| ReleaseManifestError::InvalidVersion(inv.version.clone(), e))?;
+    if inv.source_commit.len() != 40 || !inv.source_commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ReleaseManifestError::InvalidInventory(
+            "source_commit must be a 40-char hex git SHA".into(),
+        ));
+    }
+    let pk_bytes = pinned_roots
+        .get(&inv.key_id)
+        .ok_or_else(|| ReleaseManifestError::UntrustedKey(inv.key_id.clone()))?;
+    let pk = MlDsa87PublicKey::from_bytes(pk_bytes)
+        .map_err(|_| ReleaseManifestError::UntrustedKey(inv.key_id.clone()))?;
+    if pk.key_id_hex() != inv.key_id {
+        return Err(ReleaseManifestError::UntrustedKey(inv.key_id.clone()));
+    }
+    let sig_bytes = hex::decode(signature_hex.trim())
+        .map_err(|_| ReleaseManifestError::InvalidSignatureEncoding)?;
+    let sig = MlDsa87Signature::from_bytes(&sig_bytes)
+        .map_err(|_| ReleaseManifestError::InvalidSignatureEncoding)?;
+    if !pk.verify_with_ctx(inventory_raw_bytes, &sig, RELEASE_INVENTORY_SIGNING_CONTEXT) {
+        return Err(ReleaseManifestError::SignatureInvalid);
+    }
+    if inv.network != expected_network {
+        return Err(ReleaseManifestError::NetworkMismatch {
+            got: inv.network,
+            expected: expected_network.to_string(),
+        });
+    }
+    if inv.channel != expected_channel {
+        return Err(ReleaseManifestError::ChannelMismatch {
+            got: inv.channel,
+            expected: expected_channel.to_string(),
+        });
+    }
+    if inv.issued_at_unix > now_unix
+        || inv.expires_at_unix <= now_unix
+        || inv.expires_at_unix <= inv.issued_at_unix
+    {
+        return Err(ReleaseManifestError::ExpiredOrNotYetValid);
+    }
+    if inv.entries.is_empty() {
+        return Err(ReleaseManifestError::InvalidInventory(
+            "inventory entries cannot be empty".into(),
+        ));
+    }
+
+    let mut seen_names = BTreeSet::new();
+    for e in &inv.entries {
+        if e.filename.is_empty()
+            || e.filename.contains('/')
+            || e.filename.contains('\\')
+            || e.filename.contains("..")
+        {
+            return Err(ReleaseManifestError::InvalidInventory(format!(
+                "invalid filename '{}'",
+                e.filename
+            )));
+        }
+        if !seen_names.insert(e.filename.clone()) {
+            return Err(ReleaseManifestError::InvalidInventory(format!(
+                "duplicate filename '{}'",
+                e.filename
+            )));
+        }
+        if e.size_bytes == 0 {
+            return Err(ReleaseManifestError::InvalidInventory(format!(
+                "zero size_bytes for '{}'",
+                e.filename
+            )));
+        }
+        if e.sha384.len() != 96 || !e.sha384.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ReleaseManifestError::InvalidInventory(format!(
+                "invalid sha384 for '{}'",
+                e.filename
+            )));
+        }
+        if e.sha256.len() != 64 || !e.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ReleaseManifestError::InvalidInventory(format!(
+                "invalid sha256 for '{}'",
+                e.filename
+            )));
+        }
+    }
+
+    if let Some((dir, inv_name, sig_name)) = check_dir {
+        let mut actual_files = BTreeSet::new();
+        for dent in std::fs::read_dir(dir)? {
+            let dent = dent?;
+            let ft = dent.file_type()?;
+            if ft.is_file() {
+                if let Some(name) = dent.file_name().to_str() {
+                    actual_files.insert(name.to_string());
+                }
+            }
+        }
+        // Check exact case-sensitive membership (excluding inventory & its own sig).
+        for e in &inv.entries {
+            if !actual_files.contains(&e.filename) {
+                return Err(ReleaseManifestError::InvalidInventory(format!(
+                    "missing declared file '{}'",
+                    e.filename
+                )));
+            }
+            let p = dir.join(&e.filename);
+            let meta = std::fs::metadata(&p)?;
+            if meta.len() != e.size_bytes {
+                return Err(ReleaseManifestError::ArtifactSizeMismatch {
+                    name: e.filename.clone(),
+                    got: meta.len(),
+                    expected: e.size_bytes,
+                });
+            }
+            let mut file = std::fs::File::open(&p)?;
+            let mut h384 = Sha384::new();
+            let mut h256 = Sha256::new();
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                h384.update(&buf[..n]);
+                h256.update(&buf[..n]);
+            }
+            if hex::encode(h384.finalize()) != e.sha384.to_ascii_lowercase() {
+                return Err(ReleaseManifestError::ArtifactSha384Mismatch {
+                    name: e.filename.clone(),
+                });
+            }
+            if hex::encode(h256.finalize()) != e.sha256.to_ascii_lowercase() {
+                return Err(ReleaseManifestError::ArtifactSha256Mismatch {
+                    name: e.filename.clone(),
+                });
+            }
+        }
+        for name in actual_files {
+            if name == inv_name || name == sig_name {
+                continue;
+            }
+            if !seen_names.contains(&name) {
+                return Err(ReleaseManifestError::InvalidInventory(format!(
+                    "unexpected leftover file '{name}' in release directory"
+                )));
+            }
+        }
+    }
+
+    Ok(inv)
 }
 
 /// Verifies exact file size, SHA-384 digest, and optional SHA-256 compatibility digest.
@@ -710,6 +1142,189 @@ mod tests {
         assert!(matches!(
             verify_release_manifest(&raw, &sig, &pinned, &mut reloaded_floor, &req),
             Err(ReleaseManifestError::RevokedKey(_))
+        ));
+    }
+
+    #[test]
+    fn r06_semver_precedence_and_r04_origin_and_r02_inventory() {
+        // Tag prefix separation
+        assert_eq!(strip_release_tag_prefix("desktop-v1.0.9-beta.2"), ("desktop-v", "1.0.9-beta.2"));
+        assert_eq!(strip_release_tag_prefix("android-v1.0.9"), ("android-v", "1.0.9"));
+        assert_eq!(strip_release_tag_prefix("v1.0.9"), ("v", "1.0.9"));
+        assert_eq!(strip_release_tag_prefix("1.0.9"), ("", "1.0.9"));
+
+        // Strict SemVer 2.0.0 shared fixture ordering
+        let b2 = parse_semver("1.0.9-beta.2").unwrap();
+        let b10 = parse_semver("1.0.9-beta.10").unwrap();
+        let rc1 = parse_semver("1.0.9-rc.1").unwrap();
+        let rel = parse_semver("1.0.9").unwrap();
+        assert!(b2 < b10);
+        assert!(b10 < rc1);
+        assert!(rc1 < rel);
+        assert_eq!(compare_semver("1.0.9-beta.2", "1.0.9-beta.10"), Some(std::cmp::Ordering::Less));
+
+        // Build metadata equal precedence
+        assert_eq!(
+            compare_semver("1.0.9+build.1", "1.0.9+build.2"),
+            Some(std::cmp::Ordering::Equal)
+        );
+
+        // Reject invalid / noncanonical versions
+        for bad in [
+            "",
+            "1.0",
+            "1.0.9-",
+            "1.0.9-beta..1",
+            "1.0.9-01",
+            "01.0.9",
+            "1.02.9",
+            "1.0.09",
+            "v1.0.9",
+            "1.0.9+",
+            "1.0.9+bad_meta!",
+        ] {
+            assert!(parse_semver(bad).is_err(), "expected rejection for '{bad}'");
+        }
+
+        // Cross-repo GitHub URL bypass MUST fail (R04)
+        let dir = tempfile::tempdir().unwrap();
+        let art_path = dir.path().join("upow-desktop-1.0.8-x64-setup.exe");
+        std::fs::write(&art_path, b"fixture-installer").unwrap();
+        let kp = MlDsa87KeyPair::generate().unwrap();
+        let mut pinned = BTreeMap::new();
+        pinned.insert(kp.pk.key_id_hex(), kp.pk.as_bytes().to_vec());
+        let (_, _, mut entry) = build_fixture_manifest(&kp, &art_path, 20, "1.0.9", "beta", 5000);
+        entry.url = "https://github.com/evil-owner/other-repo/releases/download/v1.0.9/upow-desktop-1.0.8-x64-setup.exe".into();
+        let evil_manifest = ReleaseManifestV1 {
+            schema_version: 1,
+            profile_id: PROFILE_RELEASE_MANIFEST_MLDSA87_SHA384_V1.into(),
+            network: "UPOW-TESTNET-2".into(),
+            channel: "beta".into(),
+            platform: "windows-x86_64".into(),
+            version: "1.0.9".into(),
+            release_sequence: 20,
+            key_id: kp.pk.key_id_hex(),
+            issued_at_unix: 1000,
+            expires_at_unix: 5000,
+            digest_algorithm: DIGEST_ALG_SHA384.into(),
+            trusted_source_origin: "https://github.com/kmaksuut/upow-testnet".into(),
+            artifacts: vec![entry],
+        };
+        let evil_raw = serde_json::to_vec_pretty(&evil_manifest).unwrap();
+        let evil_sig = sign_manifest_bytes(&evil_raw, &kp).unwrap();
+        let mut floor = PolicyFloorState::default();
+        let req = ReleaseVerifyRequest {
+            expected_network: "UPOW-TESTNET-2",
+            expected_channel: "beta",
+            expected_platform: "windows-x86_64",
+            expected_source_origin: "https://github.com/kmaksuut/upow-testnet",
+            now_unix: 2000,
+            current_version: Some("1.0.8"),
+        };
+        assert!(matches!(
+            verify_release_manifest(&evil_raw, &evil_sig, &pinned, &mut floor, &req),
+            Err(ReleaseManifestError::InvalidArtifact(_, _))
+        ));
+
+        // Same-sequence conflicting identity rejected, floor preserved (R06)
+        let (m1_raw, m1_sig, _) = build_fixture_manifest(&kp, &art_path, 50, "1.0.9", "beta", 5000);
+        let v1 = verify_release_manifest(&m1_raw, &m1_sig, &pinned, &mut floor, &req).unwrap();
+        commit_release_floor_with_digest(&mut floor, &v1, 2000, Some(sha384_bytes_hex(&m1_raw)));
+        let (m2_raw, m2_sig, _) = build_fixture_manifest(&kp, &art_path, 50, "1.0.10", "beta", 5000);
+        assert!(matches!(
+            verify_release_manifest(&m2_raw, &m2_sig, &pinned, &mut floor, &req),
+            Err(ReleaseManifestError::ConflictingReleaseIdentity { sequence: 50, .. })
+        ));
+        assert_eq!(floor.release_floors["UPOW-TESTNET-2|windows-x86_64|beta"].version, "1.0.9");
+
+        // Higher version with lower sequence rejected
+        let (m3_raw, m3_sig, _) = build_fixture_manifest(&kp, &art_path, 49, "2.0.0", "beta", 5000);
+        assert!(matches!(
+            verify_release_manifest(&m3_raw, &m3_sig, &pinned, &mut floor, &req),
+            Err(ReleaseManifestError::RollbackRejected { .. })
+        ));
+
+        // Lower version with higher sequence rejected
+        let (m4_raw, m4_sig, _) = build_fixture_manifest(&kp, &art_path, 51, "1.0.8", "beta", 5000);
+        assert!(matches!(
+            verify_release_manifest(&m4_raw, &m4_sig, &pinned, &mut floor, &req),
+            Err(ReleaseManifestError::RollbackRejected { .. })
+        ));
+
+        // Unparseable version rejected explicitly (never skipped)
+        let (m5_raw, m5_sig, _) = build_fixture_manifest(&kp, &art_path, 52, "1.0.9-", "beta", 5000);
+        assert!(matches!(
+            verify_release_manifest(&m5_raw, &m5_sig, &pinned, &mut floor, &req),
+            Err(ReleaseManifestError::InvalidVersion(_, _))
+        ));
+
+        // Complete signed release inventory covering all 6 historical payload names (R02)
+        let inv_dir = tempfile::tempdir().unwrap();
+        let specs = [
+            ("upow-desktop-1.0.8-x64-setup.exe", ReleaseInventoryRole::Installer, Some("windows-x86_64")),
+            ("upow-desktop-1.0.8-windows-x64-portable.zip", ReleaseInventoryRole::PortableZip, Some("windows-x86_64")),
+            ("upow-cli-1.0.8-windows-x64.exe", ReleaseInventoryRole::Cli, Some("windows-x86_64")),
+            ("upow-solo-1.0.8-windows-x64.exe", ReleaseInventoryRole::Solo, Some("windows-x86_64")),
+            ("upow-android-1.0.8-arm64-v8a.apk", ReleaseInventoryRole::Apk, Some("android-arm64")),
+            ("upow-whitepaper-1.0.8.pdf", ReleaseInventoryRole::Document, None),
+        ];
+        let mut entries = Vec::new();
+        for (name, role, plat) in specs {
+            let content = format!("fixture-bytes-for-{name}").into_bytes();
+            std::fs::write(inv_dir.path().join(name), &content).unwrap();
+            let mut h256 = Sha256::new();
+            h256.update(&content);
+            entries.push(ReleaseInventoryEntry {
+                filename: name.into(),
+                role,
+                size_bytes: content.len() as u64,
+                platform: plat.map(str::to_string),
+                sha384: sha384_bytes_hex(&content),
+                sha256: hex::encode(h256.finalize()),
+            });
+        }
+        let inv = ReleaseInventoryV1 {
+            schema_version: RELEASE_INVENTORY_SCHEMA_VERSION,
+            version: "1.0.8".into(),
+            network: "UPOW-TESTNET-2".into(),
+            channel: "beta".into(),
+            release_sequence: 1798732833,
+            source_commit: "b60013adb3f89f6bd9f196a0d21a9480d5dbcf72".into(),
+            key_id: kp.pk.key_id_hex(),
+            issued_at_unix: 1000,
+            expires_at_unix: 5000,
+            entries,
+        };
+        let inv_raw = serde_json::to_vec_pretty(&inv).unwrap();
+        let inv_sig = sign_inventory_bytes(&inv_raw, &kp).unwrap();
+        std::fs::write(inv_dir.path().join("release-inventory-v1.json"), &inv_raw).unwrap();
+        std::fs::write(inv_dir.path().join("release-inventory-v1.json.sig"), &inv_sig).unwrap();
+
+        let verified_inv = verify_release_inventory(
+            &inv_raw,
+            &inv_sig,
+            &pinned,
+            "UPOW-TESTNET-2",
+            "beta",
+            2000,
+            Some((inv_dir.path(), "release-inventory-v1.json", "release-inventory-v1.json.sig")),
+        )
+        .unwrap();
+        assert_eq!(verified_inv.entries.len(), 6);
+
+        // Unexpected leftover file MUST be rejected
+        std::fs::write(inv_dir.path().join("unexpected-leftover.bin"), b"junk").unwrap();
+        assert!(matches!(
+            verify_release_inventory(
+                &inv_raw,
+                &inv_sig,
+                &pinned,
+                "UPOW-TESTNET-2",
+                "beta",
+                2000,
+                Some((inv_dir.path(), "release-inventory-v1.json", "release-inventory-v1.json.sig")),
+            ),
+            Err(ReleaseManifestError::InvalidInventory(_))
         ));
     }
 }

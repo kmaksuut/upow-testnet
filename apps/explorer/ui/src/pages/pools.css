@@ -1,0 +1,29 @@
+.pool-view { padding-block: clamp(1rem, 4vw, 3rem); overflow-wrap: anywhere; }
+.pool-view h1 { margin-block: .5rem; font-size: clamp(1.8rem, 5vw, 3rem); letter-spacing: -.04em; }
+.pool-view h2 { font-size: 1.15rem; margin-top: 2rem; }
+.pool-view p { max-width: 72ch; line-height: 1.65; color: var(--muted); }
+.pool-view a { color: var(--accent-strong); }
+.pool-view label { display: grid; gap: .4rem; width: min(100%, 24rem); margin: 1.5rem 0; }
+.pool-view table { font-variant-numeric: tabular-nums; background: var(--surface); }
+.pool-view th[scope=row] { text-transform: none; text-align: left; letter-spacing: normal; font-size: 1rem; }
+.pool-identity, .pool-marks, .pool-mark { display: flex; align-items: center; gap: .75rem; }
+.pool-marks { flex-wrap: wrap; gap: .4rem; margin-top: .4rem; }
+.pool-logo { flex: 0 0 2.4rem; text-align: center; background: var(--accent-strong); color: var(--accent-ink);
+  font: 800 1.15rem/2.4rem system-ui; border-radius: 35% 35% 50% 50%; }
+.pool-mark { color: var(--muted); font-weight: 600; font-size: .78rem; gap: .25rem; }
+.pool-mark.official { color: var(--accent-strong); }
+.pool-mark.verified { color: #75ceff; }
+.pool-mark.supporter { color: #8cdebf; }
+.pool-mark.sponsor { color: #d7aeff; }
+.pool-insights { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1px; background: var(--line); padding: 1px; }
+.pool-insights div { padding: 1rem; background: var(--surface); }
+.pool-insights dt { color: var(--muted); font-size: .85rem; }
+.pool-insights dd { margin: .5rem 0 0; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+@media (max-width: 960px) {
+  .pool-view table, .pool-view tbody, .pool-view tr, .pool-view th[scope=row] { display: block; min-width: 0; width: 100%; white-space: normal; }
+  .pool-view tr { padding: .6rem; border-bottom: 1px solid var(--line); }
+  .pool-view thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .pool-view td { display: flex; justify-content: space-between; gap: .7rem; white-space: normal; }
+  .pool-view td::before { content: attr(data-label); color: var(--muted); }
+}

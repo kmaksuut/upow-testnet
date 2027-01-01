@@ -42,6 +42,7 @@ object UpowNative {
         recipientCount: Int,
         reservedOutpointsJson: String,
     ): String
+    external fun nativePoolControl(request: String): String
     external fun nativeValidateAddress(address: String): String
     external fun nativeSignPreparedTransfer(walletsDir: String, accountId: String, previewJson: String, passphrase: String): String
     external fun nativeClassifySubmitReceipt(
@@ -67,5 +68,6 @@ object UpowNative {
     external fun nativeCurrentRemoteSessionGen(): Long
     external fun nativeEvalRemoteWorkSlice(jobJson: String, maxNonces: Int, cpuDutyPct: Int): String
     external fun nativeEvalRemoteWorkSliceWithGen(jobJson: String, maxNonces: Int, cpuDutyPct: Int, sessionGen: Long): String
+    external fun nativeEvalRemoteWorkSliceWithGenSlot(jobJson: String, maxNonces: Int, cpuDutyPct: Int, sessionGen: Long, workerSlot: Int): String
     external fun nativeStopRemoteMiner(): String
 }

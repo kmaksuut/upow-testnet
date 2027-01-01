@@ -1,13 +1,9 @@
-//! Standalone Android wallet & remote solo-miner bridge for `UPOW-TESTNET-2` (v1.0.2).
-//!
-//! Safety guarantees:
-//! - NO embedded validator, NO `chain.db`, NO `remove_dir_all` on user data.
-//! - K13 single-writer lock file + atomic temp-file write + `sync_all()` + parent dir fsync
-//!   across create, switch, backup, and restore.
-//! - Active network strictly pinned to `UPOW-TESTNET-2` (`ut21...` addresses; retired `utn1` rejected).
-//! - Remote solo mining reuses `upow_miner::remote` (`1 x 128 MiB` scratch, K08 decimal string nonces,
-//!   K12 coinbase Merkle proof verification, monotonic `session_gen` cancel).
+//! Standalone Android wallet and private pool client for UPOW-TESTNET-2.
+//! The bundled app exposes only pinned mining pools in its direct build.
+//! Legacy remote work functions are retained for lower-level compatibility.
 
+#[path = "../../../pool_session.rs"]
+mod pool_session;
 pub mod jni_bridge;
 pub use upow_miner::remote as remote_miner;
 pub mod wallet_chain;

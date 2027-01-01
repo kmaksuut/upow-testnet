@@ -99,6 +99,27 @@ export function App() {
   const [minerMode, setMinerMode] = useState<"multi-scratch" | "two-scratch" | "single-scratch">("multi-scratch");
   const [minerDuty, setMinerDuty] = useState(50);
   const [minerThreads, setMinerThreads] = useState(0);
+  const [poolMode, setPoolMode] = useState(false);
+  const [poolServer, setPoolServer] = useState("");
+  const [poolPin, setPoolPin] = useState("");
+  type PoolStatus = { state: string; active: boolean; accepted?: number; rejected?: number; hps?: number; attempts?: number };
+  const [pool, setPool] = useState<PoolStatus>({ state: "idle", active: false });
+  const poolRequest = useRef(0);
+  useEffect(() => {
+    let closed = false;
+    const refresh = () => {
+      const id = poolRequest.current;
+      callBackend<PoolStatus>("pool_control", { action: "status" }).then((v) => {
+        if (!closed && id === poolRequest.current) {
+          setPool(v);
+          if (v.active) setPoolMode(true);
+        }
+      }).catch(() => {});
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 2500);
+    return () => { closed = true; window.clearInterval(timer); };
+  }, []);
   const [minerBusy, setMinerBusy] = useState(false);
 
   // Wallet & Tabs
@@ -360,6 +381,23 @@ export function App() {
     }
   };
 
+  const changePool = async (action: "start" | "stop") => {
+    setMinerBusy(true);
+    poolRequest.current++;
+    try {
+      const next = await callBackend<PoolStatus>("pool_control", action === "stop" ? {action} : {
+        action, server: poolServer.trim(), pin: poolPin.trim(), payout: minerPayout.trim(),
+        threads: minerThreads || 1, duty: minerDuty,
+      });
+      setPool(next);
+    } catch (err) {
+      notify("bad", String(err));
+    } finally {
+      poolRequest.current++;
+      setMinerBusy(false);
+    }
+  };
+
   const tipH = safeBigInt(status?.active_tip?.height);
   const safeBlocks = useMemo(() => (Array.isArray(blocks) ? blocks : []), [blocks]);
 
@@ -435,10 +473,34 @@ export function App() {
                 const dbBytes = Number(safeBigInt(storageStatus?.db_file_bytes));
                 const walBytes = Number(safeBigInt(storageStatus?.wal_file_bytes));
                 const shmBytes = Number(safeBigInt(storageStatus?.shm_file_bytes));
-                const spoolBytes = Number(safeBigInt(storageStatus?.spool_bytes));
-                const totalArchiveBytes = dbBytes + walBytes + shmBytes;
+                const spoolBytes = Number(safeBigInt(storageStatus?.spool_bytes_measured ?? storageStatus?.spool_bytes));
+                const sqliteFilesBytes = storageStatus?.sqlite_files_bytes
+                  ? Number(safeBigInt(storageStatus.sqlite_files_bytes))
+                  : dbBytes + walBytes + shmBytes;
+                const totalWithSpoolBytes = storageStatus?.total_storage_bytes
+                  ? Number(safeBigInt(storageStatus.total_storage_bytes))
+                  : sqliteFilesBytes + spoolBytes;
+                const retentionMode = storageStatus?.effective_retention_mode
+                  ?? (status ? (status.archive_enabled ? "archive" : "pruned") : "unknown");
+                const modeLabel =
+                  retentionMode === "archive"
+                    ? "Archive"
+                    : retentionMode === "archive_with_prior_pruning"
+                      ? "Archive (prior prune)"
+                      : retentionMode === "pruned"
+                        ? "Pruned"
+                        : "Unknown";
+                const storageHeading =
+                  retentionMode === "archive" || retentionMode === "archive_with_prior_pruning"
+                    ? "Archive Storage"
+                    : retentionMode === "pruned"
+                      ? "Pruned Storage"
+                      : "Node Storage";
                 const prunedBelow = safeBigInt(storageStatus?.pruned_below_height);
                 const hasStorage = storageStatus !== null;
+                const obsTime = storageStatus?.measured_at_unix
+                  ? new Date(Number(storageStatus.measured_at_unix) * 1000).toISOString().slice(11, 19) + " UTC"
+                  : null;
                 return (
                   <div style={{ display: "grid", gap: 16, width: "100%" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -513,7 +575,7 @@ export function App() {
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                           <Activity size={16} style={{ color: "var(--accent-strong)" }} />
-                          <h2 style={{ margin: 0, fontSize: 15 }}>Network Status &amp; Archive Storage</h2>
+                          <h2 style={{ margin: 0, fontSize: 15 }}>Network Status &amp; {storageHeading}</h2>
                         </div>
                         <StatusBadge tone={status?.ready ? "ok" : "warn"}>
                           {status?.ready ? "Node Ready" : status ? "Syncing / Not Ready" : "Offline"}
@@ -532,7 +594,7 @@ export function App() {
                         />
                         <MetricCard
                           label="Node Mode"
-                          value={status?.archive_enabled ? "Archive" : status ? "Pruned" : "—"}
+                          value={status || storageStatus ? modeLabel : "—"}
                           sub={
                             storageStatus
                               ? `${storageStatus.owner_index_enabled ? "Owner index on" : "Owner index off"} · ${
@@ -542,11 +604,11 @@ export function App() {
                           }
                         />
                         <MetricCard
-                          label="Archive DB Size"
-                          value={hasStorage ? formatBytes(totalArchiveBytes) : "—"}
+                          label="SQLite files + spool"
+                          value={hasStorage ? formatBytes(totalWithSpoolBytes) : "—"}
                           sub={
                             hasStorage
-                              ? `DB ${formatBytes(dbBytes)} · WAL ${formatBytes(walBytes)} · SHM ${formatBytes(shmBytes)} (Spool ${formatBytes(spoolBytes)})`
+                              ? `SQLite files ${formatBytes(sqliteFilesBytes)} (DB ${formatBytes(dbBytes)} · WAL ${formatBytes(walBytes)} · SHM ${formatBytes(shmBytes)}) · Spool ${formatBytes(spoolBytes)}${obsTime ? ` · ${obsTime}` : ""}`
                               : "Unavailable"
                           }
                           tone="ok"
@@ -595,11 +657,51 @@ export function App() {
                 <div style={{ display: "grid", gap: 16, width: "100%" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <h1 style={{ margin: 0 }}>Miner</h1>
+                    <label className="upow-label">Mining mode
+                      <select className="upow-input" value={poolMode ? "pool" : "solo"}
+                        disabled={minerBusy || pool.active || isMining || mState === "paused" || mState === "waiting_for_sync"}
+                        onChange={e => setPoolMode(e.target.value === "pool")}>
+                        <option value="solo">Solo</option>
+                        <option value="pool">Pool (closed pilot)</option>
+                      </select>
+                    </label>
+                    {poolMode ? <StatusBadge tone={pool.state === "hashing" ? "ok" : "warn"}>{pool.state}</StatusBadge> :
                     <StatusBadge tone={isMining ? "ok" : mState === "paused" ? "warn" : "bad"}>
                       {minerStatus?.state ?? "stopped"}
-                    </StatusBadge>
+                    </StatusBadge>}
                   </div>
-
+                  {poolMode ? <>
+                    <div className="upow-metric-grid" aria-live="polite">
+                      <MetricCard label="Session rate" value={formatHashrateAuto(pool.hps ?? 0)} />
+                      <MetricCard label="Accepted shares" value={pool.accepted ?? 0} />
+                      <MetricCard label="Rejected shares" value={pool.rejected ?? 0} />
+                      <MetricCard label="Attempts" value={pool.attempts ?? 0} />
+                    </div>
+                    <div className="upow-card responsive-form-stack">
+                      <p>Verify the pool ID independently. A share records work. Only a successful block can pay rewards, subject to 100-block maturity.</p>
+                      <label>Private pool IP and port
+                        <input className="upow-input mono" value={poolServer} disabled={pool.active || minerBusy} placeholder="127.0.0.1:3333" onChange={e => setPoolServer(e.target.value)} />
+                      </label>
+                      <label>Pool ID
+                        <input className="upow-input mono" value={poolPin} disabled={pool.active || minerBusy} maxLength={64} placeholder="64 hexadecimal digits" onChange={e => setPoolPin(e.target.value)} />
+                      </label>
+                      <label>Payout address
+                        <input className="upow-input mono" value={minerPayout} disabled={pool.active || minerBusy} onChange={e => setMinerPayout(e.target.value)} />
+                      </label>
+                      <label>Threads (128 MiB each)
+                        <input className="upow-input" type="number" min={1} max={16} value={minerThreads || 1} disabled={pool.active || minerBusy} onChange={e => setMinerThreads(Number(e.target.value))} />
+                      </label>
+                      <label>CPU duty {minerDuty}%
+                        <input type="range" min={10} max={100} value={minerDuty} disabled={pool.active || minerBusy} onChange={e => setMinerDuty(Number(e.target.value))} />
+                      </label>
+                      {pool.state === "pool_error" && <p role="alert">Connection failed. Check the endpoint, network and pool ID.</p>}
+                      <button type="button" className={pool.active ? "upow-btn danger" : "upow-btn primary"}
+                        disabled={minerBusy || (!pool.active && (!poolServer || !minerPayout || !/^[a-fA-F0-9]{64}$/.test(poolPin) || minerThreads > 16 || minerThreads < 0))}
+                        onClick={() => void changePool(pool.active ? "stop" : "start")}>
+                        {pool.active ? "Stop pool mining" : "Start pool mining"}
+                      </button>
+                    </div>
+                  </> : <>
                   <div className="upow-metric-grid">
                     <MetricCard label="Hashrate" value={minerStatus ? formatHashrateAuto(minerStatus.hashes_per_sec) : "0.00 H/s"} />
                     <MetricCard label="Threads" value={minerStatus?.worker_threads ?? 0} />
@@ -683,6 +785,7 @@ export function App() {
                       )}
                     </div>
                   </div>
+                  </>}
                 </div>
               )}
 

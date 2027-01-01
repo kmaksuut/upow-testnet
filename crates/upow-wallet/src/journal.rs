@@ -125,6 +125,22 @@ pub struct JournalEntry {
     pub last_http_status: Option<u16>,
     #[serde(default)]
     pub retry_after_unix: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_tx_hex: Option<String>,
+    #[serde(default)]
+    pub retry_attempts: u32,
+}
+
+impl JournalEntry {
+    /// Checks whether a manual retry is allowed at `now_unix`, returning `Err(remaining_secs)` before deadline (R09).
+    pub fn can_retry_at(&self, now_unix: u64) -> Result<(), u64> {
+        if let Some(until) = self.retry_after_unix {
+            if now_unix < until {
+                return Err(until - now_unix);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -428,6 +444,8 @@ mod tests {
             replaced_by_txid: None,
             last_http_status: None,
             retry_after_unix: None,
+            raw_tx_hex: None,
+            retry_attempts: 0,
         };
         j.reserve(e1.clone()).unwrap();
         // Duplicate click rejected
@@ -462,6 +480,8 @@ mod tests {
             replaced_by_txid: None,
             last_http_status: None,
             retry_after_unix: None,
+            raw_tx_hex: None,
+            retry_attempts: 0,
         };
         assert!(matches!(j.reserve(conflict), Err(JournalError::OutpointReserved(_))));
         // Cannot abandon uncertain broadcast by timeout
@@ -501,6 +521,8 @@ mod tests {
             replaced_by_txid: None,
             last_http_status: None,
             retry_after_unix: None,
+            raw_tx_hex: None,
+            retry_attempts: 0,
         };
         j.reserve(e2).unwrap();
         assert_eq!(j.reserved_outpoints(cid, "acct-a").len(), 2);
@@ -565,6 +587,8 @@ mod tests {
                 replaced_by_txid: None,
                 last_http_status: Some(200),
                 retry_after_unix: None,
+                raw_tx_hex: None,
+                retry_attempts: 0,
             });
         }
         for i in 0..2u64 {
@@ -592,6 +616,8 @@ mod tests {
                 replaced_by_txid: None,
                 last_http_status: Some(504),
                 retry_after_unix: None,
+                raw_tx_hex: None,
+                retry_attempts: 0,
             });
         }
         j.prune_resolved_keeping_active(500);
@@ -624,6 +650,8 @@ mod tests {
             replaced_by_txid: None,
             last_http_status: None,
             retry_after_unix: None,
+            raw_tx_hex: None,
+            retry_attempts: 0,
         };
         j.record_rbf_replacement("unc-0", rbf, 3000).unwrap();
         assert_eq!(

@@ -33,6 +33,7 @@ pub use snapshot::{
 };
 pub use spool::{read_file_capped, BlockSpool};
 pub use store::{
+    compute_sqlite_files_bytes, compute_total_storage_bytes, effective_retention_mode,
     BlockMetaEntry, CheckpointStatus, OwnerHistoryEntry, SqliteChainStore, StorageStats,
     TxIndexEntry,
 };

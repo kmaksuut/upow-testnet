@@ -29,6 +29,13 @@ export interface StorageStatusDto {
   wal_file_bytes: string;
   shm_file_bytes: string;
   spool_bytes: string;
+  sqlite_files_bytes?: string | null;
+  total_storage_bytes?: string | null;
+  spool_bytes_measured?: string | null;
+  effective_retention_mode?: string | null;
+  archive_storage_bytes?: string | null;
+  pruned_storage_bytes?: string | null;
+  measured_at_unix?: string | null;
   page_size: string;
   page_count: string;
   freelist_count: string;
@@ -223,6 +230,12 @@ export interface BalanceHistoryDto {
   }>;
   events: BalanceHistoryEvent[];
   last_synced_height: number;
+  total_events?: number;
+  page_offset?: number;
+  page_limit?: number;
+  has_more?: boolean;
+  oldest_cached_height?: number;
+  backfill_incomplete?: boolean;
 }
 
 export interface ContactEntry {
@@ -345,8 +358,27 @@ export interface RbfPreviewDto {
   added_spare_utxo: boolean;
 }
 
+export interface JournalEntryDto {
+  approval_key: string;
+  account_id: string;
+  intent: string;
+  state: string;
+  txid_hex?: string | null;
+  recipient_summary: string;
+  amount_atomic: string;
+  fee_atomic: string;
+  burn_atomic: string;
+  created_unix: number;
+  updated_unix: number;
+  last_error?: string | null;
+  last_http_status?: number | null;
+  retry_after_unix?: number | null;
+  raw_tx_hex?: string | null;
+  retry_attempts?: number;
+}
+
 export interface UpdateStepStatusDto {
-  stage: "checked" | "downloaded" | "verified" | "installed" | "up_to_date" | "rejected";
+  stage: "checked" | "downloaded" | "verified" | "installed" | "up_to_date" | "indeterminate" | "rejected";
   channel: string;
   version: string | null;
   asset_name: string | null;

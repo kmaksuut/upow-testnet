@@ -34,13 +34,40 @@ export function SettingsView({
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateStage, setUpdateStage] = useState<string>("");
   const [stepStatus, setStepStatus] = useState<UpdateStepStatusDto | null>(null);
+  const [roleProfile, setRoleProfile] = useState<{ app_mode?: string; archive?: boolean } | null>(null);
+  const [roleBusy, setRoleBusy] = useState(false);
+  const [pendingRestart, setPendingRestart] = useState(false);
+  const [confirmPruneOpen, setConfirmPruneOpen] = useState(false);
 
   useEffect(() => {
     callBackend<DesktopUpdatePrefs>("get_update_prefs").then(setPrefs).catch(() => {});
     callBackend<{ desktop_version: string; node_version: string | null }>("get_desktop_about_info")
       .then(setAbout)
       .catch(() => {});
+    callBackend<{ app_mode?: string; archive?: boolean }>("get_connection_profile")
+      .then(setRoleProfile)
+      .catch(() => {});
   }, []);
+
+  const currentRole = roleProfile?.app_mode ?? (roleProfile?.archive === false ? "pruned_validator" : "archive_validator");
+
+  const applyDesktopRole = async (nextRole: string, confirmPrune: boolean) => {
+    setRoleBusy(true);
+    try {
+      const updated = await callBackend<{ app_mode?: string; archive?: boolean }>("set_desktop_role", {
+        appMode: nextRole,
+        confirmPrune,
+      });
+      setRoleProfile(updated);
+      setPendingRestart(true);
+      setConfirmPruneOpen(false);
+      onNotify("ok", `Node role saved (${nextRole.replace(/_/g, " ")}). Restart the managed node to apply.`);
+    } catch (e) {
+      onNotify("bad", String(e));
+    } finally {
+      setRoleBusy(false);
+    }
+  };
 
   const persistPrefs = async (next: DesktopUpdatePrefs) => {
     setPrefs(next);
@@ -71,8 +98,15 @@ export function SettingsView({
         channel: res.channel,
       });
       if (res.stage === "checked") {
-        setUpdateStage(`Verified ML-DSA-87 manifest for v${res.version} (seq ${res.release_sequence}). Ready to download.`);
-        onNotify("ok", `Verified manifest for v${res.version}.`);
+        setUpdateStage(
+          `Step 1/4 complete — ML-DSA-87 manifest signature verified for v${res.version} (seq ${res.release_sequence}). Payload integrity & SFX format check pending download.`
+        );
+        onNotify("ok", `Manifest signature verified for v${res.version}.`);
+      } else if (res.stage === "indeterminate") {
+        setUpdateStage(
+          `Search indeterminate: ${res.reason.replace(/_/g, " ")}. Bounded release page limit reached — no update applied.`
+        );
+        onNotify("warn", "Update search indeterminate (page limit reached).");
       } else {
         setUpdateStage(`Check stopped: ${res.reason.replace(/_/g, " ")}.`);
         onNotify("info", `Update check: ${res.reason.replace(/_/g, " ")}.`);
@@ -112,7 +146,9 @@ export function SettingsView({
     try {
       const res = await callBackend<UpdateStepStatusDto>("verify_staged_update");
       setStepStatus(res);
-      setUpdateStage(`Verified SHA-384 & SFX V4 footer for v${res.version}. Ready to install.`);
+      setUpdateStage(
+        `Step 3/4 complete — SHA-384 payload digest & SFX V4 format marker verified for v${res.version}. Hybrid publisher signatures require independent TCI verification record. Ready to launch installer handoff.`
+      );
       onNotify("ok", `v${res.version} verified and ready to install.`);
     } catch (e) {
       const msg = String(e);
@@ -130,7 +166,9 @@ export function SettingsView({
     setUpdateStage("Running pre-handoff re-hash and launching verified installer…");
     try {
       await callBackend("install_verified_update");
-      setUpdateStage(`Installer launched for v${stepStatus.version}. Closing app…`);
+      setUpdateStage(
+        `Step 4/4 — Pending handoff recorded and installer launched for v${stepStatus.version}. Installation completes outside the app.`
+      );
     } catch (e) {
       const msg = String(e);
       setUpdateStage(`Install aborted: ${msg}`);
@@ -278,13 +316,70 @@ export function SettingsView({
               Add Peer
             </button>
           </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", paddingTop: 4, borderTop: "1px solid var(--line-subtle)" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, flex: 1, minWidth: 200 }}>
+              <span style={{ color: "var(--muted)" }}>Node Role</span>
+              <select
+                aria-label="Node retention role"
+                className="upow-select"
+                style={{ width: "auto" }}
+                disabled={roleBusy || !roleProfile}
+                value={currentRole}
+                onChange={(e) => {
+                  const target = e.target.value;
+                  if (target === currentRole) return;
+                  if (currentRole === "archive_validator" && target === "pruned_validator") {
+                    setConfirmPruneOpen(true);
+                  } else {
+                    void applyDesktopRole(target, false);
+                  }
+                }}
+              >
+                <option value="archive_validator">Archive validator</option>
+                <option value="pruned_validator">Pruned validator (512 blocks)</option>
+                <option value="wallet">Wallet-only</option>
+                <option value="attached_pilot">Attached external node</option>
+              </select>
+            </label>
+            {pendingRestart && (
+              <StatusBadge tone="warn">Restart pending</StatusBadge>
+            )}
+          </div>
+          {confirmPruneOpen && (
+            <div style={{ padding: "10px 12px", borderRadius: 8, border: "1px solid var(--warn)", background: "var(--surface-2)", fontSize: 12.5, display: "grid", gap: 8 }}>
+              <div>
+                Switching from <strong>Archive</strong> to <strong>Pruned</strong> may remove historical block bodies older than 512 blocks after restart. Restoring full archive coverage later may require re-downloading older blocks.
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className="upow-btn sm danger"
+                  disabled={roleBusy}
+                  onClick={() => void applyDesktopRole("pruned_validator", true)}
+                >
+                  Confirm Pruned Role
+                </button>
+                <button
+                  type="button"
+                  className="upow-btn sm ghost"
+                  disabled={roleBusy}
+                  onClick={() => setConfirmPruneOpen(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button
               type="button"
               className="upow-btn"
               onClick={() => {
                 void callBackend("restart_managed_node")
-                  .then(() => onNotify("info", "Managed node restarting…"))
+                  .then(() => {
+                    setPendingRestart(false);
+                    onNotify("info", "Managed node restarting…");
+                  })
                   .catch((e) => onNotify("bad", String(e)));
               }}
             >

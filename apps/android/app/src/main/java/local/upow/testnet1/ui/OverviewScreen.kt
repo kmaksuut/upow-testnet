@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import local.upow.testnet1.BuildConfig
 import local.upow.testnet1.data.ActivityItem
 import local.upow.testnet1.data.ActivityKind
 import local.upow.testnet1.data.MinerUiState
@@ -263,8 +264,12 @@ fun OverviewScreen(
                     style = MaterialTheme.typography.bodySmall.merge(TabularStyle),
                     color = UpowColors.Muted,
                 )
-                TextButton(onClick = onGoMiner) {
-                    Text(if (miner.isRunning) "Manage" else "Open miner", color = UpowColors.Accent)
+                if (BuildConfig.MINING_ENABLED) {
+                    TextButton(onClick = onGoMiner) {
+                        Text(if (miner.isRunning) "Manage" else "Open miner", color = UpowColors.Accent)
+                    }
+                } else {
+                    Text("Disabled in Play", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
                 }
             }
         }
