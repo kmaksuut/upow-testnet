@@ -305,6 +305,7 @@ object MinerController {
 
         val monitor = Thread {
             var nextNotice = 0L
+            var saved = false
             try {
                 while (runningFlag && activeSessionGen == sessionGen) {
                     val bg = _state.value.backgroundOptIn && UpowNotifier.hasNotificationPermission(appCtx)
@@ -322,6 +323,14 @@ object MinerController {
                                 accepted = v.optLong("accepted"), stale = v.optLong("rejected"),
                                 sessionHps = v.optDouble("hps", 0.0),
                             ) }
+                            if (!saved && v.optLong("jobs") > 0L && guard == null) {
+                                val manual = server != BuildConfig.OFFICIAL_POOL || pin != BuildConfig.OFFICIAL_POOL_PIN
+                                appCtx.getSharedPreferences("pool-v3", Context.MODE_PRIVATE).edit()
+                                    .putBoolean("custom", manual)
+                                    .putString("endpoint", if (manual) server else "")
+                                    .putString("pin", if (manual) pin else "").apply()
+                                saved = true
+                            }
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (bg && now >= nextNotice) {
                                 nextNotice = now + 3000
@@ -370,7 +379,7 @@ object MinerController {
 
     @Synchronized
     private fun stopInternal(context: Context, reason: String) {
-        runCatching { UpowNative.nativePoolControl("""{"action":"stop"}""") }
+        if (BuildConfig.MINING_ENABLED) runCatching { UpowNative.nativePoolControl("""{"action":"stop"}""") }
         runningFlag = false
         val threads = workerThreads
         workerThreads = emptyList()

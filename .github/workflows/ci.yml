@@ -25,6 +25,10 @@ jobs:
           toolchain: stable
       - name: Run workspace unit & integration tests (excluding long failover & live snapshot)
         run: cargo test --workspace --locked --no-fail-fast -- --skip three_node_failover_and_rejoin_preserves_consensus --skip replay_live_snapshot_read_only_if_configured
+      - name: Check real CLI startup and crash recovery on loopback
+        run: |
+          cargo build --locked -p upow-cli
+          python3 scripts/test_pool_cli.py
       - name: Run PQ01/PQ02 transport & identity tests
         run: cargo test --locked -p upow-net --test pq_transport_suite
       - name: Run PQ05 crypto-agility & PQ03 release manifest verifier tests
@@ -34,7 +38,7 @@ jobs:
           cargo test --locked -p upow-primitives
           cargo test --locked -p upow-consensus
       - name: Run three-node failover (release)
-        run: cargo test --release --locked -p upow-node --test three_node_failover
+        run: cargo test --release --locked -p upow-node --test three_node_failover --test sharechain_lab
       - name: Check formatting & whitespace
         run: git diff --check
 
@@ -51,12 +55,12 @@ jobs:
           node-version: "22"
       - name: Locked release builds for web-miner & web-wallet
         run: |
-          cargo build --locked --release --target wasm32-unknown-unknown --manifest-path apps/web-miner/Cargo.toml
-          cargo build --locked --release --target wasm32-unknown-unknown --manifest-path apps/web-wallet/Cargo.toml
+          python3 scripts/build_web_wasm.py
       - name: Run worker and WASM entropy-adapter tests
         run: |
           node apps/web-miner/worker.test.mjs
           node apps/web-wallet/keys.test.mjs
+          node scripts/verify_wasm_outputs.mjs --wallet-wasm apps/web-wallet/target/wasm32-unknown-unknown/release/upow_web_wallet.wasm --miner-wasm apps/web-miner/target/wasm32-unknown-unknown/release/upow_web_miner.wasm
 
   desktop-windows:
     runs-on: windows-latest
@@ -146,7 +150,9 @@ jobs:
           toolchain: stable
           targets: aarch64-linux-android
       - name: Run Android Rust host tests
-        run: cargo test --locked --manifest-path apps/android/rust/Cargo.toml
+        run: |
+          cargo test --locked --manifest-path apps/android/rust/Cargo.toml
+          cargo test --locked --manifest-path apps/android/rust/Cargo.toml --features direct-mining
       - name: Accept Android SDK licenses & run JVM unit tests + lint
         working-directory: apps/android
         run: |

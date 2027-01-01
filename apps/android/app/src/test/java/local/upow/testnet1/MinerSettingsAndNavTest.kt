@@ -2,6 +2,8 @@ package local.upow.testnet1
 
 import local.upow.testnet1.data.ActivityFilter
 import local.upow.testnet1.data.ActivityItem
+import local.upow.testnet1.data.transferStage
+import local.upow.testnet1.data.TransferStage
 import local.upow.testnet1.data.ActivityKind
 import local.upow.testnet1.data.AppUpdater
 import local.upow.testnet1.data.DeviceSafetySnapshot
@@ -18,6 +20,17 @@ import org.junit.Test
 import java.math.BigInteger
 
 class MinerSettingsAndNavTest {
+    @Test fun noConfirmationFromUnknownOrMissingHeight() {
+        val tx = ActivityItem("test",ActivityKind.PENDING,"timeout",BigInteger.ONE)
+        assertEquals(TransferStage.UNCERTAIN,tx.transferStage())
+        assertEquals(TransferStage.WAITING,tx.copy(status="queued").transferStage())
+        assertEquals(TransferStage.PENDING,tx.copy(status="mempool_accepted").transferStage())
+        assertEquals(TransferStage.UNCERTAIN,tx.copy(status="Confirmed").transferStage())
+        assertEquals(TransferStage.CONFIRMED,tx.copy(status="Confirmed",blockHeight=20L,confirmations=1L).transferStage())
+        assertEquals(TransferStage.ORPHANED,tx.copy(status="orphaned").transferStage())
+        assertEquals(TransferStage.RESTORED,tx.copy(status="restored_after_reorg").transferStage())
+    }
+
 
     @Test
     fun r23_charging_and_plugged_in_never_trigger_low_battery_stop() {

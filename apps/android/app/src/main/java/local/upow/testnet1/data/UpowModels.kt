@@ -492,3 +492,21 @@ fun groupActivitiesByDate(
     }
     return grouped.map { (label, list) -> ActivityDateGroup(label, list) }
 }
+
+enum class TransferStage(val label: String) {
+    PREPARED("Prepared"), SIGNED("Signed"), BROADCAST("Broadcasting"),
+    UNCERTAIN("Submitted / unverified"), WAITING("Queued"), PENDING("Pending"),
+    CONFIRMED("Confirmed"), IMMATURE("Immature reward"), REPLACED("Replaced"),
+    CONFLICTED("Conflicted"), EXPIRED("Expired"), EVICTED("Evicted"), ORPHANED("Orphaned"),
+    RESTORED("Restored to mempool"), REJECTED("Rejected"), UNKNOWN("Unknown")
+}
+
+fun ActivityItem.transferStage(): TransferStage = when (status.lowercase()) {
+    "confirmed" -> if (confirmations > 0 && blockHeight != null) TransferStage.CONFIRMED else TransferStage.UNCERTAIN
+    "immature" -> TransferStage.IMMATURE
+    "pending", "mempool_pending", "mempool_accepted" -> TransferStage.PENDING
+    "queued", "rate_limited" -> TransferStage.WAITING
+    "submitted", "timeout", "unknown" -> TransferStage.UNCERTAIN
+    "restored", "restored_after_reorg" -> TransferStage.RESTORED
+    else -> TransferStage.entries.firstOrNull { it.name.equals(status, true) } ?: TransferStage.UNKNOWN
+}

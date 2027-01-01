@@ -1,4 +1,4 @@
-//! Post-quantum TLS 1.3 Stratum v2 + VarDiff server and client backed by durable `P2PoolEngine`.
+//! Post-quantum TLS 1.3 Stratum v3 + VarDiff server and client backed by durable `P2PoolEngine`.
 //!
 //! Security & scalability guarantees (PQ01, PQ02, K08, O17, O18, O19):
 //! - Encrypted end-to-end with `PqTlsTransport` (TLS 1.3 + `SecP384r1MLKEM1024` + mutual `ML-DSA-87`).
@@ -6,8 +6,7 @@
 //! - Persisted pool identity (`pool-identity-v2.json`) and optional client peer pin (`PeerAuthPolicy`).
 //! - K08: durable atomic PPLNS state (`p2pool-state-v1.json`) restored BEFORE advertising ready or
 //!   issuing jobs; shares are durably persisted off the async hot path BEFORE sending `ShareAck`.
-//! - O17: `rebuild_shared_template` uses `template_weight_pairs_for_reward` (honoring
-//!   `min_payout_atomic` with `DustPayoutPolicy::HoldAndCarryForward`).
+//! - O17: direct allocation from verified work after fee-aware transaction selection.
 //! - O18: every issued `NewJob` carries an immutable `IssuedJobRecord` (`job_id`, `epoch`,
 //!   `nonce_start..nonce_end`, `share_target`, `expires_at_unix`); submissions validate strictly
 //!   against the job's immutable target; rate-limit keys by IP (not ephemeral session ID);
@@ -41,7 +40,7 @@ use crate::p2pool::{
     PersistedP2PoolState, ShareAdmitResult,
 };
 
-pub const STRATUM_PROTOCOL_VERSION: u16 = 2;
+pub const STRATUM_PROTOCOL_VERSION: u16 = 3;
 const MAX_STRATUM_MSG_BYTES: usize = 32 * 1024;
 const WORKER_READ_TIMEOUT: Duration = Duration::from_secs(120);
 const SHUTDOWN_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
@@ -91,6 +90,28 @@ impl StratumServerConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkerProfile {
+    Standard,
+    Mini,
+}
+impl WorkerProfile {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "mini" => Ok(Self::Mini),
+            "standard" => Ok(Self::Standard),
+            _ => Err("Expected mini or standard".into()),
+        }
+    }
+    pub fn seconds(self, standard: u64) -> u64 {
+        match self {
+            Self::Standard => standard.clamp(15, 30),
+            Self::Mini => 45,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StratumMsg {
@@ -98,11 +119,16 @@ pub enum StratumMsg {
         worker_name: String,
         payout_owner_hex: String,
         protocol_version: u16,
+        profile: WorkerProfile,
     },
     Subscribed {
         session_id: String,
         chain_id_hex: String,
         initial_share_target_hex: String,
+        profile: WorkerProfile,
+        fee_bps: u16,
+        min_payout: u64,
+        fallback_owner_hex: String,
     },
     NewJob {
         job_id: String,
@@ -202,9 +228,21 @@ impl VarDiffState {
         let avg = elapsed_secs / ((self.recent_share_times.len() - 1) as f64);
         let goal = self.target_share_secs as f64;
         let next = if avg < goal * 0.5 {
-            scale_target(self.share_target, 1, 2, min_network_target, max_share_target)
+            scale_target(
+                self.share_target,
+                1,
+                2,
+                min_network_target,
+                max_share_target,
+            )
         } else if avg > goal * 2.0 {
-            scale_target(self.share_target, 2, 1, min_network_target, max_share_target)
+            scale_target(
+                self.share_target,
+                2,
+                1,
+                min_network_target,
+                max_share_target,
+            )
         } else {
             return None;
         };
@@ -272,7 +310,7 @@ struct PoolShared {
     template: Mutex<Option<Arc<SharedEpochTemplate>>>,
     job_watch: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
-    sessions: Mutex<HashMap<String, [u64; 2]>>,
+    sessions: Mutex<HashMap<String, (Hash384, [u64; 2])>>,
     share_commit: tokio::sync::Mutex<()>,
     persist_tx: Option<mpsc::Sender<PersistCmd>>,
     pool_ready: AtomicBool,
@@ -292,45 +330,26 @@ impl PoolShared {
     }
 }
 
-async fn rebuild_shared_template(shared: &Arc<PoolShared>) -> Result<Arc<SharedEpochTemplate>, String> {
+async fn rebuild_shared_template(
+    shared: &Arc<PoolShared>,
+) -> Result<Arc<SharedEpochTemplate>, String> {
     if !shared.pool_ready.load(Ordering::SeqCst) {
         return Err("pool is not ready (recovery incomplete)".into());
     }
     let epoch = shared.node.current_mining_epoch();
-    // Estimate base reward using current template reward if available, else block subsidy at tip+1.
-    let est_height = shared
+    let weights = shared
+        .p2pool
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .window_weights(shared.cfg.fallback_payout_owner);
+    let (final_blk, final_target, _, _) = shared
         .node
-        .status()
-        .await
-        .ok()
-        .map(|s| s.active_tip.height.saturating_add(1))
-        .unwrap_or(1);
-    let est_subsidy = upow_consensus::monetary::block_subsidy(est_height);
-    let payouts = {
-        let eng = shared.p2pool.lock().unwrap_or_else(|e| e.into_inner());
-        eng.template_weight_pairs_for_reward(est_subsidy, shared.cfg.fallback_payout_owner)
-    };
-    let (blk, exp_target, _tx_count, fees) = shared
-        .node
-        .build_mining_template_with_payouts_cmd(payouts.clone())
+        .build_mining_template_with_payouts_cmd(weights)
         .await
         .map_err(|e| e.to_string())?;
-    // If included fees shifted total reward across a threshold boundary, rebuild once with exact reward (O17).
-    let exact_reward = upow_consensus::monetary::block_subsidy(blk.header.height).saturating_add(fees);
-    let exact_payouts = {
-        let eng = shared.p2pool.lock().unwrap_or_else(|e| e.into_inner());
-        eng.template_weight_pairs_for_reward(exact_reward, shared.cfg.fallback_payout_owner)
-    };
-    let (final_blk, final_target) = if exact_payouts != payouts {
-        let (b2, t2, _, _) = shared
-            .node
-            .build_mining_template_with_payouts_cmd(exact_payouts)
-            .await
-            .map_err(|e| e.to_string())?;
-        (b2, t2)
-    } else {
-        (blk, exp_target)
-    };
+    if shared.node.current_mining_epoch() != epoch {
+        return Err("tip changed during template creation".into());
+    }
 
     let tpl = Arc::new(SharedEpochTemplate {
         job_id: random_hex_id(),
@@ -341,7 +360,7 @@ async fn rebuild_shared_template(shared: &Arc<PoolShared>) -> Result<Arc<SharedE
         nonce_cursor: AtomicU64::new(rand::rngs::OsRng.next_u64()),
     });
     *shared.template.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&tpl));
-    let _ = shared.job_watch.send(epoch.wrapping_add(1));
+    shared.job_watch.send_modify(|n| *n = n.wrapping_add(1));
     Ok(tpl)
 }
 
@@ -372,11 +391,22 @@ impl RunningStratumServer {
     }
 
     pub fn public_sample(&self) -> serde_json::Value {
-        let target = self.shared.template.lock().unwrap_or_else(|e| e.into_inner())
-            .as_ref().map(|t| t.expected_target);
-        let mut sessions: Vec<[u64; 2]> = self.shared.sessions.lock().unwrap_or_else(|e| e.into_inner())
-            .values().copied().collect();
-        sessions.sort_unstable_by(|a,b| b.cmp(a));
+        let target = self
+            .shared
+            .template
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.expected_target);
+        let mut sessions: Vec<[u64; 2]> = self
+            .shared
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|v| v.1)
+            .collect();
+        sessions.sort_unstable_by(|a, b| b.cmp(a));
         let eng = self.shared.p2pool.lock().unwrap_or_else(|e| e.into_inner());
         let stats = eng.stats();
         let now = unix_now();
@@ -390,13 +420,19 @@ impl RunningStratumServer {
             "miners": stats.unique_miners,
             "accepted": stats.total_shares_accepted,
             "window_shares": stats.window_len,
+            "window_work": eng.config().window_work.to_string(),
+            "record_limit": eng.config().pplns_window_shares,
             "candidates": stats.main_blocks_found,
             "hashrate": eng.sampled_hashrate(now)
         })
     }
 
     pub fn active_workers(&self) -> usize {
-        self.shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.shared
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub fn is_ready(&self) -> bool {
@@ -433,10 +469,35 @@ impl RunningStratumServer {
 
 pub async fn start_stratum_server(
     node: NodeHandle,
-    cfg: StratumServerConfig,
+    mut cfg: StratumServerConfig,
 ) -> Result<RunningStratumServer, String> {
     let manifest = ChainManifest::active_network();
 
+    if cfg.p2pool.min_payout_atomic != 0 {
+        return Err("only direct zero-threshold payouts are funded".into());
+    }
+    match (&cfg.state_path, &cfg.identity_path) {
+        (Some(st), Some(id))
+            if st != id
+                && st.try_exists().map_err(|e| e.to_string())?
+                    == id.try_exists().map_err(|e| e.to_string())? => {}
+        (None, None) => {}
+        _ => return Err("incomplete pool recovery bundle".into()),
+    }
+    let identity = match cfg.identity_path {
+        Some(ref path) => Arc::new(
+            NodeIdentity::load_or_enroll(path)
+                .map_err(|e| format!("pool identity load/enroll failed: {e}"))?,
+        ),
+        None => Arc::new(
+            NodeIdentity::generate().map_err(|e| format!("pool identity generate failed: {e}"))?,
+        ),
+    };
+    let id = identity.peer_id().to_hex();
+    if cfg.p2pool.pool_id != "default-pool" && cfg.p2pool.pool_id != id {
+        return Err("configured pool ID differs from the local identity".into());
+    }
+    cfg.p2pool.pool_id = id;
     // K08: restore & reconcile durable PPLNS state BEFORE binding, advertising ready, or issuing jobs.
     let mut engine = P2PoolEngine::new(cfg.p2pool.clone());
     let persist_task_and_tx = if let Some(ref state_path) = cfg.state_path {
@@ -448,7 +509,8 @@ pub async fn start_stratum_server(
         ) {
             Ok(LoadOutcome::Fresh) => {
                 let initial = engine.export_state(manifest.chain_id, manifest.genesis_id);
-                P2PoolEngine::write_state_atomic(state_path, &initial).map_err(|e| e.to_string())?;
+                P2PoolEngine::write_state_atomic(state_path, &initial)
+                    .map_err(|e| e.to_string())?;
             }
             Ok(LoadOutcome::Restored(st)) => {
                 engine
@@ -475,16 +537,6 @@ pub async fn start_stratum_server(
         Some((tx, jh))
     } else {
         None
-    };
-
-    let identity = match cfg.identity_path {
-        Some(ref path) => Arc::new(
-            NodeIdentity::load_or_enroll(path)
-                .map_err(|e| format!("pool identity load/enroll failed: {e}"))?,
-        ),
-        None => Arc::new(
-            NodeIdentity::generate().map_err(|e| format!("pool identity generate failed: {e}"))?,
-        ),
     };
 
     let scratch = ConsensusPowScratch::try_new_pilot()
@@ -519,13 +571,18 @@ pub async fn start_stratum_server(
     });
 
     // Build initial template after state restoration completes.
-    let _ = rebuild_shared_template(&shared).await;
+    rebuild_shared_template(&shared).await?;
 
     let epoch_shared = Arc::clone(&shared);
     let epoch_task = tokio::spawn(async move {
         let mut rx = epoch_shared.node.subscribe_mining_epoch();
         let mut shut_rx = epoch_shared.shutdown_tx.subscribe();
         let mut last_epoch = *rx.borrow();
+        let mut work = epoch_shared.node.work_updates.clone();
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut refresh = Instant::now();
+        let mut retry = false;
         loop {
             tokio::select! {
                 _ = shut_rx.changed() => {
@@ -538,12 +595,17 @@ pub async fn start_stratum_server(
                     let cur = *rx.borrow();
                     if cur != last_epoch {
                         last_epoch = cur;
-                        let _ = rebuild_shared_template(&epoch_shared).await;
+                        retry = rebuild_shared_template(&epoch_shared).await.is_err();
+                        refresh = Instant::now();
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                _ = tick.tick() => {
                     if !epoch_shared.pool_ready.load(Ordering::SeqCst) { break; }
-                    let _ = rebuild_shared_template(&epoch_shared).await;
+                    if work.has_changed().unwrap_or(false) || retry || refresh.elapsed() >= Duration::from_secs(30) {
+                        work.borrow_and_update();
+                        retry = rebuild_shared_template(&epoch_shared).await.is_err();
+                        refresh = Instant::now();
+                    }
                 }
             }
         }
@@ -601,7 +663,10 @@ async fn send_stratum_msg(writer: &mut PqTlsWriter, msg: &StratumMsg) -> Result<
     if bytes.len() > MAX_APP_FRAME_BYTES {
         return Err("stratum message oversized".into());
     }
-    writer.send_app_frame(&bytes).await.map_err(|e| e.to_string())
+    writer
+        .send_app_frame(&bytes)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 fn make_issued_job(
@@ -655,11 +720,12 @@ async fn handle_worker_conn(
         .await
         .map_err(|e| e.to_string())?;
     let sub_msg: StratumMsg = serde_json::from_slice(&first).map_err(|e| e.to_string())?;
-    let (payout_owner, _worker_name) = match sub_msg {
+    let (payout_owner, _worker_name, profile) = match sub_msg {
         StratumMsg::Subscribe {
             worker_name,
             payout_owner_hex,
             protocol_version,
+            profile,
         } => {
             if protocol_version != STRATUM_PROTOCOL_VERSION {
                 let _ = send_stratum_msg(
@@ -681,30 +747,47 @@ async fn handle_worker_conn(
                 .await;
                 return Err("invalid payout_owner_hex".into());
             };
-            (owner, worker_name)
+            (owner, worker_name, profile)
         }
         _ => return Err("expected Subscribe".into()),
     };
 
-    if _worker_name.is_empty() || _worker_name.len() > 64 || _worker_name.chars().any(char::is_control) {
+    if _worker_name.is_empty()
+        || _worker_name.len() > 64
+        || _worker_name.chars().any(char::is_control)
+    {
         return Err("invalid worker label".into());
     }
-    struct ActiveSession<'a>(&'a Mutex<HashMap<String, [u64; 2]>>, &'a str);
+    struct ActiveSession<'a>(&'a Mutex<HashMap<String, (Hash384, [u64; 2])>>, &'a str);
     impl ActiveSession<'_> {
         fn record(&self, accepted: bool) {
             let mut sessions = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(counts) = sessions.get_mut(self.1) {
+            if let Some((_, counts)) = sessions.get_mut(self.1) {
                 let value = &mut counts[usize::from(!accepted)];
                 *value = value.saturating_add(1);
             }
         }
     }
     impl Drop for ActiveSession<'_> {
-        fn drop(&mut self) { self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1); }
+        fn drop(&mut self) {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(self.1);
+        }
     }
     let session_id = random_hex_id();
-    shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(session_id.clone(), [0,0]);
+    {
+        // Reserve a distinct payable slot before issuing any work, including simultaneous joins.
+        let ledger = shared.p2pool.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slots = shared.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if !ledger.has_capacity(slots.values().map(|v| &v.0), payout_owner) {
+            return Err("payout capacity reached".into());
+        }
+        slots.insert(session_id.clone(), (payout_owner, [0, 0]));
+    }
     let session = ActiveSession(&shared.sessions, &session_id);
+    let mut job_rx = shared.job_watch.subscribe();
     let cur_tpl_opt = shared
         .template
         .lock()
@@ -716,9 +799,16 @@ async fn handle_worker_conn(
     };
     let initial_share_target = {
         let eng = shared.p2pool.lock().unwrap_or_else(|e| e.into_inner());
-        eng.expected_share_target(cur_tpl.expected_target)
+        if profile == WorkerProfile::Mini {
+            eng.config().min_share_target
+        } else {
+            eng.expected_share_target(cur_tpl.expected_target)
+        }
     };
-    let mut vardiff = VarDiffState::new(initial_share_target, shared.cfg.target_share_time_secs);
+    let mut vardiff = VarDiffState::new(
+        initial_share_target,
+        profile.seconds(shared.cfg.target_share_time_secs),
+    );
 
     send_stratum_msg(
         &mut writer,
@@ -726,6 +816,10 @@ async fn handle_worker_conn(
             session_id: session_id.clone(),
             chain_id_hex: shared.manifest.chain_id.to_hex(),
             initial_share_target_hex: hex::encode(vardiff.share_target.0),
+            profile,
+            fee_bps: 0,
+            min_payout: 0,
+            fallback_owner_hex: shared.cfg.fallback_payout_owner.to_hex(),
         },
     )
     .await?;
@@ -739,7 +833,6 @@ async fn handle_worker_conn(
     }
     send_stratum_msg(&mut writer, &init_msg).await?;
 
-    let mut job_rx = shared.job_watch.subscribe();
     let mut shut_rx = shared.shutdown_tx.subscribe();
     // O18: key rate limiting by client IP (not ephemeral session_id) to prevent reconnect bypass.
     let source_key = peer_addr.ip().to_string();
@@ -762,10 +855,14 @@ async fn handle_worker_conn(
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 if let Some(tpl) = latest {
+                    if vardiff.share_target.0 < tpl.expected_target.0 { vardiff.share_target = tpl.expected_target; }
                     let (rec, msg) = make_issued_job(&tpl, vardiff.share_target, shared.cfg.nonce_span, true);
                     if let StratumMsg::NewJob { ref job_id, .. } = msg {
-                        if active_jobs.len() >= 16 {
-                            active_jobs.clear();
+                        active_jobs.retain(|_, j| j.expires_at_unix >= unix_now() && j.tpl.mining_epoch == shared.node.current_mining_epoch());
+                        if active_jobs.len() >= 128 {
+                            if let Some(old) = active_jobs.iter().min_by_key(|(_, j)| j.expires_at_unix).map(|(k, _)| k.clone()) {
+                                active_jobs.remove(&old);
+                            }
                         }
                         active_jobs.insert(job_id.clone(), rec);
                     }
@@ -890,6 +987,13 @@ async fn handle_worker_conn(
                         if !shared.pool_ready.load(Ordering::SeqCst) {
                             return Err("pool is draining".into());
                         }
+                        if issued.tpl.mining_epoch != shared.node.current_mining_epoch() || unix_now() > issued.expires_at_unix {
+                            drop(guard);
+                            session.record(false);
+                            send_stratum_msg(&mut writer, &StratumMsg::ShareAck { job_id, nonce, accepted:false, is_block:false,
+                                new_share_target_hex:None, reason:Some("stale_after_verification".into()) }).await?;
+                            continue;
+                        }
                         let mut staged = shared.p2pool.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         let admit_res = staged.admit_verified_share(
                             &cand_hdr, payout_owner, st, main_t, pow_limit, now_u, &ev,
@@ -942,8 +1046,11 @@ async fn handle_worker_conn(
                                         false,
                                     );
                                     if let StratumMsg::NewJob { ref job_id, .. } = next_msg {
-                                        if active_jobs.len() >= 16 {
-                                            active_jobs.clear();
+                                        active_jobs.retain(|_, j| j.expires_at_unix >= unix_now() && j.tpl.mining_epoch == shared.node.current_mining_epoch());
+                                        if active_jobs.len() >= 128 {
+                                            if let Some(old) = active_jobs.iter().min_by_key(|(_, j)| j.expires_at_unix).map(|(k, _)| k.clone()) {
+                                                active_jobs.remove(&old);
+                                            }
                                         }
                                         active_jobs.insert(job_id.clone(), next_rec);
                                     }
@@ -993,7 +1100,7 @@ struct ClientJob {
     expires_at_unix: u64,
 }
 
-/// Runs a PQ TLS 1.3 Stratum v2 miner client until `stop` becomes `true`.
+/// Runs a PQ TLS 1.3 Stratum v3 miner client until `stop` becomes `true`.
 pub async fn run_stratum_miner(
     server_addr: SocketAddr,
     payout_owner: Hash384,
@@ -1023,8 +1130,18 @@ pub async fn run_stratum_miner_with_policy(
     stop: Arc<AtomicBool>,
     peer_policy: PeerAuthPolicy,
 ) -> Result<StratumClientStats, String> {
-    run_observed_miner(server_addr, payout_owner, worker_name, threads, cpu_duty_pct, stop,
-        peer_policy, Arc::new(Mutex::new(StratumClientStats::default()))).await
+    run_observed_miner(
+        server_addr,
+        payout_owner,
+        worker_name,
+        threads,
+        cpu_duty_pct,
+        stop,
+        peer_policy,
+        Arc::new(Mutex::new(StratumClientStats::default())),
+        WorkerProfile::Standard,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1037,12 +1154,18 @@ pub async fn run_observed_miner(
     stop: Arc<AtomicBool>,
     peer_policy: PeerAuthPolicy,
     reader_stats: Arc<Mutex<StratumClientStats>>,
+    profile: WorkerProfile,
 ) -> Result<StratumClientStats, String> {
     let manifest = ChainManifest::active_network();
+    if peer_policy.expected_peer_id.is_none() {
+        return Err("pool ID pin is required".into());
+    }
     let stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(server_addr))
-        .await.map_err(|_| "pool connection timed out".to_string())?
+        .await
+        .map_err(|_| "pool connection timed out".to_string())?
         .map_err(|e| format!("connect stratum {server_addr}: {e}"))?;
-    let id = NodeIdentity::generate().map_err(|e| format!("stratum identity generate failed: {e}"))?;
+    let id =
+        NodeIdentity::generate().map_err(|e| format!("stratum identity generate failed: {e}"))?;
     let bind = TransportBindContext::stratum_with_genesis(
         STRATUM_PROTOCOL_VERSION,
         manifest.chain_id,
@@ -1059,6 +1182,7 @@ pub async fn run_observed_miner(
             worker_name,
             payout_owner_hex: payout_owner.to_hex(),
             protocol_version: STRATUM_PROTOCOL_VERSION,
+            profile,
         },
     )
     .await?;
@@ -1070,7 +1194,21 @@ pub async fn run_observed_miner(
     let sub_ack: StratumMsg = serde_json::from_slice(&sub_raw).map_err(|e| e.to_string())?;
     // O18: verify advertised chain_id matches expected network BEFORE starting any worker.
     match sub_ack {
-        StratumMsg::Subscribed { chain_id_hex, .. } => {
+        StratumMsg::Subscribed {
+            chain_id_hex,
+            profile: selected,
+            fee_bps,
+            min_payout,
+            fallback_owner_hex,
+            ..
+        } => {
+            if selected != profile
+                || fee_bps != 0
+                || min_payout != 0
+                || Hash384::from_hex(&fallback_owner_hex).is_err()
+            {
+                return Err("unexpected pool terms".into());
+            }
             if chain_id_hex != manifest.chain_id.to_hex() {
                 return Err(format!(
                     "pool chain_id mismatch: got {chain_id_hex}, expected {}",
@@ -1085,7 +1223,9 @@ pub async fn run_observed_miner(
     let duty = cpu_duty_pct.clamp(10, 100);
     let mut scratches: Vec<ConsensusPowScratch> = Vec::new();
     for _ in 0..worker_threads {
-        if stop.load(Ordering::SeqCst) { return Ok(StratumClientStats::default()); }
+        if stop.load(Ordering::SeqCst) {
+            return Ok(StratumClientStats::default());
+        }
         match ConsensusPowScratch::try_new_pilot() {
             Ok(sc) => scratches.push(sc),
             Err(_e) if !scratches.is_empty() => break,
@@ -1103,7 +1243,10 @@ pub async fn run_observed_miner(
     let reader_cancel = Arc::clone(&job_cancel);
     let reader_stats_c = Arc::clone(&reader_stats);
 
+    let pending = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    let receipts = pending.clone();
     let reader_task = tokio::spawn(async move {
+        let mut jobs = VecDeque::<String>::new();
         while !reader_stop.load(Ordering::Relaxed) {
             let Ok(raw) = reader
                 .recv_app_frame(MAX_STRATUM_MSG_BYTES, WORKER_READ_TIMEOUT)
@@ -1120,6 +1263,7 @@ pub async fn run_observed_miner(
                 StratumMsg::NewJob {
                     job_id,
                     header_hex,
+                    height,
                     network_target_hex,
                     share_target_hex,
                     nonce_start,
@@ -1142,6 +1286,27 @@ pub async fn run_observed_miner(
                     ) else {
                         continue;
                     };
+                    if header.chain_id != manifest.chain_id
+                        || header.height != height
+                        || header.target.0 != nt_arr
+                        || !header.target.is_valid_within(&Target256::POW_LIMIT)
+                        || !Target256(st_arr).is_valid_within(&Target256::POW_LIMIT)
+                        || st_arr < nt_arr
+                        || nonce_count == 0
+                        || nonce_start.checked_add(nonce_count).is_none()
+                        || job_id.is_empty()
+                        || job_id.len() > 128
+                        || jobs.contains(&job_id)
+                        || expires_at_unix <= unix_now()
+                        || expires_at_unix > unix_now().saturating_add(300)
+                    {
+                        reader_stop.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    if jobs.len() == 64 {
+                        jobs.pop_front();
+                    }
+                    jobs.push_back(job_id.clone());
                     let cj = ClientJob {
                         job_id,
                         header,
@@ -1161,18 +1326,27 @@ pub async fn run_observed_miner(
                     }
                 }
                 StratumMsg::ShareAck {
+                    job_id,
+                    nonce,
                     accepted,
                     is_block,
                     new_share_target_hex: _,
                     ..
                 } => {
+                    if !receipts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&(job_id, nonce))
+                    {
+                        continue;
+                    }
                     let mut st = reader_stats_c.lock().unwrap_or_else(|e| e.into_inner());
                     if accepted {
                         st.shares_accepted += 1;
                     } else {
                         st.shares_rejected += 1;
                     }
-                    if is_block {
+                    if accepted && is_block {
                         st.blocks_found += 1;
                     }
                     drop(st);
@@ -1190,6 +1364,11 @@ pub async fn run_observed_miner(
             tokio::select! {
                 item = share_rx.recv() => {
                     let Some((job_id, nonce)) = item else { break; };
+                    {
+                        let mut set = pending.lock().unwrap_or_else(|e| e.into_inner());
+                        if set.len() >= 128 { writer_stop.store(true, Ordering::SeqCst); break; }
+                        if !set.insert((job_id.clone(), nonce)) { continue; }
+                    }
                     submitted += 1;
                     if send_stratum_msg(&mut writer, &StratumMsg::SubmitShare { job_id, nonce }).await.is_err() {
                         writer_stop.store(true, Ordering::SeqCst);
@@ -1267,10 +1446,15 @@ pub async fn run_observed_miner(
                                 }
                             }
                             if duty < 100 {
-                                let rest = t0.elapsed().mul_f64(f64::from(100 - duty) / f64::from(duty));
+                                let rest = t0
+                                    .elapsed()
+                                    .mul_f64(f64::from(100 - duty) / f64::from(duty));
                                 let idle = Instant::now();
                                 while !s_stop.load(Ordering::Relaxed) && idle.elapsed() < rest {
-                                    std::thread::sleep(rest.saturating_sub(idle.elapsed()).min(Duration::from_millis(50)));
+                                    std::thread::sleep(
+                                        rest.saturating_sub(idle.elapsed())
+                                            .min(Duration::from_millis(50)),
+                                    );
                                 }
                             }
                         }
@@ -1293,7 +1477,10 @@ pub async fn run_observed_miner(
     drop(share_tx);
     reader_task.abort();
     let submitted = writer_task.await.unwrap_or(0);
-    let rs = reader_stats.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let rs = reader_stats
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let resolved = rs.shares_accepted.saturating_add(rs.shares_rejected);
     stats.attempts = rs.attempts;
     stats.shares_submitted = submitted;

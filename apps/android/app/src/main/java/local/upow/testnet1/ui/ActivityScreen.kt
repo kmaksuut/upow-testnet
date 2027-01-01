@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import local.upow.testnet1.data.ActivityFilter
 import local.upow.testnet1.data.ActivityItem
+import local.upow.testnet1.data.transferStage
+import local.upow.testnet1.data.TransferStage
 import local.upow.testnet1.data.ActivityKind
 import local.upow.testnet1.data.filterActivity
 import local.upow.testnet1.data.formatUpowAtomic
@@ -246,14 +248,14 @@ fun ActivityScreen(
                             ActivityKind.MINING -> "Block reward"
                             ActivityKind.BURN -> "Protocol burn"
                             ActivityKind.INTERNAL -> "Self-transfer"
-                            ActivityKind.PENDING -> "Outgoing pending"
+                            ActivityKind.PENDING -> selected.transferStage().label
                         },
                         style = MaterialTheme.typography.titleLarge,
                         color = UpowColors.Text,
                     )
                     StatusPill(
-                        text = selected.status,
-                        tone = when (selected.status.lowercase()) {
+                        text = selected.transferStage().label,
+                        tone = when (selected.transferStage().label.lowercase()) {
                             "confirmed" -> PillTone.GREEN
                             "immature", "pending", "queued", "unknown" -> PillTone.WARN
                             "dropped", "failed" -> PillTone.NEG
@@ -269,6 +271,12 @@ fun ActivityScreen(
                 HorizontalDivider(color = UpowColors.Line)
                 KeyValueRow("Block height", selected.blockHeight?.let { "#$it" } ?: "Unconfirmed")
                 KeyValueRow("Confirmations", "${selected.confirmations}")
+                if (selected.transferStage() in setOf(TransferStage.PENDING, TransferStage.RESTORED)) {
+                    Text("Zero confirmations. Funds can still be replaced or removed before inclusion.", color = UpowColors.Warn)
+                }
+                if (selected.kind == ActivityKind.MINING) {
+                    selected.blockHeight?.let { KeyValueRow("Earliest spend block", "#" + (it + 100L)) }
+                }
                 KeyValueRow(if (selected.isFirstObservation) "First observed" else "Time", localTime)
                 KeyValueRow("Fee", "${formatUpowAtomic(selected.feeAtomic)} UPOW")
                 KeyValueRow("Burn", "${formatUpowAtomic(selected.burnAtomic)} UPOW")
@@ -320,7 +328,7 @@ private fun ActivityCardRow(
         ActivityKind.MINING -> Triple("Block reward", UpowIcons.Miner, UpowColors.Accent)
         ActivityKind.BURN -> Triple("Protocol burn", UpowIcons.Flame, UpowColors.Warn)
         ActivityKind.INTERNAL -> Triple("Self-transfer", UpowIcons.Refresh, UpowColors.Info)
-        ActivityKind.PENDING -> Triple("Outgoing pending", UpowIcons.Send, UpowColors.Warn)
+        ActivityKind.PENDING -> Triple(item.transferStage().label, UpowIcons.Send, UpowColors.Warn)
     }
     val sign = if (item.netAtomic >= BigInteger.ZERO) "+" else ""
     val amtStr = if (hideBalances) "••••••" else "$sign${formatUpowAtomic(item.netAtomic)} UPOW"
@@ -341,7 +349,7 @@ private fun ActivityCardRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, color = UpowColors.Text, maxLines = 1)
                 Text(
-                    text = "${item.status}${item.blockHeight?.let { " · #$it" } ?: ""} · ${item.txid.take(12)}…",
+                    text = "${item.transferStage().label}${item.blockHeight?.let { " · #$it" } ?: ""} · ${item.txid.take(12)}…",
                     style = MaterialTheme.typography.bodySmall,
                     color = UpowColors.Subtle,
                     maxLines = 1,

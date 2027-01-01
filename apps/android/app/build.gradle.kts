@@ -62,7 +62,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "release-rules.pro")
             // Signed explicitly post-build by scripts/build-android-apk.ps1 using owner-controlled external keystore.
         }
     }
@@ -76,7 +77,7 @@ android {
     }
     sourceSets {
         getByName("main") {
-            jniLibs.srcDirs("src/main/jniLibs")
+            jniLibs.setSrcDirs(emptyList<String>())
             if (pilotProfile.isPresent) assets.srcDir(pilotAssets)
         }
         getByName("directTestnet") {

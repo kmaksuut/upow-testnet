@@ -867,6 +867,7 @@ async fn pool_control(
     action: String,
     server: Option<String>,
     pin: Option<String>,
+    profile: Option<String>,
     payout: Option<String>,
     threads: Option<usize>,
     duty: Option<u8>,
@@ -882,7 +883,7 @@ async fn pool_control(
                 return Err("Stop solo mining before joining a pool".into());
             }
             pool_session::start(server.as_deref().unwrap_or(""), pin.as_deref().unwrap_or(""),
-                payout.as_deref().unwrap_or(""), threads.unwrap_or(1), duty.unwrap_or(25))
+                payout.as_deref().unwrap_or(""), threads.unwrap_or(1), duty.unwrap_or(25), profile.as_deref().unwrap_or("standard"))
         }
         _ => Err("Unknown pool action".into()),
     }

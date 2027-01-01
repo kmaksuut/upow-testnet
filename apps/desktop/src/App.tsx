@@ -99,12 +99,26 @@ export function App() {
   const [minerMode, setMinerMode] = useState<"multi-scratch" | "two-scratch" | "single-scratch">("multi-scratch");
   const [minerDuty, setMinerDuty] = useState(50);
   const [minerThreads, setMinerThreads] = useState(0);
+  const [poolProfile, setPoolProfile] = useState<"standard" | "mini">("standard");
   const [poolMode, setPoolMode] = useState(false);
-  const [poolServer, setPoolServer] = useState("");
-  const [poolPin, setPoolPin] = useState("");
+  const [poolServer, setPoolServer] = useState(import.meta.env.VITE_UPOW_POOL_ADDRESS ?? "");
+  const [poolPin, setPoolPin] = useState(import.meta.env.VITE_UPOW_POOL_PIN ?? "");
   type PoolStatus = { state: string; active: boolean; accepted?: number; rejected?: number; hps?: number; attempts?: number };
   const [pool, setPool] = useState<PoolStatus>({ state: "idle", active: false });
   const poolRequest = useRef(0);
+  const confirmedPool = useRef<{server:string;pin:string;profile:"standard"|"mini"} | null>(null);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("upow.pool.v3") ?? "null");
+      if (saved && typeof saved.server === "string" && saved.server.length <= 64 &&
+          typeof saved.pin === "string" && /^[a-f0-9]{64}$/i.test(saved.pin) &&
+          ["mini","standard"].includes(saved.profile)) {
+        setPoolServer(saved.server);
+        setPoolPin(saved.pin);
+        setPoolProfile(saved.profile);
+      }
+    } catch { /* Invalid preferences never start a worker. */ }
+  }, []);
   useEffect(() => {
     let closed = false;
     const refresh = () => {
@@ -113,6 +127,10 @@ export function App() {
         if (!closed && id === poolRequest.current) {
           setPool(v);
           if (v.active) setPoolMode(true);
+          if (v.state === "hashing" && confirmedPool.current) {
+            try { localStorage.setItem("upow.pool.v3",JSON.stringify(confirmedPool.current)); } catch {}
+            confirmedPool.current = null;
+          } else if (!v.active) confirmedPool.current = null;
         }
       }).catch(() => {});
     };
@@ -386,9 +404,11 @@ export function App() {
     poolRequest.current++;
     try {
       const next = await callBackend<PoolStatus>("pool_control", action === "stop" ? {action} : {
-        action, server: poolServer.trim(), pin: poolPin.trim(), payout: minerPayout.trim(),
+        action, profile: poolProfile, server: poolServer.trim(), pin: poolPin.trim(), payout: minerPayout.trim(),
         threads: minerThreads || 1, duty: minerDuty,
       });
+      confirmedPool.current = action === "start" && next.active
+        ? {server:poolServer.trim(),pin:poolPin.trim(),profile:poolProfile} : null;
       setPool(next);
     } catch (err) {
       notify("bad", String(err));
@@ -679,6 +699,14 @@ export function App() {
                     </div>
                     <div className="upow-card responsive-form-stack">
                       <p>Verify the pool ID independently. A share records work. Only a successful block can pay rewards, subject to 100-block maturity.</p>
+                      <label>Share profile
+                        <select className="upow-input" value={poolProfile} disabled={pool.active || minerBusy}
+                          onChange={e => setPoolProfile(e.target.value === "mini" ? "mini" : "standard")}>
+                          <option value="standard">Standard (15 to 30 seconds)</option>
+                          <option value="mini">Mini (45 seconds)</option>
+                        </select>
+                      </label>
+                      <p>Both profiles share a work-weighted window. The pilot charges 0% with no minimum. The first empty-window job pays the operator fallback. Stale work earns no credit.</p>
                       <label>Private pool IP and port
                         <input className="upow-input mono" value={poolServer} disabled={pool.active || minerBusy} placeholder="127.0.0.1:3333" onChange={e => setPoolServer(e.target.value)} />
                       </label>

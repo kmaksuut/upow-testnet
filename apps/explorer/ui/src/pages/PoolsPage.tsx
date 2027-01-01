@@ -11,6 +11,12 @@ interface Pool {
   status: "reported" | "stale" | "unavailable";
   pin: string | null;
   fee_bps: number;
+  profiles?: string[];
+  method?: string | null;
+  minimum_atomic?: string | null;
+  window_work?: string;
+  record_limit?: number;
+  history?: {at:number; hashrate:number|null; workers:number}[];
   observed_at?: number;
   hashrate?: number | null;
   miners?: number;
@@ -40,20 +46,28 @@ function Emblem({ kind }: { kind: Badge }) {
 
 function Identity({ pool }: { pool: Pool }) {
   return <div className="pool-identity">
-    <span aria-hidden="true" className="pool-logo">{pool.trust === "official" ? "U" : pool.name.slice(0, 2).toUpperCase()}</span>
+    <span aria-hidden="true" className="pool-logo">{pool.trust === "official" ?
+      <svg viewBox="0 0 36 40" width="36" height="40" className="pool-crest">
+        <path d="M18 1 34 7v13q0 10-16 19Q2 30 2 20V7Z" fill="#b45931"/>
+        <path d="m18 4 13 5v11q0 8-13 16Q5 28 5 20V9Z" fill="#241b18" stroke="#f2ad78"/>
+        <path d="M11 11v9q0 5 7 8 7-3 7-8v-9M18 9v9" fill="none" stroke="#ffbb87" strokeWidth="3"/>
+      </svg> : pool.name.slice(0, 2).toUpperCase()}</span>
     <div><a href={"/pools/" + pool.slug}>{pool.name}</a>
+      <div className="pool-profile">{pool.profiles?.join(" / ")}</div>
+      {pool.observed_at && <time className="pool-profile" dateTime={new Date(pool.observed_at*1000).toISOString()}>
+        {new Date(pool.observed_at*1000).toISOString().slice(11,19)} UTC</time>}
       <div className="pool-marks">{[pool.trust, ...pool.badges].map(kind => <Emblem key={kind} kind={kind} />)}</div>
     </div>
   </div>;
 }
 
-const labels = ["Observation", "Pool hashrate", "Miners", "Workers", "Pool fee"];
+const labels = ["Observation", "Pool hashrate", "Miners", "Workers", "Pool fee", "Payout", "Effort"];
 const fmt = (v?: number) => v == null ? "—" : v.toLocaleString("en-US");
 function metrics(p: Pool) {
   return [
     p.status === "reported" ? "Reported" : p.status === "stale" ? "Stale" : "Unavailable",
     p.hashrate == null ? "—" : fmt(p.hashrate) + " H/s",
-    fmt(p.miners), fmt(p.workers), fmt(p.fee_bps / 100) + "%"
+    fmt(p.miners), fmt(p.workers), fmt(p.fee_bps / 100) + "%", p.method ?? "-", p.round_effort_pct == null ? "-" : fmt(p.round_effort_pct) + "%"
   ];
 }
 function Detail({ pool }: { pool: Pool }) {
@@ -65,7 +79,8 @@ function Detail({ pool }: { pool: Pool }) {
   const rows = [
     ...labels.map((label, i) => [label, values[i]]),
     ["Accepted shares", fmt(pool.accepted)], ["Shares in window", fmt(pool.window_shares)],
-    ["Round effort", pool.round_effort_pct == null ? "-" : fmt(pool.round_effort_pct) + "%"],
+    ["Profiles", pool.profiles?.join(" / ") || "Ask the operator"],
+    ["Minimum payout", pool.minimum_atomic == null ? "Unknown" : pool.minimum_atomic + " atomic units"],
     ["Block candidates", fmt(pool.candidates)], ["Reward maturity", "100 blocks"],
     ["Last sample (UTC)", pool.observed_at ? new Date(pool.observed_at * 1000).toISOString() : "No sample"],
     ["Pool identity", pool.pin ?? "Awaiting configuration"]
@@ -76,6 +91,19 @@ function Detail({ pool }: { pool: Pool }) {
     <div className="pool-marks">{[pool.trust, ...pool.badges].map(kind => <Emblem kind={kind} key={kind} />)}</div>
     <dl className="pool-insights">{rows.map(([label, value]) =>
       <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {pool.trust === "official" && <p>The private pilot uses a common work window. The first empty-window
+      job pays the configured fallback address. Verify it with the operator before connecting.
+      Choose Mini for a phone or Standard for a desktop. Both require a pinned pool ID.</p>}
+    {pool.history && pool.history.length > 1 && <details>
+      <summary>Recent operator observations (up to one hour)</summary>
+      <table className="upow-table">
+        <thead><tr><th scope="col">UTC</th><th scope="col">Rate</th><th scope="col">Workers</th></tr></thead>
+        <tbody>{pool.history.slice(-12).reverse().map(h => <tr key={h.at}>
+          <th scope="row">{new Date(h.at * 1000).toISOString().slice(11,19)}</th>
+          <td data-label="Rate">{h.hashrate == null ? "-" : fmt(h.hashrate) + " H/s"}</td>
+          <td data-label="Workers">{fmt(h.workers)}</td></tr>)}</tbody>
+      </table>
+    </details>}
     <h2>Active workers</h2>
     {!pool.session_counts ? <p>Session reports unavailable.</p> : !sessions.length ?
       <p>No subscribed workers at the last observation.</p> : <>
@@ -94,8 +122,10 @@ function Detail({ pool }: { pool: Pool }) {
       </nav>}
     </>}
     <h2>How to read these figures</h2>
-    <p>Round effort compares estimated work since the previous candidate with expected work at the current
+    <p>Round effort compares estimated work since the previous candidate with the expected work at each observed
       block target. It can exceed 100%. It cannot predict the next block. Incomplete rounds show a dash.</p>
+    {pool.window_work && <p>The window covers up to {BigInt(pool.window_work).toLocaleString("en-US")} expected attempts
+      or {fmt(pool.record_limit)} shares, whichever comes first.</p>}
     <p>Miners are distinct payout addresses in the current work window. Workers are subscribed sessions.
       Hashrate is estimated from accepted work. A candidate can still be rejected or orphaned.</p>
     <p>Shares measure contributions. Only payments included in the canonical chain count toward reward maturity.

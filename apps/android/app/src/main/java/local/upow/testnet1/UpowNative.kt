@@ -65,9 +65,4 @@ object UpowNative {
         nowUnix: Long,
         currentVersion: String,
     ): String
-    external fun nativeCurrentRemoteSessionGen(): Long
-    external fun nativeEvalRemoteWorkSlice(jobJson: String, maxNonces: Int, cpuDutyPct: Int): String
-    external fun nativeEvalRemoteWorkSliceWithGen(jobJson: String, maxNonces: Int, cpuDutyPct: Int, sessionGen: Long): String
-    external fun nativeEvalRemoteWorkSliceWithGenSlot(jobJson: String, maxNonces: Int, cpuDutyPct: Int, sessionGen: Long, workerSlot: Int): String
-    external fun nativeStopRemoteMiner(): String
 }

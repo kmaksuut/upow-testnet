@@ -1,32 +1,18 @@
-//! Bounded-memory, durably persisted decentralized P2Pool PPLNS sharechain accounting (`UPOW-TESTNET-2`).
-//!
-//! Guarantees (K08, O17):
-//! - Strictly bounded RAM: sliding window (`<= pplns_window_shares`), evicted share IDs removed
-//!   from dedup set, owner weight map purged when weight hits zero.
-//! - Durable atomic persistence (`p2pool-state-v1.json` with SHA3-384 integrity digest):
-//!   restores exact share order, weights, dedup IDs, deferred below-threshold credits, chain ID,
-//!   genesis ID, pool ID, and policy BEFORE advertising ready or issuing jobs (K08).
-//! - Distinguishes brand-new pool (file absent) from corrupt/incompatible/wrong-chain state
-//!   (explicit error — NEVER silently resets to fallback-only payout!).
-//! - Single deterministic payout calculation (`compute_template_payouts`) honoring
-//!   `min_payout_atomic` with explicit `DustPayoutPolicy::HoldAndCarryForward` (O17) so excluded
-//!   miners' earned credit is preserved durably rather than silently discarded or reassigned.
-//! - Argon2d DoS protection: per-source sliding 60 s rate limit BEFORE hashing.
-
+//! Local PPLNS accounting. Direct outputs use exact verified work and no unfunded credit.
+//! The window is independently bounded by work and a hard record limit.
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use upow_consensus::split_coinbase_reward_proportional;
 use upow_crypto::{block_id, sha3_384};
 use upow_pow::{evaluate_consensus_header_pow, ConsensusPowScratch, PowEvaluation};
 use upow_primitives::{
     BlockHeader, Hash256, Hash384, Target256, TxOutput, MAX_COINBASE_OUTPUTS, U512,
 };
 
-pub const P2POOL_STATE_SCHEMA_VERSION: u32 = 1;
+pub const P2POOL_STATE_SCHEMA_VERSION: u32 = 2;
 
 /// Policy for shares whose proportional payout falls below `min_payout_atomic` (O17).
 /// Economic decision between carry-forward and redistribution must be explicitly reviewed
@@ -34,8 +20,7 @@ pub const P2POOL_STATE_SCHEMA_VERSION: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DustPayoutPolicy {
-    /// Holds below-threshold earned credit durably in `deferred_credit_atomic` until
-    /// cumulative owed amount reaches `min_payout_atomic` (default; zero silent loss).
+    /// Legacy wire name. A positive threshold is rejected by the server.
     HoldAndCarryForward,
 }
 
@@ -49,6 +34,8 @@ impl Default for DustPayoutPolicy {
 pub struct P2PoolConfig {
     /// Maximum number of recent shares retained in the PPLNS window (~6 h at 10 s spacing).
     pub pplns_window_shares: usize,
+    /// Cumulative work budget, measured in expected attempts.
+    pub window_work: u64,
     /// Target average interval between accepted pool shares.
     pub target_share_spacing_secs: u64,
     /// Easiest allowed share target (DoS floor; harder = smaller bytes).
@@ -69,10 +56,11 @@ impl Default for P2PoolConfig {
     fn default() -> Self {
         Self {
             pplns_window_shares: 2_160,
+            window_work: 120_000_000,
             target_share_spacing_secs: 10,
             min_share_target: Target256::POW_LIMIT,
             max_shares_per_source_per_min: 60,
-            min_payout_atomic: 5_000_000, // 0.05 UPOW
+            min_payout_atomic: 0,
             max_payout_outputs: MAX_COINBASE_OUTPUTS,
             dust_policy: DustPayoutPolicy::HoldAndCarryForward,
             pool_id: "default-pool".to_string(),
@@ -84,7 +72,9 @@ impl Default for P2PoolConfig {
 pub enum P2PoolError {
     #[error("share rate limit exceeded for source")]
     RateLimited,
-    #[error("invalid share target (must be within pow_limit, <= min_share_target, >= main_target)")]
+    #[error(
+        "invalid share target (must be within pow_limit, <= min_share_target, >= main_target)"
+    )]
     InvalidShareTarget,
     #[error("invalid share PoW: {0}")]
     InvalidPow(String),
@@ -107,7 +97,8 @@ pub struct ShareRecord {
     pub height: u64,
     pub miner_owner: Hash384,
     pub share_target: Target256,
-    pub work_weight: u128,
+    pub work_weight: U512,
+    pub network_target: Target256,
     pub timestamp: u64,
     pub is_main_block: bool,
 }
@@ -140,6 +131,8 @@ struct PersistedShareRecord {
     miner_owner_hex: String,
     share_target_hex: String,
     work_weight_str: String,
+    #[serde(default)]
+    network_target_hex: String,
     timestamp: u64,
     is_main_block: bool,
 }
@@ -147,6 +140,12 @@ struct PersistedShareRecord {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PersistedPolicy {
+    #[serde(default)]
+    window_work: u64,
+    #[serde(default)]
+    min_share_target_hex: String,
+    #[serde(default)]
+    target_share_spacing_secs: u64,
     pplns_window_shares: usize,
     min_payout_atomic: u64,
     max_payout_outputs: usize,
@@ -191,7 +190,7 @@ pub struct P2PoolEngine {
     cfg: P2PoolConfig,
     window: VecDeque<ShareRecord>,
     active_ids: HashSet<Hash384>,
-    owner_weights: BTreeMap<Hash384, u128>,
+    owner_weights: BTreeMap<Hash384, U512>,
     /// Earned amounts held for owners below `min_payout_atomic` (never silently discarded!).
     deferred_credit_atomic: BTreeMap<Hash384, u64>,
     source_hits: HashMap<String, VecDeque<u64>>,
@@ -203,7 +202,8 @@ pub struct P2PoolEngine {
 
 impl P2PoolEngine {
     pub fn new(mut cfg: P2PoolConfig) -> Self {
-        cfg.pplns_window_shares = cfg.pplns_window_shares.max(1);
+        cfg.pplns_window_shares = cfg.pplns_window_shares.clamp(1, 16384);
+        cfg.window_work = cfg.window_work.max(1);
         cfg.target_share_spacing_secs = cfg.target_share_spacing_secs.max(1);
         cfg.max_payout_outputs = cfg.max_payout_outputs.clamp(1, MAX_COINBASE_OUTPUTS);
         Self {
@@ -243,20 +243,38 @@ impl P2PoolEngine {
     /// A truncated round cannot be reconstructed from the rolling ledger.
     pub fn current_round_effort_pct(&self, target: &Target256) -> Option<f64> {
         let mut work = 0.0;
-        if self.window.is_empty() { return None; }
-        for entry in self.window.iter().rev() {
-            if entry.is_main_block { return Some(work * 100.0 / share_work_u128(target) as f64); }
-            work += entry.work_weight as f64;
+        if self.window.is_empty() {
+            return None;
         }
-        if self.total_shares_accepted > self.window.len() as u64 { return None; }
-        Some(work * 100.0 / share_work_u128(target) as f64)
+        for entry in self.window.iter().rev() {
+            if entry.is_main_block {
+                return Some(work * 100.0);
+            }
+            let observed = if entry.network_target.0 == [0; 32] {
+                *target
+            } else {
+                entry.network_target
+            };
+            work += display_work(entry.work_weight) / display_work(observed.block_work()?);
+        }
+        if self.total_shares_accepted > self.window.len() as u64 {
+            return None;
+        }
+        Some(work * 100.0)
     }
 
     /// Sum verified work over the retained sample, excluding the partial first interval.
     pub fn sampled_hashrate(&self, now: u64) -> Option<f64> {
         let first = self.window.front()?.timestamp;
-        if self.window.len() < 2 || first >= now { return None; }
-        let work: f64 = self.window.iter().skip(1).map(|s| s.work_weight as f64).sum();
+        if self.window.len() < 2 || first >= now {
+            return None;
+        }
+        let work: f64 = self
+            .window
+            .iter()
+            .skip(1)
+            .map(|s| display_work(s.work_weight))
+            .sum();
         Some(work / (now - first) as f64)
     }
 
@@ -281,7 +299,8 @@ impl P2PoolEngine {
                 height: r.height,
                 miner_owner_hex: r.miner_owner.to_hex(),
                 share_target_hex: hex::encode(r.share_target.0),
-                work_weight_str: r.work_weight.to_string(),
+                work_weight_str: hex::encode(r.work_weight.to_be_bytes_64()),
+                network_target_hex: hex::encode(r.network_target.0),
                 timestamp: r.timestamp,
                 is_main_block: r.is_main_block,
             })
@@ -298,6 +317,9 @@ impl P2PoolEngine {
             pool_id: self.cfg.pool_id.clone(),
             sequence: self.sequence,
             policy: PersistedPolicy {
+                window_work: self.cfg.window_work,
+                min_share_target_hex: hex::encode(self.cfg.min_share_target.0),
+                target_share_spacing_secs: self.cfg.target_share_spacing_secs,
                 pplns_window_shares: self.cfg.pplns_window_shares,
                 min_payout_atomic: self.cfg.min_payout_atomic,
                 max_payout_outputs: self.cfg.max_payout_outputs,
@@ -311,7 +333,10 @@ impl P2PoolEngine {
     }
 
     /// Writes `state` atomically (`tmp` -> `sync_all` -> `rename`) with SHA3-384 integrity envelope.
-    pub fn write_state_atomic(path: &Path, state: &PersistedP2PoolState) -> Result<(), P2PoolError> {
+    pub fn write_state_atomic(
+        path: &Path,
+        state: &PersistedP2PoolState,
+    ) -> Result<(), P2PoolError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
@@ -351,22 +376,31 @@ impl P2PoolEngine {
         expected_genesis_id: Hash384,
         expected_pool_id: &str,
     ) -> Result<LoadOutcome, P2PoolError> {
-        if !path.exists() {
+        if !path
+            .try_exists()
+            .map_err(|e| P2PoolError::Persistence(e.to_string()))?
+        {
             return Ok(LoadOutcome::Fresh);
         }
-        let raw = std::fs::read(path)
+        let mut raw = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(32 * 1024 * 1024 + 1).read_to_end(&mut raw))
             .map_err(|e| P2PoolError::StateIncompatible(format!("read failed: {e}")))?;
         if raw.len() > 32 * 1024 * 1024 {
-            return Err(P2PoolError::StateIncompatible("state file exceeds 32 MiB".into()));
+            return Err(P2PoolError::StateIncompatible(
+                "state file exceeds 32 MiB".into(),
+            ));
         }
         let env: PersistedP2PoolEnvelope = serde_json::from_slice(&raw)
             .map_err(|e| P2PoolError::StateIncompatible(format!("envelope parse failed: {e}")))?;
         if sha3_384(env.payload_json.as_bytes()).to_hex() != env.sha3_384_hex {
-            return Err(P2PoolError::StateIncompatible("SHA3-384 integrity mismatch".into()));
+            return Err(P2PoolError::StateIncompatible(
+                "SHA3-384 integrity mismatch".into(),
+            ));
         }
         let state: PersistedP2PoolState = serde_json::from_str(&env.payload_json)
             .map_err(|e| P2PoolError::StateIncompatible(format!("payload parse failed: {e}")))?;
-        if state.schema_version != P2POOL_STATE_SCHEMA_VERSION {
+        if !matches!(state.schema_version, 1 | P2POOL_STATE_SCHEMA_VERSION) {
             return Err(P2PoolError::StateIncompatible(format!(
                 "unsupported schema_version {}",
                 state.schema_version
@@ -389,6 +423,35 @@ impl P2PoolEngine {
 
     /// Restores a validated `PersistedP2PoolState` into a fresh engine preserving exact order & dedup.
     pub fn restore_from_state(&mut self, state: PersistedP2PoolState) -> Result<(), P2PoolError> {
+        let mut restored = Self::new(self.cfg.clone());
+        restored.restore_checked(state)?;
+        *self = restored;
+        Ok(())
+    }
+
+    fn restore_checked(&mut self, state: PersistedP2PoolState) -> Result<(), P2PoolError> {
+        let policy = &state.policy;
+        let legacy = state.schema_version == 1;
+        if state.pool_id != self.cfg.pool_id
+            || (!legacy && state.schema_version != P2POOL_STATE_SCHEMA_VERSION)
+            || policy.min_payout_atomic != self.cfg.min_payout_atomic
+            || policy.max_payout_outputs != self.cfg.max_payout_outputs
+            || policy.pplns_window_shares != self.cfg.pplns_window_shares
+            || policy.dust_policy != self.cfg.dust_policy
+            || !state.deferred_credit_atomic.is_empty()
+            || state.window.len() > self.cfg.pplns_window_shares
+            || state.window.len() as u64 > state.total_shares_accepted
+            || state.total_shares_accepted != state.sequence
+            || state.main_blocks_found > state.total_shares_accepted
+            || (!legacy
+                && (policy.window_work != self.cfg.window_work
+                    || policy.min_share_target_hex != hex::encode(self.cfg.min_share_target.0)
+                    || policy.target_share_spacing_secs != self.cfg.target_share_spacing_secs))
+        {
+            return Err(P2PoolError::StateIncompatible(
+                "policy, sequence or credit mismatch".into(),
+            ));
+        }
         self.window.clear();
         self.active_ids.clear();
         self.owner_weights.clear();
@@ -403,22 +466,52 @@ impl P2PoolEngine {
                 .map_err(|_| P2PoolError::StateIncompatible("bad miner_owner_hex".into()))?;
             let st_bytes = hex::decode(&r.share_target_hex)
                 .map_err(|_| P2PoolError::StateIncompatible("bad share_target_hex".into()))?;
-            let st_arr: [u8; 32] = st_bytes
-                .try_into()
-                .map_err(|_| P2PoolError::StateIncompatible("share_target must be 32 bytes".into()))?;
-            let work_weight: u128 = r
-                .work_weight_str
-                .parse()
-                .map_err(|_| P2PoolError::StateIncompatible("bad work_weight_str".into()))?;
+            let st_arr: [u8; 32] = st_bytes.try_into().map_err(|_| {
+                P2PoolError::StateIncompatible("share_target must be 32 bytes".into())
+            })?;
+            let target = Target256(st_arr);
+            let work_weight = target.block_work().ok_or(P2PoolError::InvalidShareTarget)?;
+            let network_target = if legacy {
+                // Earlier files retained no network target. Exclude that portion from effort.
+                Target256([0; 32])
+            } else {
+                Target256(
+                    hex::decode(&r.network_target_hex)
+                        .ok()
+                        .and_then(|v| v.try_into().ok())
+                        .ok_or_else(|| {
+                            P2PoolError::StateIncompatible("bad network target".into())
+                        })?,
+                )
+            };
+            let valid_work = if legacy {
+                r.work_weight_str.parse::<u128>().ok().is_some_and(|w| {
+                    work_weight == U512([w as u64, (w >> 64) as u64, 0, 0, 0, 0, 0, 0])
+                })
+            } else {
+                r.work_weight_str == hex::encode(work_weight.to_be_bytes_64())
+            };
+            if !valid_work
+                || !target.is_valid_within(&self.cfg.min_share_target)
+                || network_target.0 > target.0
+                || !self.can_pay(&miner_owner)
+            {
+                return Err(P2PoolError::StateIncompatible(
+                    "invalid share work or owner".into(),
+                ));
+            }
             if self.active_ids.contains(&share_id) {
-                return Err(P2PoolError::StateIncompatible("duplicate share in persisted window".into()));
+                return Err(P2PoolError::StateIncompatible(
+                    "duplicate share in persisted window".into(),
+                ));
             }
             let rec = ShareRecord {
                 share_id,
                 parent_id,
                 height: r.height,
                 miner_owner,
-                share_target: Target256(st_arr),
+                share_target: target,
+                network_target,
                 work_weight,
                 timestamp: r.timestamp,
                 is_main_block: r.is_main_block,
@@ -426,17 +519,18 @@ impl P2PoolEngine {
             self.push_share_record_unchecked(rec);
         }
 
-        for (k_hex, v_str) in state.deferred_credit_atomic {
-            let owner = Hash384::from_hex(&k_hex)
-                .map_err(|_| P2PoolError::StateIncompatible("bad deferred owner hex".into()))?;
-            let amt: u64 = v_str
-                .parse()
-                .map_err(|_| P2PoolError::StateIncompatible("bad deferred amount".into()))?;
-            if amt > 0 {
-                self.deferred_credit_atomic.insert(owner, amt);
-            }
+        if legacy
+            && self
+                .owner_weights
+                .values()
+                .fold(U512::ZERO, |a, w| a.checked_add(*w).unwrap())
+                > U512::from_u64(self.cfg.window_work)
+        {
+            return Err(P2PoolError::StateIncompatible(
+                "v1 window exceeds new work cap, restore backup and configure sufficient capacity"
+                    .into(),
+            ));
         }
-
         self.total_shares_accepted = state.total_shares_accepted;
         self.main_blocks_found = state.main_blocks_found;
         self.sequence = state.sequence;
@@ -494,8 +588,15 @@ impl P2PoolEngine {
         if self.active_ids.contains(&share_id) {
             return Err(P2PoolError::DuplicateShare);
         }
+        if eval.block_id != share_id {
+            return Err(P2PoolError::InvalidPow(
+                "evaluation belongs to a different header".into(),
+            ));
+        }
         if !share_target.accepts_digest(&eval.digest) {
-            return Err(P2PoolError::InvalidPow("digest exceeds share_target".into()));
+            return Err(P2PoolError::InvalidPow(
+                "digest exceeds share_target".into(),
+            ));
         }
 
         // Never accept work for a new beneficiary whose output would be truncated.
@@ -504,13 +605,16 @@ impl P2PoolEngine {
         {
             return Err(P2PoolError::PayoutCapacity);
         }
-        let work_weight = share_work_u128(&share_target);
+        let work_weight = share_target
+            .block_work()
+            .ok_or(P2PoolError::InvalidShareTarget)?;
         let rec = ShareRecord {
             share_id,
             parent_id: header.parent_id,
             height: header.height,
             miner_owner,
             share_target,
+            network_target: expected_main_target,
             work_weight,
             timestamp: now_unix,
             is_main_block: eval.accepted,
@@ -530,8 +634,8 @@ impl P2PoolEngine {
             if let Some(rec) = self.window.remove(pos) {
                 self.active_ids.remove(&rec.share_id);
                 if let Some(w) = self.owner_weights.get_mut(&rec.miner_owner) {
-                    *w = w.saturating_sub(rec.work_weight);
-                    if *w == 0 {
+                    *w = w.wrapping_sub(rec.work_weight);
+                    if w.is_zero() {
                         self.owner_weights.remove(&rec.miner_owner);
                     }
                 }
@@ -567,8 +671,9 @@ impl P2PoolEngine {
             source_key,
             now_unix,
         )?;
-        let eval = evaluate_consensus_header_pow(header, &expected_main_target, &pow_limit, scratch)
-            .map_err(|e| P2PoolError::InvalidPow(e.to_string()))?;
+        let eval =
+            evaluate_consensus_header_pow(header, &expected_main_target, &pow_limit, scratch)
+                .map_err(|e| P2PoolError::InvalidPow(e.to_string()))?;
         self.admit_verified_share(
             header,
             miner_owner,
@@ -582,12 +687,16 @@ impl P2PoolEngine {
 
     fn push_share_record_unchecked(&mut self, rec: ShareRecord) {
         self.active_ids.insert(rec.share_id);
-        *self.owner_weights.entry(rec.miner_owner).or_insert(0) = self
+        *self
+            .owner_weights
+            .entry(rec.miner_owner)
+            .or_insert(U512::ZERO) = self
             .owner_weights
             .get(&rec.miner_owner)
             .copied()
-            .unwrap_or(0)
-            .saturating_add(rec.work_weight);
+            .unwrap_or(U512::ZERO)
+            .checked_add(rec.work_weight)
+            .expect("bounded window of 256-bit work");
         self.window.push_back(rec);
     }
 
@@ -603,8 +712,8 @@ impl P2PoolEngine {
             if let Some(evicted) = self.window.pop_front() {
                 self.active_ids.remove(&evicted.share_id);
                 if let Some(w) = self.owner_weights.get_mut(&evicted.miner_owner) {
-                    *w = w.saturating_sub(evicted.work_weight);
-                    if *w == 0 {
+                    *w = w.wrapping_sub(evicted.work_weight);
+                    if w.is_zero() {
                         self.owner_weights.remove(&evicted.miner_owner);
                     }
                 }
@@ -617,7 +726,8 @@ impl P2PoolEngine {
             return false;
         }
         let cutoff = now_unix.saturating_sub(60);
-        if self.source_hits.len() >= MAX_RATE_SOURCES && !self.source_hits.contains_key(source_key) {
+        if self.source_hits.len() >= MAX_RATE_SOURCES && !self.source_hits.contains_key(source_key)
+        {
             self.source_hits
                 .retain(|_, q| q.back().is_some_and(|&ts| ts > cutoff));
             if self.source_hits.len() >= MAX_RATE_SOURCES {
@@ -635,130 +745,60 @@ impl P2PoolEngine {
         true
     }
 
-    /// Converts current PPLNS owner weights into raw `(owner, u64_weight)` pairs.
-    pub fn pplns_weight_pairs(&self, fallback_owner: Hash384) -> Vec<(Hash384, u64)> {
-        if self.owner_weights.is_empty() {
-            return vec![(fallback_owner, 1)];
-        }
-        let max_w = self.owner_weights.values().copied().max().unwrap_or(1);
-        let shift = if max_w > u128::from(u64::MAX) {
-            let bits = 128 - max_w.leading_zeros();
-            bits.saturating_sub(64)
-        } else {
-            0
-        };
-        let mut pairs: Vec<(Hash384, u64)> = self
-            .owner_weights
-            .iter()
-            .filter_map(|(&owner, &w)| {
-                let scaled = (w >> shift) as u64;
-                if scaled > 0 {
-                    Some((owner, scaled))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if pairs.is_empty() {
-            pairs.push((fallback_owner, 1));
-        }
-        pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0 .0.cmp(&b.0 .0)));
-        pairs.truncate(self.cfg.max_payout_outputs);
-        pairs
+    pub(crate) fn has_capacity<'a>(
+        &self,
+        reserved: impl Iterator<Item = &'a Hash384>,
+        owner: Hash384,
+    ) -> bool {
+        self.owner_weights
+            .keys()
+            .copied()
+            .chain(reserved.copied())
+            .chain([owner])
+            .collect::<HashSet<_>>()
+            .len()
+            <= self.cfg.max_payout_outputs
     }
 
-    /// Single deterministic payout calculation used by BOTH block template construction and
-    /// helper inspection (O17).
-    ///
-    /// Returns `(coinbase_outputs, below_threshold_carried_credit)`:
-    /// - Strictly enforces `sum(coinbase_outputs) == total_reward`.
-    /// - Strictly enforces `coinbase_outputs.len() <= max_payout_outputs <= MAX_COINBASE_OUTPUTS`.
-    /// - Preserves any owner whose raw share falls below `min_payout_atomic` in the returned
-    ///   carry-forward map so earned credit is NEVER silently discarded or reassigned.
-    /// - When NO owner meets `min_payout_atomic`, keeps the single highest-weight owner (or
-    ///   fallback) so the coinbase stays valid and `sum == total_reward`.
+    pub fn can_pay(&self, owner: &Hash384) -> bool {
+        self.owner_weights.len() < self.cfg.max_payout_outputs
+            || self.owner_weights.contains_key(owner)
+    }
+
+    /// Cut the oldest record at the work boundary. Keep the full record for replay detection.
+    pub fn window_weights(&self, fallback: Hash384) -> BTreeMap<Hash384, U512> {
+        let mut budget = U512::from_u64(self.cfg.window_work);
+        let mut weights = BTreeMap::new();
+        for share in self.window.iter().rev() {
+            if budget.is_zero() {
+                break;
+            }
+            let credit = share.work_weight.min(budget);
+            let entry = weights.entry(share.miner_owner).or_insert(U512::ZERO);
+            *entry = entry
+                .checked_add(credit)
+                .expect("work bounded by window budget");
+            budget = budget.wrapping_sub(credit);
+        }
+        if weights.is_empty() {
+            weights.insert(fallback, U512::ONE);
+        }
+        weights
+    }
+
     pub fn compute_template_payouts(
         &self,
-        total_reward: u64,
-        fallback_owner: Hash384,
+        reward: u64,
+        fallback: Hash384,
     ) -> (Vec<TxOutput>, BTreeMap<Hash384, u64>) {
-        if total_reward == 0 {
-            return (Vec::new(), BTreeMap::new());
-        }
-        let pairs = self.pplns_weight_pairs(fallback_owner);
-        let raw_payouts = split_coinbase_reward_proportional(total_reward, &pairs);
-        let mut carried: BTreeMap<Hash384, u64> = BTreeMap::new();
-
-        if self.cfg.min_payout_atomic <= 1 || raw_payouts.len() <= 1 {
-            return (raw_payouts, carried);
-        }
-
-        let min_amt = self.cfg.min_payout_atomic;
-        let qualifying: Vec<Hash384> = raw_payouts
-            .iter()
-            .filter(|o| o.amount >= min_amt)
-            .map(|o| o.owner)
-            .collect();
-
-        if qualifying.is_empty() {
-            // No owner individually meets threshold: pay the highest-weight owner deterministically.
-            let top = pairs[0].0;
-            return (vec![TxOutput { owner: top, amount: total_reward }], carried);
-        }
-
-        if qualifying.len() < raw_payouts.len() {
-            let qset: HashSet<Hash384> = qualifying.into_iter().collect();
-            for o in &raw_payouts {
-                if !qset.contains(&o.owner) && o.amount > 0 {
-                    *carried.entry(o.owner).or_insert(0) = carried
-                        .get(&o.owner)
-                        .copied()
-                        .unwrap_or(0)
-                        .saturating_add(o.amount);
-                }
-            }
-            let filtered_pairs: Vec<(Hash384, u64)> = pairs
-                .into_iter()
-                .filter(|(owner, _)| qset.contains(owner))
-                .collect();
-            let final_payouts = split_coinbase_reward_proportional(total_reward, &filtered_pairs);
-            return (final_payouts, carried);
-        }
-
-        (raw_payouts, carried)
+        (
+            allocate(reward, &self.window_weights(fallback)),
+            BTreeMap::new(),
+        )
     }
 
-    /// Returns threshold-filtered weight pairs for `build_mining_template_with_payouts`,
-    /// guaranteeing template payouts match `compute_template_payouts` (O17).
-    pub fn template_weight_pairs_for_reward(
-        &self,
-        total_reward: u64,
-        fallback_owner: Hash384,
-    ) -> Vec<(Hash384, u64)> {
-        let (payouts, _) = self.compute_template_payouts(total_reward, fallback_owner);
-        if payouts.is_empty() {
-            return vec![(fallback_owner, 1)];
-        }
-        payouts.into_iter().map(|o| (o.owner, o.amount)).collect()
-    }
-
-    /// Computes exact, threshold-filtered coinbase payout outputs summing strictly to `total_reward`.
-    pub fn compute_pplns_payouts(&self, total_reward: u64, fallback_owner: Hash384) -> Vec<TxOutput> {
-        self.compute_template_payouts(total_reward, fallback_owner).0
-    }
-
-    /// Records deferred carry-forward credits after a block is actually committed.
-    pub fn record_deferred_credits(&mut self, credits: &BTreeMap<Hash384, u64>) {
-        for (owner, amt) in credits {
-            if *amt > 0 {
-                *self.deferred_credit_atomic.entry(*owner).or_insert(0) = self
-                    .deferred_credit_atomic
-                    .get(owner)
-                    .copied()
-                    .unwrap_or(0)
-                    .saturating_add(*amt);
-            }
-        }
+    pub fn compute_pplns_payouts(&self, reward: u64, fallback: Hash384) -> Vec<TxOutput> {
+        self.compute_template_payouts(reward, fallback).0
     }
 
     /// Smoothly estimates the next share target based on observed share spacing inside the window.
@@ -788,19 +828,44 @@ impl P2PoolEngine {
     }
 }
 
-fn share_work_u128(target: &Target256) -> u128 {
-    let Some(w) = target.block_work() else {
-        return 1;
-    };
-    let bytes = w.to_be_bytes_64();
-    let mut low = [0u8; 16];
-    low.copy_from_slice(&bytes[48..64]);
-    let has_high = bytes[..48].iter().any(|&b| b != 0);
-    if has_high {
-        u128::MAX
-    } else {
-        u128::from_be_bytes(low).max(1)
+fn display_work(value: U512) -> f64 {
+    value
+        .0
+        .iter()
+        .rev()
+        .fold(0., |a, n| a * 18446744073709551616. + *n as f64)
+}
+
+/// Largest remainder allocation. Break ties by canonical owner bytes.
+/// Only the display path uses floating point.
+pub(crate) fn allocate(reward: u64, weights: &BTreeMap<Hash384, U512>) -> Vec<TxOutput> {
+    if reward == 0 || weights.is_empty() {
+        return Vec::new();
     }
+    let total = weights
+        .values()
+        .fold(U512::ZERO, |a, w| a.checked_add(*w).expect("bounded work"));
+    if total.is_zero() {
+        return Vec::new();
+    }
+    let mut left = reward;
+    let mut parts = Vec::with_capacity(weights.len());
+    for (&owner, &w) in weights {
+        let product = w.checked_mul_u64(reward).expect("bounded work times u64");
+        let amount = product.div_exact_floor(total).0[0];
+        let remainder = product.wrapping_sub(total.checked_mul_u64(amount).unwrap());
+        left -= amount;
+        parts.push((remainder, TxOutput { owner, amount }));
+    }
+    parts.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.owner.cmp(&b.1.owner)));
+    for (_, out) in parts.iter_mut().take(left as usize) {
+        out.amount += 1;
+    }
+    parts.sort_by_key(|(_, out)| out.owner);
+    parts
+        .into_iter()
+        .filter_map(|(_, out)| (out.amount > 0).then_some(out))
+        .collect()
 }
 
 fn div_u512_by_u64(v: U512, d: u64) -> U512 {

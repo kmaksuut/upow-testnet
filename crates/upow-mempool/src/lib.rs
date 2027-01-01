@@ -1737,6 +1737,24 @@ impl Mempool {
         )
     }
 
+    /// Reserve every possible beneficiary before selection. Allocate once using only included fees.
+    pub fn build_pool_template(
+        &self, view: &dyn ChainReadView, timestamps: &[u64], owners: usize,
+        extra_nonce: u64, timestamp: u64,
+        allocate: impl FnOnce(u64) -> Vec<upow_primitives::TxOutput>,
+    ) -> Option<Block> {
+        if !(1..=MAX_COINBASE_OUTPUTS).contains(&owners) { return None; }
+        let (selected, _, fees) = self.select_topological_entries(exact_block_base_bytes(owners), owners);
+        let reward = block_subsidy(view.tip().height.checked_add(1)?).checked_add(fees)?;
+        let outputs = allocate(reward);
+        if outputs.is_empty() || outputs.len() > owners
+            || outputs.iter().any(|o| o.amount == 0)
+            || outputs.iter().try_fold(0u64, |a,o| a.checked_add(o.amount))? != reward {
+            return None;
+        }
+        Some(build_multi_output_block_template_from_view(view, timestamps, selected, outputs, extra_nonce, timestamp))
+    }
+
     /// Returns a bounded, fee-rate-ordered in-memory snapshot of pending mempool entries (zero disk I/O).
     pub fn list_txs(&self, offset: usize, limit: usize) -> Vec<MempoolTxSummary> {
         let mut ordered: Vec<&MempoolEntry> = self.entries.values().collect();

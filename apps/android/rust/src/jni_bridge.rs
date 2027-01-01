@@ -259,96 +259,6 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeSignPreparedT
 }
 
 /// # Safety
-/// Called by JNI with valid environment.
-#[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeCurrentRemoteSessionGen(
-    _env: JniEnvPtr,
-    _cls: JObject,
-) -> JLong {
-    crate::remote_miner::current_remote_session_gen() as JLong
-}
-
-/// # Safety
-/// Called by JNI with valid environment and string references.
-#[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeEvalRemoteWorkSlice(
-    env: JniEnvPtr,
-    _cls: JObject,
-    job_json: JString,
-    max_nonces: JInt,
-    cpu_duty_pct: JInt,
-) -> JString {
-    let jj = jstring_to_rust(env, job_json);
-    let mn = max_nonces.clamp(1, 32) as u64;
-    let duty = cpu_duty_pct.clamp(10, 100) as u8;
-    let out = run_jni_safe(|| {
-        crate::remote_miner::eval_remote_job_slice(&jj, mn, duty).unwrap_or_else(|e| json_err(&e))
-    });
-    rust_to_jstring(env, &out)
-}
-
-/// # Safety
-/// Called by JNI with valid environment and string references.
-#[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeEvalRemoteWorkSliceWithGen(
-    env: JniEnvPtr,
-    _cls: JObject,
-    job_json: JString,
-    max_nonces: JInt,
-    cpu_duty_pct: JInt,
-    session_gen: JLong,
-) -> JString {
-    let jj = jstring_to_rust(env, job_json);
-    let mn = max_nonces.clamp(1, 32) as u64;
-    let duty = cpu_duty_pct.clamp(10, 100) as u8;
-    let out = run_jni_safe(|| {
-        crate::remote_miner::eval_remote_job_slice_with_gen(&jj, mn, duty, session_gen as u64)
-            .unwrap_or_else(|e| json_err(&e))
-    });
-    rust_to_jstring(env, &out)
-}
-
-/// # Safety
-/// Called by JNI with valid environment and string references.
-#[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeEvalRemoteWorkSliceWithGenSlot(
-    env: JniEnvPtr,
-    _cls: JObject,
-    job_json: JString,
-    max_nonces: JInt,
-    cpu_duty_pct: JInt,
-    session_gen: JLong,
-    worker_slot: JInt,
-) -> JString {
-    let jj = jstring_to_rust(env, job_json);
-    let mn = max_nonces.clamp(1, 32) as u64;
-    let duty = cpu_duty_pct.clamp(10, 100) as u8;
-    let slot = worker_slot.max(0) as usize;
-    let out = run_jni_safe(|| {
-        crate::remote_miner::eval_remote_job_slice_with_gen_slot(
-            &jj,
-            mn,
-            duty,
-            session_gen as u64,
-            slot,
-        )
-        .unwrap_or_else(|e| json_err(&e))
-    });
-    rust_to_jstring(env, &out)
-}
-
-/// # Safety
-/// Called by JNI with valid environment.
-#[no_mangle]
-pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeStopRemoteMiner(
-    env: JniEnvPtr,
-    _cls: JObject,
-) -> JString {
-    let out = run_jni_safe(crate::remote_miner::stop_remote_miner);
-    rust_to_jstring(env, &out)
-}
-
-/// # Safety
 /// Called by JNI with valid environment and string references.
 #[no_mangle]
 pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativePrepareRemotePlanV2(
@@ -530,6 +440,7 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeClassifySubmi
 
 /// # Safety
 /// Called by JNI with valid environment and string references.
+#[cfg(feature = "direct-mining")]
 #[no_mangle]
 pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeVerifyReleaseManifest(
     env: JniEnvPtr,
@@ -566,6 +477,7 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativeVerifyRelease
 
 /// # Safety
 /// Called by JNI with valid environment and string references.
+#[cfg(feature = "direct-mining")]
 #[no_mangle]
 pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativePoolControl(
     env: JniEnvPtr,
@@ -583,6 +495,7 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativePoolControl(
                 field("server"), field("pin"), field("payout"),
                 req["threads"].as_u64().unwrap_or(0).try_into().unwrap_or(0),
                 req["duty"].as_u64().unwrap_or(0).try_into().unwrap_or(0),
+                "mini",
             ).map(|v| v.to_string()).unwrap_or_else(|e| json_err(&e)),
             "status" => crate::pool_session::status(false).to_string(),
             "stop" => crate::pool_session::status(true).to_string(),

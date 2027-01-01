@@ -1,11 +1,11 @@
 //! Standalone Android wallet and private pool client for UPOW-TESTNET-2.
 //! The bundled app exposes only pinned mining pools in its direct build.
-//! Legacy remote work functions are retained for lower-level compatibility.
+//! Default builds are wallet-only. Direct builds must opt into pool mining.
 
+#[cfg(feature = "direct-mining")]
 #[path = "../../../pool_session.rs"]
 mod pool_session;
 pub mod jni_bridge;
-pub use upow_miner::remote as remote_miner;
 pub mod wallet_chain;
 
 use std::fs::{File, OpenOptions};

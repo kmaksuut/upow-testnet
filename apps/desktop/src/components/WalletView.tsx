@@ -1161,7 +1161,7 @@ export function WalletView({
                         <div className="mm-tx-meta">
                           <div className="mm-tx-title">
                             <span>{label}</span>
-                            {!ev.confirmed ? <StatusBadge tone="warn">Pending</StatusBadge>
+                            {!ev.confirmed ? <StatusBadge tone="warn">Pending (0 confirmations)</StatusBadge>
                               : included !== null && tip !== null && tip < included
                                 ? <StatusBadge tone="warn">Syncing</StatusBadge>
                                 : <StatusBadge tone="ok">Confirmed{confirmations && " (" + confirmations + ")"}</StatusBadge>}

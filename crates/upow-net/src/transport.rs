@@ -50,6 +50,7 @@ pub const MAX_CONCURRENT_HANDSHAKES: usize = 32;
 pub enum TransportService {
     P2p,
     Stratum,
+    Sharechain,
 }
 
 impl TransportService {
@@ -57,6 +58,7 @@ impl TransportService {
         match self {
             Self::P2p => "p2p",
             Self::Stratum => "stratum",
+            Self::Sharechain => "sharechain",
         }
     }
 }

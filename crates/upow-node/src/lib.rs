@@ -8,6 +8,7 @@ pub mod node;
 pub mod p2pool;
 pub mod pow_scheduler;
 pub mod stratum;
+pub mod sharechain;
 pub mod sync;
 
 pub use mining::{start_miner_ipc_server, RunningMinerIpc};

@@ -31,7 +31,7 @@ class DirectoryTests(unittest.TestCase):
         self.save()
 
     def save(self):
-        self.registry.write_text(json.dumps(dict(official_pin="a"*64, pools=[self.row])))
+        self.registry.write_text(json.dumps(dict(official_pin="a"*64, official_review=dict(state="reviewed", approved_by=["alice","bob"], evidence="lab-1", expires_at=4102444800), pools=[self.row])))
         (self.folder / "lab.json").write_text(json.dumps(self.data))
 
     def test_moderation_and_privacy(self):
@@ -71,8 +71,44 @@ class DirectoryTests(unittest.TestCase):
             self.save()
             self.assertEqual(pools.response("lab")[1]["pools"][0]["status"], "unavailable")
 
+    def test_work_window(self):
+        self.data.update(window_work="120000000", record_limit=2160)
+        self.save()
+        self.assertEqual(pools.sample(self.row, 1000)["window_work"], "120000000")
+        self.data["window_work"] = str(2**64)
+        self.save()
+        self.assertEqual(pools.sample(self.row, 1000)["status"], "unavailable")
+
     def test_stale_is_not_zero(self):
         self.assertEqual(pools.sample(self.row, 1061), {"status": "stale", "observed_at": 1000})
+
+    def test_official_rotation_requires_two_distinct_reviewers(self):
+        cfg=json.loads(self.registry.read_text())
+        cfg["official_review"]["approved_by"]=["reviewer","reviewer"]
+        self.registry.write_text(json.dumps(cfg))
+        self.assertEqual(pools.response()[0],503)
+
+    def test_trust_is_independent_of_sponsorship_and_expires(self):
+        self.row.update(trust="verified",review=dict(state="reviewed",approved_by=["alice"],
+                        evidence="lab-1",expires_at=1010))
+        self.save()
+        with patch.object(pools.time,"time",return_value=1005):
+            self.assertEqual(pools.response("lab")[1]["pools"][0]["trust"],"verified")
+        with patch.object(pools.time,"time",return_value=1010):
+            self.assertEqual(pools.response("lab")[1]["pools"][0]["trust"],"unverified")
+        self.row["review"]["state"]="revoked"
+        self.save()
+        self.assertEqual(pools.response("lab")[0],404)
+
+    def test_duplicate_and_out_of_order_samples(self):
+        self.assertEqual(len(pools.sample(self.row,1001,True)["history"]),1)
+        self.assertEqual(len(pools.sample(self.row,1002,True)["history"]),1)
+        self.data.update(observed_at=999)
+        self.save()
+        self.assertEqual(pools.sample(self.row,1003)["status"],"unavailable")
+        self.data.update(observed_at=1003)
+        self.save()
+        self.assertEqual(len(pools.sample(self.row,1004,True)["history"]),2)
 
     def test_routing_and_suspension(self):
         for path in ("/pools", "/pools/lab"):

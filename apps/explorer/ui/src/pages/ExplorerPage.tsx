@@ -2143,6 +2143,7 @@ export default function ExplorerPage({
               {searchRes.type === "pending_transaction" && (
                 <div style={{ fontSize: 13 }}>
                   <StatusBadge tone="warn">Pending in mempool</StatusBadge>
+                    <p>Zero confirmations. This transaction may still be replaced or removed before a block includes it.</p>
                   <p className="mono" style={{ marginTop: 10 }}>{String(searchRes.txid)}</p>
                   <p style={{ color: "var(--muted)" }}>
                     First seen:{" "}

@@ -55,9 +55,10 @@ fun MinerScreen(
     val scroll = rememberScrollState()
     var showDetails by remember { mutableStateOf(false) }
     var showEventHistory by remember { mutableStateOf(false) }
-    var custom by remember { mutableStateOf(false) }
-    var poolServer by remember { mutableStateOf("") }
-    var poolPin by remember { mutableStateOf("") }
+    val prefs = remember { context.getSharedPreferences("pool-v3", android.content.Context.MODE_PRIVATE) }
+    var custom by remember { mutableStateOf(prefs.getBoolean("custom", false)) }
+    var poolServer by remember { mutableStateOf(prefs.getString("endpoint", "") ?: "") }
+    var poolPin by remember { mutableStateOf(prefs.getString("pin", "") ?: "") }
     val selectedServer = if (custom) poolServer.trim() else BuildConfig.OFFICIAL_POOL
     val selectedPin = if (custom) poolPin.trim() else BuildConfig.OFFICIAL_POOL_PIN
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
@@ -132,7 +133,7 @@ fun MinerScreen(
                          else "Official U-PoW pool at " + selectedServer, color = UpowColors.Muted)
                 }
             }
-            Text("Accepted shares record work. Only a block can pay a reward. Mining outputs mature after 100 blocks.", color = UpowColors.Muted)
+            Text("Mini targets one share every 45 seconds. Direct payouts have a 0% fee and no minimum. The first empty-window job pays the operator fallback. Stale work earns no credit. Rewards mature after 100 blocks.", color = UpowColors.Muted)
             OutlinedTextField(
                 value = miner.payoutAddress,
                 onValueChange = MinerController::setPayoutAddress,

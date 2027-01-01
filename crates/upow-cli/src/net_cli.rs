@@ -1635,6 +1635,13 @@ pub fn run_pool_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
         .transpose()?
         .unwrap_or(30)
         .max(1);
+    let window_work = get_flag(sub, "--window-work")
+        .map(|v| v.parse::<u64>().map_err(|e| e.to_string()))
+        .transpose()?
+        .unwrap_or(120_000_000);
+    if window_work < 16 {
+        return Err("window-work must cover at least one minimum-difficulty share".into());
+    }
     let min_payout_atomic: u64 = get_flag(sub, "--min-payout-atomic")
         .map(|s| s.parse::<u64>().map_err(|e| e.to_string()))
         .transpose()?
@@ -1681,13 +1688,13 @@ pub fn run_pool_cmd(args: &[String], profile: StorageProfile) -> Result<(), Stri
             upow_node::StratumServerConfig::pilot_default(stratum_listen, fallback_owner);
         scfg.target_share_time_secs = target_share_secs;
         scfg.p2pool.target_share_spacing_secs = target_share_secs.clamp(1, 10);
+        scfg.p2pool.window_work = window_work;
         scfg.p2pool.min_payout_atomic = min_payout_atomic;
-        let pool_id = upow_node::NodeIdentity::load_or_enroll(&id_path)
-            .map_err(|e| e.to_string())?.peer_id().to_hex();
-        scfg.p2pool.pool_id = pool_id.clone();
-        scfg.identity_path = Some(id_path);
+        scfg.identity_path = Some(id_path.clone());
         scfg.state_path = Some(state_path);
         let stratum = upow_node::start_stratum_server(node.handle.clone(), scfg).await?;
+        let pool_id = upow_node::NodeIdentity::load_from_file(&id_path)
+            .map_err(|e| e.to_string())?.peer_id().to_hex();
         let st = node.handle.status().await.map_err(|e| e.to_string())?;
         println!(
             "POOL_READY stratum={} p2p={} height={} profile={}",
@@ -1770,7 +1777,9 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
                 println!(
                     "STRATUM_MINER_START server={server} worker={worker} threads={threads} cpu_duty_pct={duty}"
                 );
-                let stats = upow_node::stratum::run_stratum_miner_with_policy(
+                let profile = upow_node::stratum::WorkerProfile::parse(
+                    &get_flag(sub, "--worker-profile").unwrap_or_else(|| "standard".into()))?;
+                let stats = upow_node::stratum::run_observed_miner(
                     server,
                     payout_owner,
                     worker,
@@ -1778,6 +1787,8 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
                     duty,
                     stop,
                     policy,
+                    Arc::new(std::sync::Mutex::new(Default::default())),
+                    profile,
                 )
                 .await?;
                 println!(

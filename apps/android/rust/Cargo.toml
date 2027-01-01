@@ -10,13 +10,16 @@ license = "MIT"
 name = "upow_android"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+direct-mining = ["dep:upow-node", "dep:tokio"]
+
 [dependencies]
-upow-node = { version = "1.0.8", path = "../../../crates/upow-node" }
-tokio = { version = "1.47", features = ["rt-multi-thread", "net", "time"] }
+upow-node = { optional = true, version = "1.0.8", path = "../../../crates/upow-node" }
+tokio = { optional = true, version = "1.47", features = ["rt-multi-thread", "net", "time"] }
 upow-primitives = { features = ["public-testnet"], version = "1.0.8", path = "../../../crates/upow-primitives" }
 upow-crypto = { version = "1.0.8", path = "../../../crates/upow-crypto" }
 upow-consensus = { version = "1.0.8", path = "../../../crates/upow-consensus" }
-upow-miner = { version = "1.0.8", path = "../../../crates/upow-miner" }
 upow-ipc = { version = "1.0.8", path = "../../../crates/upow-ipc" }
 upow-wallet = { version = "1.0.8", path = "../../../crates/upow-wallet" }
 serde = { version = "1.0", features = ["derive"] }

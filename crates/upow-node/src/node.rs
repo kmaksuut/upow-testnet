@@ -748,7 +748,7 @@ enum ActorCmd {
         reply: TemplateBuildReply,
     },
     BuildMiningTemplateWithPayouts {
-        payouts: Vec<(Hash384, u64)>,
+        payouts: std::collections::BTreeMap<Hash384, upow_primitives::U512>,
         reply: TemplateBuildReply,
     },
     CommitMinedBlock {
@@ -876,6 +876,7 @@ impl NetShared {
 pub struct NodeHandle {
     actor_tx: mpsc::Sender<ActorCmd>,
     hello_rx: watch::Receiver<HelloMsg>,
+    pub(crate) work_updates: watch::Receiver<u64>,
     net: Arc<NetShared>,
     listen_addr: SocketAddr,
     profile: StorageProfile,
@@ -921,6 +922,7 @@ impl RunningNode {
         }
 
         let store = SqliteChainStore::open_pilot(&db_path, cfg.profile, cfg.owner_index_enabled)?;
+        let (work_tx, work_updates) = watch::channel(0u64);
         let (hello_tx, hello_rx) = watch::channel(HelloMsg {
             protocol_version: P2P_PROTOCOL_VERSION,
             chain_id: manifest.chain_id,
@@ -1012,6 +1014,7 @@ impl RunningNode {
                     actor_mp_cfg,
                     actor_clock,
                     hello_tx,
+                    work_tx,
                     configured_peer_count,
                     actor_boot_id,
                     actor_event_log,
@@ -1024,6 +1027,7 @@ impl RunningNode {
         let handle = NodeHandle {
             actor_tx,
             hello_rx,
+            work_updates,
             net: Arc::clone(&net),
             listen_addr,
             profile: cfg.profile,
@@ -1782,9 +1786,9 @@ impl NodeHandle {
         self.scheduler.bump_mining_epoch()
     }
 
-    pub async fn build_mining_template_with_payouts_cmd(
+    pub(crate) async fn build_mining_template_with_payouts_cmd(
         &self,
-        payouts: Vec<(Hash384, u64)>,
+        payouts: std::collections::BTreeMap<Hash384, upow_primitives::U512>,
     ) -> Result<(Block, upow_primitives::Target256, usize, u64), NodeError> {
         self.send_cmd(|reply| ActorCmd::BuildMiningTemplateWithPayouts { payouts, reply })
             .await
@@ -2314,6 +2318,7 @@ fn store_actor_loop(
     mempool_cfg: MempoolConfig,
     clock_override: Option<Arc<AtomicU64>>,
     hello_tx: watch::Sender<HelloMsg>,
+    work_tx: watch::Sender<u64>,
     configured_peer_count: usize,
     boot_id: String,
     event_log: Arc<Mutex<NodeEventLog>>,
@@ -3501,7 +3506,11 @@ fn store_actor_loop(
                 let sp = source_peer.map(|p| p.0);
                 let res = mempool
                     .admit_raw_tx(store, &raw, sp, Instant::now())
-                    .map(|receipt| (receipt, raw))
+                    .map(|receipt| {
+                        // A better template is available. Old jobs on the same tip stay valid.
+                        work_tx.send_modify(|v| *v = v.wrapping_add(1));
+                        (receipt, raw)
+                    })
                     .map_err(NodeError::from);
                 flush_mempool_events(&mempool, &mut last_mp_event_seq, &boot_id, &event_log);
                 let _ = reply.send(res);
@@ -4159,13 +4168,10 @@ fn store_actor_loop(
                             .unwrap_or(store.tip().timestamp);
                         let ts = now_unix().max(mtp.saturating_add(1));
                         let extra_nonce = rand::rngs::OsRng.next_u64();
-                        let tpl = mempool.build_mining_template_with_payouts(
-                            store,
-                            &recent,
-                            &payouts,
-                            extra_nonce,
-                            ts,
-                        );
+                        let tpl = mempool.build_pool_template(
+                            store, &recent, payouts.len(), extra_nonce, ts,
+                            |reward| crate::p2pool::allocate(reward, &payouts),
+                        ).ok_or(NodeError::NotReady)?;
                         let exp_target = store.expected_next_target();
                         let tx_count = tpl.transactions.len();
                         let fees: u64 = tpl

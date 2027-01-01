@@ -80,12 +80,14 @@ $env:AR_aarch64_linux_android = Join-Path $NdkBin "llvm-ar.exe"
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $NdkBin "aarch64-linux-android26-clang.cmd"
 
 Write-Host "=== 1/4 Building Rust libupow_android.so (aarch64-linux-android) ==="
-cargo rustc --manifest-path (Join-Path $RustDir "Cargo.toml") --release --target aarch64-linux-android --locked -- `
+$NativeFeatures = @("--no-default-features")
+if ($Flavor -eq "directTestnet") { $NativeFeatures += @("--features", "direct-mining") }
+cargo rustc @NativeFeatures --manifest-path (Join-Path $RustDir "Cargo.toml") --release --target aarch64-linux-android --locked -- `
     -C 'link-arg=-Wl,-z,max-page-size=16384' -C 'link-arg=-Wl,-z,common-page-size=16384'
 if ($LASTEXITCODE -ne 0) { throw "Rust Android cross-compile failed" }
 
 $SoSrc = Join-Path $RustDir "target\aarch64-linux-android\release\libupow_android.so"
-$JniLibDir = Join-Path $AndroidDir "app\src\main\jniLibs\arm64-v8a"
+$JniLibDir = Join-Path $AndroidDir "app\src\$Flavor\jniLibs\arm64-v8a"
 New-Item -ItemType Directory -Force -Path $JniLibDir | Out-Null
 Copy-Item -Force $SoSrc (Join-Path $JniLibDir "libupow_android.so")
 
@@ -150,6 +152,21 @@ try {
         $SoSha = (Get-FileHash -InputStream $nativeStream -Algorithm SHA256).Hash.ToLowerInvariant()
     } finally {
         $nativeStream.Dispose()
+    }
+    $nativeCheck = $nativeEntry.Open()
+    $nativeBuffer = [System.IO.MemoryStream]::new()
+    try {
+        $nativeCheck.CopyTo($nativeBuffer)
+        $symbols = [System.Text.Encoding]::ASCII.GetString($nativeBuffer.ToArray())
+        foreach ($name in @("nativePoolControl", "nativeVerifyReleaseManifest")) {
+            if ($symbols.Contains("Java_local_upow_testnet1_UpowNative_$name") -ne ($Flavor -eq "directTestnet")) {
+                throw "Incorrect packaged native flavor for $name"
+            }
+        }
+        if ($symbols.Contains("nativeEvalRemoteWorkSlice")) { throw "Unexpected legacy solo entry point" }
+    } finally {
+        $nativeCheck.Dispose()
+        $nativeBuffer.Dispose()
     }
     $profileEntry = $apkZip.GetEntry('assets/pilot-profile.json')
     if ([bool]$profileEntry -ne [bool]$PilotProfilePath) { throw 'APK pilot profile state is unexpected.' }

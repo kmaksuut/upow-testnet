@@ -35,6 +35,7 @@ fn endpoint(server: &str, pin: &str) -> Result<(SocketAddr, upow_node::PeerId), 
     Ok((addr, peer))
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn active() -> bool {
     SESSION
         .lock()
@@ -74,8 +75,10 @@ pub fn start(
     payout: &str,
     threads: usize,
     duty: u8,
+    profile: &str,
 ) -> Result<Value, String> {
     let (addr, peer) = endpoint(server, pin)?;
+    let profile = upow_node::stratum::WorkerProfile::parse(profile)?;
     if !(1..=16).contains(&threads) || !(10..=100).contains(&duty) {
         return Err("Check worker count and CPU duty".into());
     }
@@ -115,6 +118,7 @@ pub fn start(
                     stop.clone(),
                     policy,
                     stats,
+                    profile,
                 ))?;
                 Ok(())
             });
@@ -152,6 +156,6 @@ mod tests {
         assert!(endpoint("127.0.0.1:3333", "").is_err());
         assert!(endpoint("127.0.0.1:3333", &"0".repeat(64)).is_err());
         assert!(endpoint("192.168.1.2:3333", &pin).is_ok());
-        assert!(start("127.0.0.1:3333", &pin, "bad", 1, 25).is_err());
+        assert!(start("127.0.0.1:3333", &pin, "bad", 1, 25, "mini").is_err());
     }
 }

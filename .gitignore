@@ -64,3 +64,6 @@ apps/desktop/installer/src-tauri/payload/
 *.sqlite-wal
 *.sqlite-shm
 **/.lake/
+
+# Native artifacts are staged separately for each Android product flavor.
+/apps/android/app/src/*/jniLibs/
