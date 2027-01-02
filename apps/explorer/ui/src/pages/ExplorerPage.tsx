@@ -45,6 +45,7 @@ interface ExplorerPageProps {
   entityKind?: "block" | "tx" | "address";
   entityId?: string;
   dash: DashboardResponse | null;
+  dashError: string;
   statusData: StatusResponse | null;
   lastDashOkAt: number | null;
   onNavigate: (path: string) => void;
@@ -126,11 +127,30 @@ function syncUrlPaging(offset: number, limit: number): void {
   window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
+const OVERVIEW_BLOCKS_COMPACT = 6;
+
+function LoadingBlocks({ compact }: { compact: boolean }) {
+  if (!compact) return <p role="status">Loading recent blocks…</p>;
+  // Match the three rows of each incoming card without introducing fake records.
+  return (
+    <div className="mobile-records" style={{ display: "grid" }} role="status" aria-label="Loading recent blocks">
+      {Array.from({ length: OVERVIEW_BLOCKS_COMPACT }, (_, index) => (
+        <div className="mobile-record-card" key={index} aria-hidden="true">
+          <div className="record-placeholder" />
+          <div className="record-placeholder" />
+          <div className="record-placeholder" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function ExplorerPage({
   tab,
   entityKind,
   entityId,
   dash,
+  dashError,
   statusData,
   lastDashOkAt,
   onNavigate,
@@ -707,6 +727,9 @@ export default function ExplorerPage({
             />
           </div>
 
+          {dashError && dash && (
+            <p role="status">Refresh failed. Showing the last available snapshot.</p>
+          )}
           <div className="two-col">
             <div className="upow-card">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
@@ -722,9 +745,15 @@ export default function ExplorerPage({
                   View all
                 </a>
               </div>
-              {isCompact ? (
+              {!dash ? (
+                dashError
+                  ? <p role="status">Recent blocks unavailable. Reload to try again.</p>
+                  : <LoadingBlocks compact={isCompact} />
+              ) : dash.blocks.length === 0 ? (
+                <p>No recent blocks in this snapshot.</p>
+              ) : isCompact ? (
                 <div className="mobile-records" style={{ display: "grid" }}>
-                  {(dash?.blocks ?? []).slice(0, 6).map((b) => (
+                  {dash.blocks.slice(0, OVERVIEW_BLOCKS_COMPACT).map((b) => (
                     <div className="mobile-record-card" key={b.block_id}>
                       <div className="mobile-record-row">
                         <span>Block</span>
@@ -803,9 +832,13 @@ export default function ExplorerPage({
                   View all
                 </a>
               </div>
-              {(dash?.transactions ?? []).length === 0 ? (
+              {!dash ? (
+                <p role="status">{dashError ? "Recent transfers unavailable." : "Loading recent transfers…"}</p>
+              ) : !Array.isArray(dash.transactions) ? (
+                <p role="status">Recent transfers unavailable.</p>
+              ) : dash.transactions.length === 0 ? (
                 <div style={{ color: "var(--muted)", fontSize: 13, padding: "12px 0" }}>
-                  No ordinary transfers recorded in recent blocks yet. The network is currently quiet or carrying coinbase rewards only.
+                  No ordinary transfers recorded in recent blocks.
                 </div>
               ) : isCompact ? (
                 <div className="mobile-records" style={{ display: "grid" }}>

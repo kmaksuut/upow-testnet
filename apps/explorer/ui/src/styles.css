@@ -298,6 +298,14 @@
   gap: 6px;
   font-size: 13px;
 }
+.record-placeholder {
+  height: 1.5em;
+  border-radius: 4px;
+  background: linear-gradient(to right, var(--line-subtle) 19%, transparent 19% 60%, var(--line-subtle) 60%);
+  background-size: 100% 0.72em;
+  background-repeat: no-repeat;
+  background-position: center;
+}
 .mobile-record-row {
   display: flex;
   justify-content: space-between;

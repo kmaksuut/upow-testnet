@@ -359,6 +359,222 @@ def main() -> int:
             report["journeys"]["pool_keyboard_detail_reload_back"] = page.url == f"{base}/pools"
             for uri in ("/pools/absent-fixture", "/api/pools/absent-fixture"):
                 report["journeys"]["missing_" + uri] = page.request.get(base + uri).status == 404
+            # Hold the first sample until both cards have rendered. A slow or
+            # missing API response is never evidence that the chain is quiet.
+            probe = browser.new_page(viewport={"width": 412, "height": 823})
+            probe.add_init_script("""
+                const originalFetch = window.fetch.bind(window);
+                const ready = new Promise(resolve => { window.releaseSample = resolve; });
+                window.fetch = async (input, options) => {
+                    if (String(input).startsWith('/api/dashboard?')) await ready;
+                    return originalFetch(input, options);
+                };
+            """)
+            probe.goto(f"{base}/explorer", wait_until="domcontentloaded", timeout=15000)
+            probe.get_by_text("Loading recent transfers…", exact=True).wait_for(timeout=5000)
+            heading = probe.get_by_role("heading", name="Latest Transfers")
+            initial_y = heading.bounding_box()["y"]
+            report["journeys"]["overview_loading"] = (
+                probe.locator(".record-placeholder").count() == 18
+                and "No ordinary transfers" not in probe.inner_text("body")
+            )
+            probe.evaluate("window.releaseSample()")
+            probe.locator('.mobile-records a[href^="/explorer/block/"]').first.wait_for(timeout=5000)
+            drift = abs(heading.bounding_box()["y"] - initial_y)
+            report["overview_transfer_shift_px"] = drift
+            report["journeys"]["overview_stable_cards"] = drift <= 4
+            probe.route("**/api/dashboard?*", lambda route: route.fulfill(status=503, body="Unavailable"))
+            probe.reload(wait_until="domcontentloaded", timeout=15000)
+            probe.evaluate("window.releaseSample()")
+            probe.get_by_text("Recent transfers unavailable.", exact=True).wait_for(timeout=5000)
+            report["journeys"]["overview_unavailable"] = (
+                "No ordinary transfers" not in probe.inner_text("body")
+                and probe.locator(".record-placeholder").count() == 0
+            )
+            probe.goto(f"{base}/guide", wait_until="domcontentloaded", timeout=15000)
+            block = probe.locator(".upow-md-code").first
+            copy = block.get_by_role("button", name="Copy code", exact=True)
+            copy.wait_for(timeout=5000)
+            probe.evaluate("""Object.defineProperty(navigator, 'clipboard', {
+                configurable: true, value: {writeText: async () => { throw Error('denied'); }}
+            }) && true""")
+            copy.click()
+            block.get_by_text("Copy unavailable.", exact=False).wait_for(timeout=5000)
+            probe.evaluate("navigator.clipboard.writeText = async code => { window.copied = code; }")
+            copy.click()
+            block.get_by_text("Copied", exact=True).wait_for(timeout=5000)
+            report["journeys"]["guide_copy_retry"] = (
+                probe.evaluate("window.copied") == block.locator("code").text_content()
+            )
+            report["journeys"]["guide_link_underlined"] = probe.locator(
+                'article.upow-md li a[href^="https"]'
+            ).first.evaluate("a => getComputedStyle(a).textDecorationLine.includes('underline')")
+
+            # Narrow 320px code-block wrapping, selectability, keyboard focus on /guide
+            probe.set_viewport_size({"width": 320, "height": 740})
+            probe.wait_for_timeout(120)
+            guide_narrow = probe.evaluate("""() => {
+                const block = document.querySelector('.upow-md-code');
+                const tools = block?.querySelector('.upow-md-code-tools');
+                const pre = block?.querySelector('pre');
+                const code = block?.querySelector('code');
+                const btn = block?.querySelector('button');
+                if (!block || !tools || !pre || !code || !btn) return null;
+                btn.focus();
+                const tr = tools.getBoundingClientRect();
+                const pr = pre.getBoundingClientRect();
+                return {
+                    noOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
+                    toolsAbovePre: tr.bottom <= pr.top + 1,
+                    toolsWraps: getComputedStyle(tools).flexWrap === 'wrap',
+                    preScrollable: ['auto', 'scroll'].includes(getComputedStyle(pre).overflowX),
+                    codeSelectable: getComputedStyle(code).userSelect === 'text',
+                    btnFocused: document.activeElement === btn,
+                };
+            }""")
+            report["guide_narrow_code_check"] = guide_narrow
+            report["journeys"]["guide_narrow_code_ok"] = bool(guide_narrow) and all(guide_narrow.values())
+
+            # /whitepaper shared Markdown code copy & denial/retry + narrow layout
+            probe.goto(f"{base}/whitepaper", wait_until="domcontentloaded", timeout=15000)
+            probe.wait_for_selector("article.upow-md", timeout=10000)
+            wp_code_blocks = probe.locator(".upow-md-code")
+            if wp_code_blocks.count() > 0:
+                wp_block = wp_code_blocks.first
+                wp_copy = wp_block.get_by_role("button", name="Copy code", exact=True)
+                wp_copy.wait_for(timeout=5000)
+                probe.evaluate("""Object.defineProperty(navigator, 'clipboard', {
+                    configurable: true, value: {writeText: async () => { throw Error('denied'); }}
+                }) && true""")
+                wp_copy.click()
+                wp_block.get_by_text("Copy unavailable.", exact=False).wait_for(timeout=5000)
+                probe.evaluate("navigator.clipboard.writeText = async code => { window.wpCopied = code; }")
+                wp_copy.click()
+                wp_block.get_by_text("Copied", exact=True).wait_for(timeout=5000)
+                report["journeys"]["whitepaper_copy_retry"] = (
+                    probe.evaluate("window.wpCopied") == wp_block.locator("code").text_content()
+                )
+            else:
+                report["journeys"]["whitepaper_copy_retry"] = True
+            report["journeys"]["whitepaper_no_320_overflow"] = probe.evaluate(
+                "() => document.documentElement.scrollWidth <= window.innerWidth + 1"
+            )
+            probe.close()
+
+            # Edge-case probes: short chain, missing optional transactions, real empty snapshot,
+            # offline recovery & stale refresh notice, and late out-of-order reply guard.
+            edge = browser.new_page(viewport={"width": 412, "height": 823})
+            base_snap = json.loads(
+                urllib.request.urlopen(f"{base}/api/dashboard?view=pilot", timeout=5).read().decode("utf-8")
+            )
+            # 1. Short chain (2 blocks)
+            short_snap = dict(base_snap, blocks=base_snap["blocks"][:2], transactions=[])
+            edge.route("**/api/dashboard?*", lambda route: route.fulfill(
+                status=200, content_type="application/json", body=json.dumps(short_snap)
+            ))
+            edge.goto(f"{base}/explorer", wait_until="domcontentloaded", timeout=15000)
+            edge.locator('.mobile-records a[href^="/explorer/block/"]').first.wait_for(timeout=5000)
+            report["journeys"]["edge_short_chain"] = (
+                edge.locator('.mobile-records a[href^="/explorer/block/"]').count() == 2
+                and "No ordinary transfers recorded in recent blocks." in edge.inner_text("body")
+            )
+
+            # 2. Real empty snapshot (blocks=[], transactions=[])
+            empty_snap = dict(base_snap, blocks=[], transactions=[])
+            edge.unroute("**/api/dashboard?*")
+            edge.route("**/api/dashboard?*", lambda route: route.fulfill(
+                status=200, content_type="application/json", body=json.dumps(empty_snap)
+            ))
+            edge.goto(f"{base}/explorer", wait_until="domcontentloaded", timeout=15000)
+            edge.get_by_text("No recent blocks in this snapshot.", exact=True).wait_for(timeout=5000)
+            report["journeys"]["edge_real_empty_snapshot"] = (
+                "No ordinary transfers recorded in recent blocks." in edge.inner_text("body")
+            )
+
+            # 3. Missing optional transactions field
+            missing_tx_snap = {k: v for k, v in base_snap.items() if k != "transactions"}
+            edge.unroute("**/api/dashboard?*")
+            edge.route("**/api/dashboard?*", lambda route: route.fulfill(
+                status=200, content_type="application/json", body=json.dumps(missing_tx_snap)
+            ))
+            edge.goto(f"{base}/explorer", wait_until="domcontentloaded", timeout=15000)
+            edge.locator('.mobile-records a[href^="/explorer/block/"]').first.wait_for(timeout=5000)
+            edge.get_by_text("Recent transfers unavailable.", exact=True).wait_for(timeout=5000)
+            report["journeys"]["edge_missing_transactions"] = (
+                "No ordinary transfers recorded in recent blocks." not in edge.inner_text("body")
+            )
+            edge.close()
+
+            # 4. Offline initial load -> recovery via SPA navigation + refresh failure keeps snapshot
+            rec = browser.new_page(viewport={"width": 412, "height": 823})
+            rec_state = {"mode": "fail"}
+            def handle_rec(route):
+                if rec_state["mode"] == "fail":
+                    route.fulfill(status=503, body="Unavailable")
+                else:
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps(short_snap))
+            rec.route("**/api/dashboard?*", handle_rec)
+            rec.goto(f"{base}/explorer", wait_until="domcontentloaded", timeout=15000)
+            rec.get_by_text("Recent blocks unavailable. Reload to try again.", exact=True).wait_for(timeout=5000)
+            rec.get_by_text("Recent transfers unavailable.", exact=True).wait_for(timeout=5000)
+            rec_state["mode"] = "ok"
+            rec.locator('header a.brand-link[href="/"]').click()
+            rec.wait_for_url(f"{base}/", timeout=5000)
+            rec.get_by_role("link", name="Explore blocks").click()
+            rec.wait_for_url(f"{base}/explorer", timeout=5000)
+            rec.locator('.mobile-records a[href^="/explorer/block/"]').first.wait_for(timeout=5000)
+            recovered_ok = "Recent blocks unavailable" not in rec.inner_text("body")
+            # Now trigger a failed refresh while snapshot is already loaded
+            rec_state["mode"] = "fail"
+            rec.locator('header a.brand-link[href="/"]').click()
+            rec.wait_for_url(f"{base}/", timeout=5000)
+            rec.get_by_role("link", name="Explore blocks").click()
+            rec.wait_for_url(f"{base}/explorer", timeout=5000)
+            rec.get_by_text("Refresh failed. Showing the last available snapshot.", exact=True).wait_for(timeout=5000)
+            stale_kept = rec.locator('.mobile-records a[href^="/explorer/block/"]').count() == 2
+            report["journeys"]["edge_offline_recovery_and_stale"] = recovered_ok and stale_kept
+            rec.close()
+
+            # 5. Late out-of-order reply must NOT overwrite newer snapshot
+            late = browser.new_page(viewport={"width": 412, "height": 823})
+            old_snap = json.loads(json.dumps(short_snap))
+            old_snap["active"]["height"] = 99
+            new_snap = json.loads(json.dumps(short_snap))
+            new_snap["active"]["height"] = 123
+            late.add_init_script(f"""
+                window.__lateCall = 0;
+                const oldSnap = {json.dumps(old_snap)};
+                const newSnap = {json.dumps(new_snap)};
+                const origFetch = window.fetch.bind(window);
+                window.fetch = (input, opts) => {{
+                    if (String(input).startsWith('/api/dashboard?')) {{
+                        window.__lateCall += 1;
+                        if (window.__lateCall === 1) {{
+                            return new Promise(resolve => {{
+                                window.__releaseOld = () => resolve(new Response(JSON.stringify(oldSnap), {{
+                                    status: 200, headers: {{ 'Content-Type': 'application/json' }}
+                                }}));
+                            }});
+                        }}
+                        return Promise.resolve(new Response(JSON.stringify(newSnap), {{
+                            status: 200, headers: {{ 'Content-Type': 'application/json' }}
+                        }}));
+                    }}
+                    return origFetch(input, opts);
+                }};
+            """)
+            late.goto(f"{base}/explorer", wait_until="domcontentloaded", timeout=15000)
+            late.wait_for_function("() => window.__lateCall === 1 && typeof window.__releaseOld === 'function'", timeout=5000)
+            late.locator('header a.brand-link[href="/"]').click()
+            late.wait_for_url(f"{base}/", timeout=5000)
+            late.get_by_role("link", name="Explore blocks").click()
+            late.wait_for_url(f"{base}/explorer", timeout=5000)
+            late.get_by_text("123", exact=True).first.wait_for(timeout=5000)
+            late.evaluate("window.__releaseOld()")
+            late.wait_for_timeout(300)
+            body_text = late.inner_text("body")
+            report["journeys"]["edge_late_reply_ignored"] = ("123" in body_text) and ("99" not in late.locator(".upow-metric-value").first.inner_text())
+            late.close()
             browser.close()
     finally:
         proc.terminate()

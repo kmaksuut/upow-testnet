@@ -101,27 +101,27 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 }
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void navigator.clipboard?.writeText(code).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    });
+  const [message, setMessage] = useState("");
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setMessage("Copied");
+    } catch {
+      setMessage("Copy unavailable. Select the code below.");
+    }
   };
   return (
-    <pre>
-      <button
-        type="button"
-        className="upow-btn sm ghost"
-        onClick={copy}
-        aria-label="Copy code block"
-        style={{ position: "absolute", top: 6, right: 6, minHeight: 24, padding: "2px 7px", fontSize: 11 }}
-      >
-        {copied ? <Check size={12} /> : <Copy size={12} />}
-        {copied ? "Copied" : lang ? lang : "Copy"}
-      </button>
-      <code>{code}</code>
-    </pre>
+    <div className="upow-md-code">
+      <div className="upow-md-code-tools no-print">
+        <span>{lang}</span>
+        <span role="status">{message}</span>
+        <button type="button" className="upow-btn sm ghost" onClick={copy}>
+          {message === "Copied" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+          Copy code
+        </button>
+      </div>
+      <pre><code>{code}</code></pre>
+    </div>
   );
 }
 

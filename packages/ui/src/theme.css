@@ -474,8 +474,23 @@ h1, h2, h3, h4 {
   border-radius: 4px;
   color: #f6d5be;
 }
-.upow-md pre {
+.upow-md-code {
   margin: 12px 0;
+  min-width: 0;
+}
+.upow-md-code-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.upow-md pre {
+  margin: 0;
   padding: 12px 14px;
   background: #0a0c0f;
   border: 1px solid var(--line-subtle);
@@ -490,9 +505,10 @@ h1, h2, h3, h4 {
 }
 .upow-md a {
   color: var(--accent-strong);
-  text-decoration: none;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
 }
-.upow-md a:hover { text-decoration: underline; }
+.upow-md a:hover { text-decoration-thickness: 2px; }
 .upow-md-anchor {
   margin-left: 6px;
   opacity: 0;

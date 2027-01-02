@@ -38,6 +38,7 @@ export function App() {
 
   // Persistent Web Miner state across SPA routes — NEVER auto-starts; pauseWhenHidden defaults to true (D04)
   const workerRef = useRef<Worker | null>(null);
+  const dashSeqRef = useRef(0);
   const [minerActive, setMinerActive] = useState(false);
   const [minerState, setMinerState] = useState("idle");
   const [minerAddr, setMinerAddr] = useState("");
@@ -99,14 +100,24 @@ export function App() {
   }, []);
 
   const loadDashboard = useCallback(async () => {
+    const seq = ++dashSeqRef.current;
     const view = new URLSearchParams(window.location.search).get("view") || "pilot";
     try {
-      const r = await fetch(`/api/dashboard?view=${encodeURIComponent(view)}`, { cache: "no-store" });
+      const r = await fetch(`/api/dashboard?view=${encodeURIComponent(view)}`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      setDash((await r.json()) as DashboardResponse);
+      const snapshot = (await r.json()) as DashboardResponse;
+      if (!snapshot?.active || !snapshot.supply || !Array.isArray(snapshot.blocks)) {
+        throw new Error("Incomplete dashboard snapshot");
+      }
+      if (seq !== dashSeqRef.current) return;
+      setDash(snapshot);
       setDashError("");
       setLastDashOkAt(Math.floor(Date.now() / 1000));
     } catch (e) {
+      if (seq !== dashSeqRef.current) return;
       setDashError(String(e));
     }
   }, []);
@@ -430,6 +441,7 @@ export function App() {
               entityKind={parsed.entityKind}
               entityId={parsed.entityId}
               dash={dash}
+              dashError={dashError}
               statusData={statusData}
               lastDashOkAt={lastDashOkAt}
               onNavigate={navigate}
