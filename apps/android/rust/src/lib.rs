@@ -20,7 +20,7 @@ use upow_consensus::ChainManifest;
 use upow_ipc::generate_ipc_token;
 use upow_wallet::{AddressNetwork, WalletKeystore};
 
-pub const APP_VERSION: &str = "1.0.8";
+pub const APP_VERSION: &str = "1.0.9";
 const DEFAULT_PROFILE_NAME: &str = "UPOW-TESTNET-2";
 
 static WALLET_PROCESS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(v["ok"], true);
         assert_eq!(v["network"], "UPOW-TESTNET-2");
         assert_eq!(v["hrp"], "ut2");
-        assert_eq!(v["version"], "1.0.8");
+        assert_eq!(v["version"], "1.0.9");
     }
 
     #[test]

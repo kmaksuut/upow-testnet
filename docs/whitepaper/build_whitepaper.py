@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic monochrome academic PDF generator for U-PoW Whitepaper v1.0.8.
+"""Deterministic monochrome academic PDF generator for U-PoW Whitepaper v1.0.9.
 
 Uses ReportLab with pure black ink (#000000) on white paper (#FFFFFF),
 Times-Roman serif typography, numbered sections, vector black-line diagrams,
@@ -29,7 +29,7 @@ from reportlab.platypus import (
 from reportlab.graphics.shapes import Drawing, Line, Polygon, Rect, String
 
 
-OUT_PDF = Path(__file__).resolve().parent / "upow-whitepaper-1.0.8.pdf"
+OUT_PDF = Path(__file__).resolve().parent / "upow-whitepaper-1.0.9.pdf"
 BLACK = colors.black
 WHITE = colors.white
 
@@ -42,7 +42,7 @@ def _footer(c: canvas.Canvas, doc: SimpleDocTemplate) -> None:
     c.line(22 * mm, 16 * mm, w - 22 * mm, 16 * mm)
     c.setFont("Times-Roman", 8.5)
     c.setFillColor(BLACK)
-    c.drawString(22 * mm, 11.5 * mm, "U-PoW Technical Specification — Edition 1.0.8 (UPOW-TESTNET-2)")
+    c.drawString(22 * mm, 11.5 * mm, "U-PoW Technical Specification — Edition 1.0.9 (UPOW-TESTNET-2)")
     c.drawRightString(w - 22 * mm, 11.5 * mm, f"Page {doc.page}")
     c.restoreState()
 
@@ -150,9 +150,9 @@ def build() -> Path:
         rightMargin=22 * mm,
         topMargin=22 * mm,
         bottomMargin=22 * mm,
-        title="U-PoW Technical Specification — Edition 1.0.8",
+        title="U-PoW Technical Specification — Edition 1.0.9",
         author="U-PoW Protocol Maintainers",
-        subject="UPOW-TESTNET-2 Architecture, DAA-03-6H, smooth-6y-annual, Edition 1.0.8",
+        subject="UPOW-TESTNET-2 Architecture, DAA-03-6H, smooth-6y-annual, Edition 1.0.9",
     )
 
     s_title = ParagraphStyle("title", fontName="Times-Bold", fontSize=18, leading=22, alignment=TA_CENTER, textColor=BLACK, spaceAfter=6)
@@ -171,7 +171,7 @@ def build() -> Path:
     story = []
 
     story.append(Paragraph("U-PoW: A Post-Quantum Memory-Hard<br/>Proof-of-Work Ledger", s_title))
-    story.append(Paragraph("Technical Specification and Testnet Architecture — Edition 1.0.8 (UPOW-TESTNET-2)", s_sub))
+    story.append(Paragraph("Technical Specification and Testnet Architecture — Edition 1.0.9 (UPOW-TESTNET-2)", s_sub))
     story.append(Paragraph("U-PoW Protocol Maintainers · December 31, 2026 · Public Testnet Remediation Candidate", s_meta))
     story.append(HRFlowable(width="100%", thickness=0.9, color=BLACK, spaceAfter=10))
 
@@ -352,7 +352,7 @@ def build() -> Path:
     # Section 9 & References
     story.append(Paragraph("9. Reproducible Build and References", s_h1))
     story.append(Paragraph("python docs/whitepaper/build_whitepaper.py", s_eq))
-    story.append(Paragraph("Output: docs/whitepaper/upow-whitepaper-1.0.8.pdf (A4, pure black-on-white, selectable text).", s_body))
+    story.append(Paragraph("Output: docs/whitepaper/upow-whitepaper-1.0.9.pdf (A4, pure black-on-white, selectable text).", s_body))
     story.append(Paragraph("[1] NIST FIPS 204, <i>Module-Lattice-Based Digital Signature Standard (ML-DSA)</i>, August 2024.", s_ref))
     story.append(Paragraph("[2] NIST FIPS 202, <i>SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions</i>, August 2015.", s_ref))
     story.append(Paragraph("[3] A. Biryukov, D. Dinu, and D. Khovratovich, <i>Argon2: New Generation of Memory-Hard Functions for Password Hashing and Other Applications</i>, IEEE EuroS&amp;P, 2016.", s_ref))

@@ -20,13 +20,13 @@ Local HEAD remained b60013adb3f89f6bd9f196a0d21a9480d5dbcf72 with pre-existing m
 
 | Surface | Tested or installed | Published or deployed |
 | --- | --- | --- |
-| Node, API, CLI, web and desktop | Source still identifies as 1.0.8. Pool wire v3, state payload v2, directory v1, lab v1 | Existing v1.0.8 tag retained. No 1.0.9 tag or promotion |
+| Node, API, CLI, web and desktop | Source metadata aligned to 1.0.9 (Android `versionCode = 10010`). Pool wire v3, state payload v2, directory v1, lab v1 | Existing v1.0.8 tag retained. No 1.0.9 tag or promotion |
 | Windows | Host tests, app typecheck and disposable installer fixtures | No clean VM install, signed executable or update delivery |
 | Android | 1.0.8 versionCode 10009, two unsigned ARM64 packages | No handset install, verified signer lineage or store submission |
 | Explorer | Production frontend build, synthetic local server, local Python tests | Remote assets and proxy headers unknown |
 | VPS and chain | No authenticated deployment access or supplied consistent archive | Installed revision, live service state, peers, tip, payouts, storage and uptime unverified |
 
-Use `git diff --stat d3bbd1898b261c0c40bed1ac6cb38a5262ace58d...HEAD` in a clean checkout of the candidate. Local verification used a clean source export and separate build directories, then compared Git trees. Old prompts, private notes, runtime keys, node data and generated native binaries are excluded. Tracked WASM files are release inputs under review. The [candidate inventory](sbom/dependency-inventory-1.0.9-candidate.json) records six Cargo locks, six npm packages, 48 vendored files and Gradle inputs. Its source_commit refers to the local base. Compare the checkout hashes, then regenerate from the reviewed tagged source and produce artifact-specific SBOMs before signing.
+Use `git diff --stat d3bbd1898b261c0c40bed1ac6cb38a5262ace58d...HEAD` in a clean checkout of the candidate. Local verification used a clean source export and separate build directories, then compared Git trees. Old prompts, private notes, runtime keys, node data and generated native binaries are excluded. Tracked WASM files are release inputs under review. The [candidate inventory](sbom/dependency-inventory-1.0.9.json) records six Cargo locks, six npm packages, 48 vendored files and Gradle inputs. Its source_commit refers to the local base. Compare the checkout hashes, then regenerate from the reviewed tagged source and produce artifact-specific SBOMs before signing.
 
 ## Findings and remaining work
 

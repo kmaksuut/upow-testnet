@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-GATEWAY_VERSION = "1.0.8"
+GATEWAY_VERSION = "1.0.9"
 
 
 def _resolve_git_revision() -> str:

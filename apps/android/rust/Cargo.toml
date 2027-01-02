@@ -2,7 +2,7 @@
 
 [package]
 name = "upow-android"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2021"
 license = "MIT"
 
@@ -15,13 +15,13 @@ default = []
 direct-mining = ["dep:upow-node", "dep:tokio"]
 
 [dependencies]
-upow-node = { optional = true, version = "1.0.8", path = "../../../crates/upow-node" }
+upow-node = { optional = true, version = "1.0.9", path = "../../../crates/upow-node" }
 tokio = { optional = true, version = "1.47", features = ["rt-multi-thread", "net", "time"] }
-upow-primitives = { features = ["public-testnet"], version = "1.0.8", path = "../../../crates/upow-primitives" }
-upow-crypto = { version = "1.0.8", path = "../../../crates/upow-crypto" }
-upow-consensus = { version = "1.0.8", path = "../../../crates/upow-consensus" }
-upow-ipc = { version = "1.0.8", path = "../../../crates/upow-ipc" }
-upow-wallet = { version = "1.0.8", path = "../../../crates/upow-wallet" }
+upow-primitives = { features = ["public-testnet"], version = "1.0.9", path = "../../../crates/upow-primitives" }
+upow-crypto = { version = "1.0.9", path = "../../../crates/upow-crypto" }
+upow-consensus = { version = "1.0.9", path = "../../../crates/upow-consensus" }
+upow-ipc = { version = "1.0.9", path = "../../../crates/upow-ipc" }
+upow-wallet = { version = "1.0.9", path = "../../../crates/upow-wallet" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 hex = "0.4"

@@ -1,4 +1,4 @@
-# U-PoW 1.0.8 public edge NGINX configuration example (R17).
+# U-PoW 1.0.9 public edge NGINX configuration example (R17).
 # Allows same-origin browser work routes (/api/browser-work/*), serves /guide and /mine/ (with
 # application/wasm), serves ARD v0.91 discovery (/.well-known/ard.json & ai-catalog.json),
 # configures unbuffered SSE (/api/events), and re-declares proxy_set_header / add_header inside

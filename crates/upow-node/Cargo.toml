@@ -11,7 +11,7 @@ upow-crypto = { version = "1.0.4", path = "../upow-crypto" }
 upow-pow = { version = "1.0.4", path = "../upow-pow" }
 upow-consensus = { version = "1.0.4", path = "../upow-consensus" }
 upow-storage = { version = "1.0.4", path = "../upow-storage" }
-upow-net = { version = "1.0.8", path = "../upow-net" }
+upow-net = { version = "1.0.9", path = "../upow-net" }
 upow-ipc = { version = "1.0.4", path = "../upow-ipc" }
 upow-mempool = { version = "1.0.4", path = "../upow-mempool" }
 tokio.workspace = true

@@ -2,7 +2,7 @@
 
 U-PoW is an experimental UTXO ledger for transfers and CPU mining. It uses Argon2d with a 128 MiB working area per worker and ML-DSA-44 spending signatures.
 
-**Closed testnet · Mainnet NO-GO.** Test units have no monetary value. The network identifier remains UPOW-TESTNET-2. The target for the next prerelease is 1.0.9. The first open testnet is planned for 1.1.0 after operator approval and readiness checks. A reachable explorer does not imply public enrollment.
+**Closed testnet · Mainnet NO-GO.** Test units have no monetary value. The network identifier remains UPOW-TESTNET-2. Current closed-pilot pre-release baseline is 1.0.9. The first open testnet is planned for 1.1.0 after operator approval and readiness checks. A reachable explorer does not imply public enrollment.
 
 ## Start here
 
@@ -19,7 +19,7 @@ See the [private pool pilot](docs/POOL-PILOT.md) for provisioning, limits and ex
 
 | Parameter | Value |
 | --- | --- |
-| Source baseline | 1.0.8 |
+| Source baseline | 1.0.9 |
 | Mainnet status | **NO-GO** (see [`docs/MAINNET-READINESS-RECORD.md`](docs/MAINNET-READINESS-RECORD.md)) |
 | Network name | `UPOW-TESTNET-2` |
 | Chain ID (SHA3-256) | `5c6927e9dd08ceea857ea9dd0367b79456eee8d650de72bcfb74e016ea0fa0cf` |

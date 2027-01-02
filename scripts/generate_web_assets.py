@@ -85,7 +85,7 @@ def build_og_image() -> Image.Image:
     f_sub = load_font(32, bold=False)
     f_meta = load_font(22, bold=False)
 
-    version_str = "1.0.8"
+    version_str = "1.0.9"
     cargo_toml = Path(__file__).resolve().parent.parent / "Cargo.toml"
     if cargo_toml.is_file():
         import re as _re

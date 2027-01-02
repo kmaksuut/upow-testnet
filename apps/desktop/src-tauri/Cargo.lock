@@ -3755,7 +3755,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "upow-consensus"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "sha3",
  "thiserror 2.0.27",
@@ -3766,7 +3766,7 @@ dependencies = [
 
 [[package]]
 name = "upow-crypto"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "fips204",
  "hex",
@@ -3781,7 +3781,7 @@ dependencies = [
 
 [[package]]
 name = "upow-desktop"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "hex",
  "rusqlite",
@@ -3802,7 +3802,7 @@ dependencies = [
 
 [[package]]
 name = "upow-ipc"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "hex",
  "rand",
@@ -3815,7 +3815,7 @@ dependencies = [
 
 [[package]]
 name = "upow-mempool"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "hex",
  "serde",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "upow-net"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -3845,7 +3845,7 @@ dependencies = [
 
 [[package]]
 name = "upow-node"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "hex",
  "rand",
@@ -3866,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "upow-pow"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "argon2",
  "thiserror 2.0.27",
@@ -3876,7 +3876,7 @@ dependencies = [
 
 [[package]]
 name = "upow-primitives"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "hex",
  "thiserror 2.0.27",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "upow-storage"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "hex",
  "rusqlite",
@@ -3901,7 +3901,7 @@ dependencies = [
 
 [[package]]
 name = "upow-wallet"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "aes-gcm",
  "argon2",

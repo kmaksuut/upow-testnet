@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 upow-primitives = { version = "1.0.4", path = "../upow-primitives" }
-upow-crypto = { version = "1.0.8", path = "../upow-crypto", default-features = false }
+upow-crypto = { version = "1.0.9", path = "../upow-crypto", default-features = false }
 argon2.workspace = true
 thiserror.workspace = true
 

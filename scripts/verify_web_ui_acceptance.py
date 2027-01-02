@@ -337,7 +337,7 @@ def main() -> int:
             page.wait_for_selector("h1", timeout=10000)
             page.wait_for_timeout(200)
             wp_html = page.content()
-            report["journeys"]["whitepaper_links_108"] = "upow-whitepaper-1.0.8.pdf" in wp_html
+            report["journeys"]["whitepaper_links_109"] = "upow-whitepaper-1.0.9.pdf" in wp_html
             report["journeys"]["whitepaper_no_103"] = "upow-whitepaper-1.0.3.pdf" not in wp_html
 
             page.set_viewport_size({"width": 320, "height": 740})

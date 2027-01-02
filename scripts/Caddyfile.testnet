@@ -1,4 +1,4 @@
-# U-PoW 1.0.8 Caddy configuration for UPOW-TESTNET-2 (R17).
+# U-PoW 1.0.9 Caddy configuration for UPOW-TESTNET-2 (R17).
 # Serves /, /explorer, /guide, /mine/ (with COOP/COEP + application/wasm), ARD v0.91 discovery,
 # unbuffered SSE (/api/events), and same-origin /api/browser-work/* without wildcard CORS.
 #

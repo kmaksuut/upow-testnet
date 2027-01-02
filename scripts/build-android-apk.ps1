@@ -3,7 +3,7 @@
 # Automatic keystore generation has been removed: when -Sign is passed, the caller MUST
 # supply an existing owner-controlled keystore; missing credentials fail closed.
 param(
-    [string]$OutDir = (Join-Path $env:TEMP "upow-1.0.8\android"),
+    [string]$OutDir = (Join-Path $env:TEMP "upow-1.0.9\android"),
     [ValidateSet("directTestnet", "playStore")]
     [string]$Flavor = "directTestnet",
     [switch]$Sign,
@@ -106,7 +106,7 @@ if (-not (Test-Path -LiteralPath $UnsignedApk)) { throw "Missing unsigned APK at
 
 # 3. 16 KiB Zip-align (and optionally sign with explicitly provided external keystore)
 $GradleText = Get-Content -LiteralPath (Join-Path $AndroidDir "app\build.gradle.kts") -Raw
-$VersionName = if ($GradleText -match 'versionName\s*=\s*"([^"]+)"') { $matches[1] } else { "1.0.8" }
+$VersionName = if ($GradleText -match 'versionName\s*=\s*"([^"]+)"') { $matches[1] } else { "1.0.9" }
 $VersionCode = if ($GradleText -match 'versionCode\s*=\s*(\d+)') { [int]$matches[1] } else { 10009 }
 $FlavorTag = if ($Flavor -eq "playStore") { "-play" } else { "" }
 $ApkStem = "upow-android-$VersionName$FlavorTag-arm64-v8a"

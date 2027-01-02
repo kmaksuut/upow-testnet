@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "upow-consensus"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "sha3",
  "thiserror",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "upow-crypto"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "fips204",
  "sha3",
@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "upow-pow"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "argon2",
  "thiserror",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "upow-primitives"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "hex",
  "thiserror",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "upow-wallet"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "upow-web-wallet"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "getrandom 0.2.17",
  "upow-crypto",

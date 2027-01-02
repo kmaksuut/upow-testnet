@@ -201,7 +201,7 @@ def build_inventory(previous_path: Path | None) -> dict[str, object]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="docs/sbom/dependency-inventory-1.0.8.json")
+    ap.add_argument("--out", default="docs/sbom/dependency-inventory-1.0.9.json")
     args = ap.parse_args()
     out_path = REPO / args.out
     inv = build_inventory(out_path)

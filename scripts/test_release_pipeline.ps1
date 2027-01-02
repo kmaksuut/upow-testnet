@@ -11,27 +11,27 @@ $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("upow-rel-test-" + [guid]::N
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 try {
     # 1. Valid preflight against current repo
-    $okOut = (& (Join-Path $PSScriptRoot "release-preflight.ps1") -ExpectedVersion "1.0.8") -join "`n"
+    $okOut = (& (Join-Path $PSScriptRoot "release-preflight.ps1") -ExpectedVersion "1.0.9") -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "Expected valid preflight, got: $okOut" }
     $okObj = $okOut | ConvertFrom-Json
-    if (-not $okObj.ok -or $okObj.version -ne "1.0.8") { throw "Unexpected preflight JSON: $okOut" }
-    Write-Host "[PASS] 1. Preflight matches current repo (v1.0.8, code $($okObj.android_version_code))"
+    if (-not $okObj.ok -or $okObj.version -ne "1.0.9") { throw "Unexpected preflight JSON: $okOut" }
+    Write-Host "[PASS] 1. Preflight matches current repo (v1.0.9, code $($okObj.android_version_code))"
 
     # 2. Version disagreement rejected
     $failed = $false
-    try { & (Join-Path $PSScriptRoot "release-preflight.ps1") -ExpectedVersion "1.0.9" | Out-Null } catch { $failed = $true }
+    try { & (Join-Path $PSScriptRoot "release-preflight.ps1") -ExpectedVersion "1.0.10" | Out-Null } catch { $failed = $true }
     if (-not $failed) { throw "Expected version disagreement to fail" }
     Write-Host "[PASS] 2. Version disagreement rejected"
 
     # 3. Non-increasing successor version rejected
     $failed = $false
-    try { & (Join-Path $PSScriptRoot "release-preflight.ps1") -PreviousVersion "1.0.8" | Out-Null } catch { $failed = $true }
+    try { & (Join-Path $PSScriptRoot "release-preflight.ps1") -PreviousVersion "1.0.9" | Out-Null } catch { $failed = $true }
     if (-not $failed) { throw "Expected same-version successor to fail" }
     Write-Host "[PASS] 3. Non-increasing successor SemVer rejected"
 
     # 4. Non-increasing Android versionCode rejected
     $failed = $false
-    try { & (Join-Path $PSScriptRoot "release-preflight.ps1") -PreviousVersionCode 10009 | Out-Null } catch { $failed = $true }
+    try { & (Join-Path $PSScriptRoot "release-preflight.ps1") -PreviousVersionCode 10010 | Out-Null } catch { $failed = $true }
     if (-not $failed) { throw "Expected non-increasing Android versionCode to fail" }
     Write-Host "[PASS] 4. Non-increasing Android versionCode rejected"
 
@@ -53,12 +53,12 @@ try {
 
     $stage = Join-Path $Tmp "stage-partial"
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
-    $art = Join-Path $stage "upow-cli-1.0.8-windows-x64.exe"
+    $art = Join-Path $stage "upow-cli-1.0.9-windows-x64.exe"
     [System.IO.File]::WriteAllText($art, "synthetic-cli-payload")
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $invObj = [ordered]@{
         schema_version   = 1
-        version          = "1.0.8"
+        version          = "1.0.9"
         network          = "UPOW-TESTNET-2"
         channel          = "beta"
         release_sequence = 200
@@ -68,7 +68,7 @@ try {
         expires_at_unix  = $now + 3600
         entries          = @(
             [ordered]@{
-                filename   = "upow-cli-1.0.8-windows-x64.exe"
+                filename   = "upow-cli-1.0.9-windows-x64.exe"
                 role       = "cli"
                 size_bytes = (Get-Item -LiteralPath $art).Length
                 platform   = "windows-x86_64"

@@ -1,6 +1,6 @@
 # Release Verification, Inventory Compatibility & Client Migration Guide
 
-**Active Network:** `UPOW-TESTNET-2` · **Current Branch Version:** `1.0.8` · **Mainnet:** NO-GO
+**Active Network:** `UPOW-TESTNET-2` · **Current Branch Version:** `1.0.9` · **Mainnet:** NO-GO
 
 This maintained document defines offline verification, the signed release inventory format (`ReleaseInventoryV1`), and the upgrade migration path for existing client cohorts without weakening signature or rollback enforcement.
 
