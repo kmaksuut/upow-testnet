@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright UI Acceptance Verification for U-PoW 1.0.7 Explorer & Home.
+"""Playwright UI Acceptance Verification for U-PoW closed-pilot Explorer & Home.
 
 Runs strictly locally against apps/explorer/server.py serving apps/explorer/dist/
 and a synthetic local fixture SQLite DB (clearly synthetic test data, never
@@ -8,7 +8,7 @@ presented as live chain data).
 Checks:
 - Viewports: 320, 360, 390, 768, 1024, 1440 px — zero horizontal page overflow.
 - Routes: /, /explorer, /explorer/addresses, /explorer/mempool, /explorer/supply,
-  /explorer/status, /mine/, /guide, /whitepaper.
+  /explorer/status, /mine/, /guide, /whitepaper, /pools, /pools/upow.
 - Distinct route <h1>, single <meta name="description"> and <title>, no v1.0.5,
   no 1.0.3 whitepaper links, JS-off SSR content check.
 - Actual loaded JS resources on Home '/' via Playwright response listener:
@@ -311,7 +311,7 @@ def main() -> int:
                         })
                     if vw == 320:
                         report["header_heights_320"][name] = metrics["headerH"]
-                    if vw in (320, 1440) and name in ("home", "explorer", "mempool", "supply", "status", "mine", "guide"):
+                    if vw in (320, 1440) and name in ("pools", "pool_detail", "home", "explorer", "mempool", "supply", "status", "mine", "guide"):
                         shot = out_dir / f"{name}_{vw}.png"
                         page.screenshot(path=str(shot), full_page=False)
                         report["screenshots"].append(str(shot))
@@ -340,6 +340,25 @@ def main() -> int:
             report["journeys"]["whitepaper_links_108"] = "upow-whitepaper-1.0.8.pdf" in wp_html
             report["journeys"]["whitepaper_no_103"] = "upow-whitepaper-1.0.3.pdf" not in wp_html
 
+            page.set_viewport_size({"width": 320, "height": 740})
+            page.emulate_media(reduced_motion="reduce")
+            page.goto(f"{base}/pools", wait_until="domcontentloaded", timeout=15000)
+            search = page.locator('.pool-view input[type="search"]')
+            search.fill("no-candidate-matches-this")
+            page.get_by_text("No matches.", exact=False).first.wait_for(timeout=5000)
+            link = page.locator('.pool-identity a[href="/pools/upow"]').first
+            report["journeys"]["pinned_on_no_match"] = link.is_visible()
+            link.focus()
+            page.keyboard.press("Enter")
+            page.wait_for_url(f"{base}/pools/upow", timeout=8000)
+            page.get_by_role("heading", name="Active workers").wait_for(timeout=8000)
+            page.reload(wait_until="domcontentloaded")
+            page.get_by_role("heading", name="Active workers").wait_for(timeout=8000)
+            page.go_back(wait_until="domcontentloaded")
+            search.wait_for(timeout=8000)
+            report["journeys"]["pool_keyboard_detail_reload_back"] = page.url == f"{base}/pools"
+            for uri in ("/pools/absent-fixture", "/api/pools/absent-fixture"):
+                report["journeys"]["missing_" + uri] = page.request.get(base + uri).status == 404
             browser.close()
     finally:
         proc.terminate()
@@ -358,6 +377,7 @@ def main() -> int:
         and len(report["overflow_failures"]) == 0
         and len(report["page_errors"]) == 0
         and len(report["console_errors"]) == 0
+        and len(report["http_errors"]) == 0
         and all(
             c["status"] == 200 and c["desc_count"] == 1 and c["title_count"] == 1
             and not c["has_v105"] and not c["has_103_pdf"]

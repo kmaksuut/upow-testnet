@@ -131,6 +131,39 @@ class TestGatewayAndExplorer103(unittest.TestCase):
             self.assertEqual(sv["max_supply"], "uncapped")
             con.close()
 
+    def test_shared_coinbase_exact_payouts_maturity_and_rollback(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "chain.db"
+            a, b, c, _ = make_synthetic_chain_db(path)
+            explorer = self.exp.Explorer(path)
+            idx = explorer.indexes["pilot"]
+            idx.blocks = [(i.to_bytes(48, "big"), [], []) for i in range(15)]
+            cb = ("reward", 1, "b1", 0, [], [(a, 90000000000), (b, 10000000000), (b, 1)],
+                  0, 0, 1, 100, 100)
+            tx = ("transfer", 1, "b1", 1, [("prior", 0)],
+                  [(c, 12200000000), (a, 87899999996)], 1, 0, 1, 200, 200)
+            idx.txs["prior"] = ("prior", 0, "old", 0, [], [(a, 100099999997)], 0, 0, 1, 100, 100)
+            idx.blocks[1] = (idx.blocks[1][0], [cb, tx], [a, b, c])
+            with self.exp.snapshot(path) as db:
+                def ranking():
+                    return explorer.addresses_ranking(db, idx, 14, {"tab": ["blocks"]}, "")["rows"]
+                self.assertIsNone(self.exp.miner_view(1, idx))
+                self.assertEqual({x["address"]: (x["reward_blocks"], x["rewards_atomic"]) for x in ranking()},
+                                 {self.exp.owner_address(a): (1, "90000000000"),
+                                  self.exp.owner_address(b): (1, "10000000001")})
+                detail = self.exp.tx_view(tx, 14, idx)
+                self.assertEqual(detail["transferred_atomic"], "12200000000")
+                self.assertEqual(detail["outputs"][1]["atomic"], "87899999996")
+                self.assertEqual(detail["fee_atomic"], "1")
+                for candidate, left in ((100, 1), (101, 0), (102, 0), (99, 2)):
+                    body = self.exp.tx_view(cb, candidate - 1, idx)
+                    self.assertEqual(body["output_atomic"], "100000000001")
+                    self.assertEqual(body["first_spend_height"], 101)
+                    self.assertEqual(body["blocks_until_eligible"], left)
+                    self.assertEqual([o["vout"] for o in body["outputs"]], [0, 1, 2])
+                idx.blocks[1] = (bytes(48), [], [])
+                self.assertEqual(ranking(), [])
+
     def test_three_tab_addresses_ranking_exclusions_and_tiebreak(self):
         with tempfile.TemporaryDirectory() as td:
             dbp = pathlib.Path(td) / "chain.db"
@@ -228,6 +261,15 @@ class TestGatewayAndExplorer103(unittest.TestCase):
         self.assertIn("1,000", llms)
         openapi = seo.build_openapi_json(origin, expected_version, "UPOW-TESTNET-2").decode("utf-8")
         self.assertIn('"openapi": "3.1.0"', openapi)
+        spec = json.loads(openapi)
+        for endpoint, cap in (("/api/pools", 128), ("/api/pools/{slug}", 1)):
+            responses = spec["paths"][endpoint]["get"]["responses"]
+            schema = responses["200"]["content"]["application/json"]["schema"]
+            self.assertEqual(schema["properties"]["pools"]["maxItems"], cap)
+            self.assertIn("503", responses)
+        fields = spec["components"]["schemas"]["Pool"]["properties"]
+        self.assertEqual(fields["history"]["maxItems"], 240)
+        self.assertEqual(fields["session_counts"]["items"]["maxItems"], 2)
         card = seo.build_agent_card_json(origin, expected_version, "UPOW-TESTNET-2").decode("utf-8")
         self.assertIn("upow", card.lower())
         plugin = seo.build_ai_plugin_json(origin, expected_version).decode("utf-8")

@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "generated_at": "2027-01-01T12:33:16.992625+00:00",
+  "generated_at": "2027-01-01T20:08:50.604781+00:00",
   "source_commit": "b60013adb3f89f6bd9f196a0d21a9480d5dbcf72",
   "digest_policy": "full SHA-256 over raw Git blob bytes (git_blob_sha256) and working-tree bytes (checkout_sha256)",
   "cargo_lockfiles": [
@@ -16,7 +16,10 @@
       "eol_drift_only": false,
       "name": "root-workspace",
       "components": 220,
-      "lock_sha256_prefix": "1d7fe4b833badad5"
+      "lock_sha256_prefix": "1d7fe4b833badad5",
+      "previous_recorded_prefix": "1d7fe4b833badad5",
+      "matches_previous_lf": true,
+      "matches_previous_crlf": false
     },
     {
       "path": "apps/desktop/src-tauri/Cargo.lock",
@@ -30,7 +33,10 @@
       "eol_drift_only": false,
       "name": "desktop-tauri",
       "components": 458,
-      "lock_sha256_prefix": "9969aaf78a48bed5"
+      "lock_sha256_prefix": "9969aaf78a48bed5",
+      "previous_recorded_prefix": "9969aaf78a48bed5",
+      "matches_previous_lf": true,
+      "matches_previous_crlf": false
     },
     {
       "path": "apps/desktop/installer/src-tauri/Cargo.lock",
@@ -44,21 +50,27 @@
       "eol_drift_only": true,
       "name": "desktop-installer",
       "components": 418,
-      "lock_sha256_prefix": "2250a70e8afa7df3"
+      "lock_sha256_prefix": "2250a70e8afa7df3",
+      "previous_recorded_prefix": "2250a70e8afa7df3",
+      "matches_previous_lf": true,
+      "matches_previous_crlf": false
     },
     {
       "path": "apps/android/rust/Cargo.lock",
       "exists_in_worktree": true,
       "git_blob_sha256": "5febb2adf60369b3933ddd2a408756560e58e13f19ba9f1044c4d04ba89d91ed",
       "git_blob_bytes": 22852,
-      "checkout_sha256": "af583a8c8c195b382da031c9991a273bba8b4b393db3445c5eaf586ff51013a6",
-      "checkout_bytes": 32016,
-      "lf_normalized_sha256": "af583a8c8c195b382da031c9991a273bba8b4b393db3445c5eaf586ff51013a6",
-      "crlf_normalized_sha256": "109b4d4280ed02dbdefdc9fb3dd19ec107f58123fcbdc8b24187b42b31382561",
+      "checkout_sha256": "9db765a6b45c3226ec4c142f742b40e5ef54e26097e31a29ec13b821e4d40c9e",
+      "checkout_bytes": 27208,
+      "lf_normalized_sha256": "9db765a6b45c3226ec4c142f742b40e5ef54e26097e31a29ec13b821e4d40c9e",
+      "crlf_normalized_sha256": "ed8112fc87c7a450e7794eb87afe7e4185bf2363af79292a3c9a9384b3653e02",
       "eol_drift_only": false,
       "name": "android-rust",
-      "components": 139,
-      "lock_sha256_prefix": "af583a8c8c195b38"
+      "components": 120,
+      "lock_sha256_prefix": "9db765a6b45c3226",
+      "previous_recorded_prefix": "af583a8c8c195b38",
+      "matches_previous_lf": false,
+      "matches_previous_crlf": false
     },
     {
       "path": "apps/web-miner/Cargo.lock",
@@ -72,7 +84,10 @@
       "eol_drift_only": false,
       "name": "web-miner",
       "components": 33,
-      "lock_sha256_prefix": "3950681484f31b0e"
+      "lock_sha256_prefix": "3950681484f31b0e",
+      "previous_recorded_prefix": "3950681484f31b0e",
+      "matches_previous_lf": true,
+      "matches_previous_crlf": false
     },
     {
       "path": "apps/web-wallet/Cargo.lock",
@@ -86,7 +101,10 @@
       "eol_drift_only": false,
       "name": "web-wallet",
       "components": 71,
-      "lock_sha256_prefix": "8075694589d4d948"
+      "lock_sha256_prefix": "8075694589d4d948",
+      "previous_recorded_prefix": "8075694589d4d948",
+      "matches_previous_lf": true,
+      "matches_previous_crlf": false
     }
   ],
   "npm": {
@@ -875,10 +893,10 @@
       "exists_in_worktree": true,
       "git_blob_sha256": "6c6900c15444914f783797320d1bf75cf163ff875bf56e2f0ed643175f8175bb",
       "git_blob_bytes": 4058,
-      "checkout_sha256": "00596d81c7e2cfe38522bc5fdc251cf38971eedccb657664dfc0e4b2c61a0801",
-      "checkout_bytes": 4587,
-      "lf_normalized_sha256": "d0ec73b6a583a4531f022a4328d5ad61ab3d5f2582f77e0264f485c1c97e9f8e",
-      "crlf_normalized_sha256": "00596d81c7e2cfe38522bc5fdc251cf38971eedccb657664dfc0e4b2c61a0801",
+      "checkout_sha256": "8ead70ad9aaa5a6f6c6e02080562894e367a49567ec27d27cf53e4c75aa34e6d",
+      "checkout_bytes": 4695,
+      "lf_normalized_sha256": "ca44183bd8bc3e7fab0960496efb344bb6f270026b5640457bddda425a7d0ef1",
+      "crlf_normalized_sha256": "8ead70ad9aaa5a6f6c6e02080562894e367a49567ec27d27cf53e4c75aa34e6d",
       "eol_drift_only": false
     },
     {

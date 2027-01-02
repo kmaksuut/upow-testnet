@@ -6,6 +6,8 @@ U-PoW is an experimental UTXO ledger for transfers and CPU mining. It uses Argon
 
 ## Start here
 
+The [1.0.9 evidence report](docs/EVIDENCE-REPORT-1.0.9.md) tracks release blockers. The [sharechain lab](docs/SHARECHAIN-LAB.md) has no payout authority. Mini and Standard select share timing on a single operator.
+
 See the [private pool pilot](docs/POOL-PILOT.md) for provisioning, limits and explorer setup.
 
 - Read the [operator and integration guide](GUIDE.md) and [topology notes](docs/TOPOLOGY-AND-OPERATOR.md).

@@ -19,6 +19,7 @@ function getArg(flag, fallback) {
   return fallback;
 }
 
+const requireMatch = process.argv.includes("--require-match");
 const walletFresh = getArg("--wallet-wasm", "");
 const minerFresh = getArg("--miner-wasm", "");
 const walletShipped = join(repo, "apps/web-wallet/keys.wasm");
@@ -62,9 +63,25 @@ const minerBuf = await readFile(targetMiner);
 const minerMod = await WebAssembly.compile(minerBuf);
 const minerExports = WebAssembly.Module.exports(minerMod).map((e) => e.name).sort();
 report.miner.tested_exports = minerExports;
-if (!minerExports.includes("memory")) {
-  throw new Error(`miner WASM missing memory export: ${targetMiner}`);
+const { exports: miner } = await WebAssembly.instantiate(minerMod, {});
+for (const name of ["attempt", "header_ptr", "proof_buf_ptr", "proof_buf_cap", "verify_job_payout"]) {
+  if (typeof miner[name] !== "function") throw new Error("missing miner export " + name);
+}
+const header = miner.header_ptr() >>> 0;
+const proof = miner.proof_buf_ptr() >>> 0;
+const capacity = miner.proof_buf_cap() >>> 0;
+if (!(miner.memory instanceof WebAssembly.Memory) || capacity < 48 ||
+    header + 234 > miner.memory.buffer.byteLength || proof + capacity > miner.memory.buffer.byteLength ||
+    (header < proof + capacity && proof < header + 234)) {
+  throw new Error("invalid WASM work buffers");
+}
+for (const args of [[0, 0, 0], [1, 33, 1], [capacity, 0, 1]]) {
+  if (miner.verify_job_payout(...args) !== 0) throw new Error("malformed payout proof accepted");
 }
 
 console.log(JSON.stringify(report, null, 2));
-console.log("WASM_OUTPUTS_VERIFY_OK");
+const matches = [report.wallet, report.miner].every(item => item.byte_identical === true);
+if (requireMatch && !matches) {
+  throw new Error("Release verification requires fresh, byte-identical wallet and miner modules");
+}
+console.log(matches ? "WASM_OUTPUTS_VERIFY_OK" : "WASM_RUNTIME_OK_BYTE_MATCH_UNVERIFIED");

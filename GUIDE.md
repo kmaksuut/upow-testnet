@@ -1,6 +1,8 @@
 # U-PoW (`UPOW-TESTNET-2`) Integration & Operator Guide
 
-For closed mining sessions, see the [private pool operator guide](docs/POOL-PILOT.md).
+For closed mining sessions, see the [private pool operator guide](docs/POOL-PILOT.md). Direct Android uses Mini. Desktop offers Solo, Pool Standard and Pool Mini. A profile does not authenticate an operator. Verify the pin, fallback beneficiary and payout terms separately before starting. Never enter a wallet secret in a pool form.
+
+A pending transaction has zero confirmations. A fee tier only influences selection when a miner builds a template. It cannot determine when a proof will be found. Reward Blocks counts the blocks paying an address. One block can pay several addresses. Open the reward transaction to check each amount and first eligible spend height.
 
 ## 1. Network Identity (`UPOW-TESTNET-2`)
 

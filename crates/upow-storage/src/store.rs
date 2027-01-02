@@ -1821,7 +1821,11 @@ pub(crate) fn apply_delta_in_tx(
             match &btx.body {
                 TxBody::Coinbase(cb) => {
                     reward_atomic = cb.claimed_subsidy.saturating_add(cb.claimed_fee);
-                    miner_owner = cb.outputs.first().map(|o| o.owner.0);
+                    // A multi-output reward cannot be attributed to the first payee.
+                    miner_owner = match cb.outputs.as_slice() {
+                        [only] => Some(only.owner.0),
+                        _ => None,
+                    };
                     ins_txi.execute(params![
                         tid.0.as_slice(),
                         delta.block_id.0.as_slice(),

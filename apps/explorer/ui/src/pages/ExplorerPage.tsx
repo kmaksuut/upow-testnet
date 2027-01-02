@@ -1183,7 +1183,7 @@ export default function ExplorerPage({
               Balances
             </button>
             <button type="button" role="tab" className="upow-tab" aria-selected={addrTab === "blocks"} onClick={() => switchAddrTab("blocks")}>
-              Blocks Mined
+              Reward Blocks
             </button>
             <button type="button" role="tab" className="upow-tab" aria-selected={addrTab === "transfers"} onClick={() => switchAddrTab("transfers")}>
               Outgoing Transfers
@@ -1258,8 +1258,8 @@ export default function ExplorerPage({
                       )}
                       {addrTab === "blocks" && (
                         <div className="mobile-record-row">
-                          <span>Mined / Rewards</span>
-                          <span className="tabular">{String(row.blocks_mined ?? 0)} / {formatAtomic(String(row.rewards_atomic ?? "0"), 2)}</span>
+                          <span>Reward blocks / UPOW</span>
+                          <span className="tabular">{String(row.reward_blocks ?? row.blocks_mined ?? 0)} / {formatAtomic(String(row.rewards_atomic ?? "0"), 8)}</span>
                         </div>
                       )}
                       {addrTab === "transfers" && (
@@ -1292,7 +1292,7 @@ export default function ExplorerPage({
                       )}
                       {addrTab === "blocks" && (
                         <>
-                          <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("blocks")}>Blocks Mined</button></th>
+                          <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("blocks")}>Reward Blocks</button></th>
                           <th><button type="button" className="upow-btn sm ghost" style={{ padding: 0, minHeight: 20 }} onClick={() => handleSortToggle("rewards")}>Rewards (UPOW)</button></th>
                           <th>Last Block</th>
                         </>
@@ -1338,8 +1338,8 @@ export default function ExplorerPage({
                           )}
                           {addrTab === "blocks" && (
                             <>
-                              <td className="tabular">{String(row.blocks_mined ?? 0)}</td>
-                              <td className="tabular">{formatAtomic(String(row.rewards_atomic ?? "0"), 2)}</td>
+                              <td className="tabular">{String(row.reward_blocks ?? row.blocks_mined ?? 0)}</td>
+                              <td className="tabular">{formatAtomic(String(row.rewards_atomic ?? "0"), 8)}</td>
                               <td className="tabular">#{String(row.last_block_height ?? 0)}</td>
                             </>
                           )}
@@ -1857,6 +1857,12 @@ export default function ExplorerPage({
                     </dd>
                     <dt>Timestamp</dt>
                     <dd className="tabular">{formatTimestamp(Number(searchRes.time), timeMode)}</dd>
+                    <dt>Reward including fees</dt>
+                    <dd className="tabular">
+                      {searchRes.total_miner_payout_atomic != null
+                        ? formatAtomic(String(searchRes.total_miner_payout_atomic), 8) + " UPOW"
+                        : "Unavailable"}
+                    </dd>
                     <dt>Subsidy / Burn</dt>
                     <dd className="tabular">
                       {searchRes.subsidy_atomic ? `${formatAtomic(String(searchRes.subsidy_atomic), 8)} UPOW` : "—"}
@@ -1951,6 +1957,14 @@ export default function ExplorerPage({
 
                 return (
                   <div style={{ display: "grid", gap: 14 }}>
+                    {isReward && searchRes.first_spend_height != null && (
+                      <p className="upow-muted">
+                        First eligible spend at block #{Number(searchRes.first_spend_height).toLocaleString("en-US")}.
+                        {Number(searchRes.blocks_until_eligible) > 0
+                          ? " " + String(searchRes.blocks_until_eligible) + " more blocks before an eligible candidate."
+                          : " Maturity reached. Check that the output is still unspent."}
+                      </p>
+                    )}
                     <div className="upow-metric-grid">
                       <MetricCard label="Block Height" value={`#${Number(searchRes.height).toLocaleString("en-US")}`} />
                       <MetricCard label="Confirmations" value={String(searchRes.confirmations)} />

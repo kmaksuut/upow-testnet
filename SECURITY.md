@@ -91,3 +91,7 @@ Even cryptographically signed SFX installers can show "Unknown publisher" or dow
      https://safebrowsing.google.com/safebrowsing/report_error/
 4. **Build Reputation via GitHub Actions**
    - Run `.github/workflows/desktop-release.yml` on release tags so every binary carries a verifiable `actions/attest-build-provenance` attestation tied directly to the public repository commit.
+
+## Closed mining pilot
+
+Treat a pool as a separate trust boundary. A valid pin authenticates the endpoint but cannot guarantee fair job selection or payment. Stop on pin changes, inconsistent coinbase recipients, stale observations or missing recovery files. Preserve private evidence off-repository. Do not submit identity files, wallet keys, passwords, raw worker exports or deployment credentials with a report. Use the [pilot migration procedure](docs/POOL-PILOT.md) and [release gates](docs/EVIDENCE-REPORT-1.0.9.md). Never enable delivery from an unsigned build.

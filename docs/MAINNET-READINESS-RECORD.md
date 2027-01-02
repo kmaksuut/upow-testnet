@@ -33,3 +33,7 @@
 - **Node identity migration (`PQ02`)**: Existing 64-byte legacy Noise identity files are detected and preserved intact; new v2 `ML-DSA-87` identities persist separately at `peer-identity-v2.json`.
 - **Rollback**: Operators rolling back to an earlier `1.0.x` binary must keep a verified backup and note that `1.0.7`/`1.0.8` outer PQ TLS 1.3 transport is NOT wire-compatible with legacy Noise XX peers (requires coordinated upgrade/cutover window). Consensus chain data remains 100% compatible across `1.0.2`–`1.0.8`.
 - **Current Evidence Record (`R12`)**: Detailed revision-keyed evidence for `1.0.8` (public CI vs local execution vs blocked physical-device/custody gates) is maintained in `docs/EVIDENCE-REPORT-1.0.8.md`. Historical release notes are preserved in Git history and GitHub Releases (`https://github.com/kmaksuut/upow-testnet/releases`).
+
+## Closed 1.0.9 work
+
+The [current evidence report](EVIDENCE-REPORT-1.0.9.md) separates source tests from deployment, archive replay and signing. MAINNET IS NO-GO. No opening, reset, chain identity change or signature activation is authorized by this revision.

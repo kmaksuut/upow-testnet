@@ -487,10 +487,20 @@ def block_transfers(raw, height, block_id):
         raise ValueError("Could not verify block encoding.")
 
 
+def reward_owners(rows):
+    """One entry per beneficiary. A coinbase may pay multiple outputs to one owner."""
+    amounts = {}
+    if rows and rows[0][3] == 0:
+        for owner, amount in rows[0][5]:
+            amounts[owner] = amounts.get(owner, 0) + int(amount)
+    return amounts
+
+
 def miner_view(height, index):
-    rows = index.blocks[height][1]
-    if rows and rows[0][3] == 0 and rows[0][5]:
-        owner, reward = rows[0][5][0]
+    # The legacy field is meaningful only for an unambiguous single recipient.
+    by_owner = reward_owners(index.blocks[height][1])
+    if len(by_owner) == 1:
+        owner, reward = next(iter(by_owner.items()))
         return {"address": owner_address(owner), "reward_atomic": str(reward)}
     return None
 
@@ -518,10 +528,12 @@ def tx_view(row, tip, index):
         )
         if kind == "recipient":
             transferred += amount
-        output_rows.append({"address": address, "atomic": str(amount), "kind": kind})
+        output_rows.append({"address": address, "atomic": str(amount), "kind": kind, "vout": len(output_rows)})
     return {
         "txid": txid, "height": height, "block_id": block_id, "kind": "reward" if ordinal == 0 else "transfer",
         "confirmations": tip - height + 1, "inputs": input_rows,
+        "first_spend_height": height + 100 if ordinal == 0 else None,
+        "blocks_until_eligible": max(0, height + 100 - (tip + 1)) if ordinal == 0 else None,
         "senders": [{"address": address, "atomic": str(amount)} for address, amount in sender_amounts.items()],
         "outputs": output_rows, "transferred_atomic": str(transferred) if inputs_resolved and ordinal else None,
         "version": version, "frame_bytes": size, "body_bytes": body_size,
@@ -932,27 +944,19 @@ class Explorer:
                 bts = ts_by_height.get(h, 0)
                 if cutoff_ts is not None and bts < cutoff_ts:
                     continue
-                cb = rows[0]
-                if cb[3] != 0 or not cb[5]:
-                    continue
-                miner_owner = cb[5][0][0]
-                reward_amt = sum(int(amt) for _, amt in cb[5])
-                cur = agg.get(miner_owner)
-                if cur is None:
-                    agg[miner_owner] = [1, reward_amt, h, bts]
-                else:
+                for owner, amount in reward_owners(rows).items():
+                    cur = agg.setdefault(owner, [0, 0, h, bts])
                     cur[0] += 1
-                    cur[1] += reward_amt
-                    if h >= cur[2]:
-                        cur[2] = h
-                        cur[3] = bts
+                    cur[1] += amount
+                    cur[2:] = [h, bts]
             for owner, (cnt, rew, lh, lts) in agg.items():
                 addr = owner_address(owner)
                 if q and q not in addr.lower():
                     continue
                 items.append({
                     "address": addr,
-                    "blocks_mined": cnt,
+                    "reward_blocks": cnt,
+                    "blocks_mined": cnt,  # Compatibility alias. Recipient counts can overlap.
                     "rewards_atomic": str(rew),
                     "last_block_height": lh,
                     "last_block_time": lts,
@@ -1777,9 +1781,9 @@ def make_handler(explorer):
                         series = []
                         miners = {}
                         for r in rows:
-                            mv = miner_view(r["height"], idx)
-                            if mv:
-                                miners[mv["address"]] = miners.get(mv["address"], 0) + 1
+                            for owner in reward_owners(idx.blocks[r["height"]][1]):
+                                address = owner_address(owner)
+                                miners[address] = miners.get(address, 0) + 1
                             series.append({
                                 "height": r["height"],
                                 "time": r["timestamp"],
@@ -1796,7 +1800,7 @@ def make_handler(explorer):
                                 {"address": a, "blocks": c}
                                 for a, c in sorted(miners.items(), key=lambda x: -x[1])[:20]
                             ],
-                            "note": "Payout addresses do not establish distinct individuals.",
+                            "note": "Counts show blocks paying each address. A shared block can appear for several addresses.",
                         }).encode(), "application/json")
                 except (sqlite3.Error, OSError):
                     self.send(503, b'{"error":"charts_unavailable"}', "application/json")

@@ -56,6 +56,7 @@ jobs:
       - name: Locked release builds for web-miner & web-wallet
         run: |
           python3 scripts/build_web_wasm.py
+          python3 scripts/build_web_wasm.py --offline --check-rebuild
       - name: Run worker and WASM entropy-adapter tests
         run: |
           node apps/web-miner/worker.test.mjs

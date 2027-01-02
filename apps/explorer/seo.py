@@ -104,8 +104,8 @@ def route_meta(version: str = APP_VERSION) -> dict[str, dict[str, str]]:
         },
         "/explorer/addresses": {
             "h1": "Address Rankings",
-            "title": "Address Rankings — Balances, Blocks Mined & Transfers | U-PoW",
-            "description": "Snapshot-pinned U-PoW address rankings across Balances, Blocks Mined, and Outgoing Transfers with time windows, sorting, and canonical pagination.",
+            "title": "Address Rankings — Balances, Reward Blocks & Transfers | U-PoW",
+            "description": "Snapshot-pinned U-PoW address rankings across Balances, Reward Blocks, and Outgoing Transfers with time windows, sorting, and canonical pagination.",
             "summary": "Address concentration does not establish distinct miner identities or ownership.",
         },
         "/explorer/mempool": {
@@ -139,8 +139,8 @@ def route_meta(version: str = APP_VERSION) -> dict[str, dict[str, str]]:
         },
         "/addresses": {
             "h1": "Address Rankings",
-            "title": "Address Rankings — Balances, Blocks Mined & Transfers | U-PoW",
-            "description": "Snapshot-pinned U-PoW address rankings across Balances, Blocks Mined, and Outgoing Transfers with time windows, sorting, and canonical pagination.",
+            "title": "Address Rankings — Balances, Reward Blocks & Transfers | U-PoW",
+            "description": "Snapshot-pinned U-PoW address rankings across Balances, Reward Blocks, and Outgoing Transfers with time windows, sorting, and canonical pagination.",
             "summary": "Legacy alias for /explorer/addresses.",
         },
         "/mempool": {
@@ -328,7 +328,7 @@ def build_llms_txt(origin: str, version: str, network: str, tip_height: int | No
 - [Home]({origin}/): Overview, testnet notice, downloads, docs, and compact network summary
 - [Block Explorer]({origin}/explorer): Universal lookup for blocks, transactions, and `ut21...` addresses
 - [Canonical Blocks]({origin}/explorer/blocks): Paginated block list with sizes and timestamps
-- [Address Rankings]({origin}/explorer/addresses): Snapshot-pinned rankings for Balances, Blocks Mined, and Outgoing Transfers
+- [Address Rankings]({origin}/explorer/addresses): Snapshot-pinned rankings for Balances, Reward Blocks, and Outgoing Transfers
 - [Live Mempool]({origin}/explorer/mempool): Pending transactions admitted to the mempool
 - [Supply & Reward Schedule]({origin}/explorer/supply): Exact u128 minted, burned, circulating supply and `smooth-6y-annual` schedule
 - [Network Status & Archive Storage]({origin}/explorer/status): Health, scope, peers, and safe storage metrics
@@ -368,8 +368,51 @@ def build_llms_full_txt(
 
 
 def build_openapi_json(origin: str, version: str, network: str) -> bytes:
+    count = {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+    rate = {"type": ["number", "null"], "minimum": 0}
+    pool = {
+        "type": "object",
+        "required": ["name", "slug", "status", "trust", "fee_bps", "badges", "profiles"],
+        "description": "Missing metrics are unavailable. Telemetry is operator-reported.",
+        "properties": {
+            "slug": {"type": "string"}, "name": {"type": "string"},
+            "pin": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+            "status": {"enum": ["reported", "stale", "unavailable"]},
+            "trust": {"enum": ["official", "verified", "unverified"]},
+            "badges": {"type": "array", "items": {"enum": ["supporter", "sponsor"]}},
+            "profiles": {"type": "array", "items": {"enum": ["Mini", "Standard"]}},
+            "method": {"enum": [None, "Direct PPLNS", "PPLNS", "PPS"]},
+            "minimum_atomic": {"type": ["string", "null"], "pattern": "^[0-9]+$"},
+            "fee_bps": {"type": "integer", "minimum": 0, "maximum": 10000},
+            **{name: count for name in ("workers", "miners", "accepted", "candidates",
+                                      "window_shares", "observed_at", "record_limit")},
+            "window_work": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+            "hashrate": rate, "round_effort_pct": rate,
+            "history": {"type": "array", "maxItems": 240, "items": {
+                "type": "object", "required": ["at", "hashrate", "workers"],
+                "properties": {"at": count, "hashrate": rate, "workers": count}}},
+            "session_counts": {"type": "array", "maxItems": 2048,
+                "description": "Detail only. Each pair counts accepted and rejected work.",
+                "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": count}},
+        },
+    }
+    def pool_response(limit):
+        return {"description": "Moderated directory with bounded observations",
+                "content": {"application/json": {"schema": {
+                    "type": "object",
+                    "required": ["schema", "network", "genesis", "as_of", "source", "pools"],
+                    "properties": {
+                        "schema": {"const": "upow-pools-v1"}, "network": {"const": network},
+                        "genesis": {"type": "string"}, "as_of": count,
+                        "stale_after_secs": {"const": 60}, "algorithm": {"const": "Argon2d"},
+                        "source": {"const": "operator-local-export"},
+                        "contact": {"type": ["string", "null"]},
+                        "pools": {"type": "array", "minItems": 1, "maxItems": limit,
+                                  "items": {"$ref": "#/components/schemas/Pool"}},
+                    }}}}}
     spec = {
         "openapi": "3.1.0",
+        "components": {"schemas": {"Pool": pool}},
         "info": {
             "title": "U-PoW Explorer Read-Only API",
             "version": version,
@@ -383,8 +426,8 @@ def build_openapi_json(origin: str, version: str, network: str) -> bytes:
         "servers": [{"url": origin, "description": f"{network} Public Gateway"}],
         "paths": {
             "/api/dashboard": {"get": {"operationId": "getDashboard", "summary": "Live tip, supply, hashrate, storage allowlist, recent blocks & transfers", "responses": {"200": {"description": "Dashboard JSON"}}}},
-            "/api/pools": {"get": {"operationId": "listPools", "responses": {"200": {"description": "Moderated directory with scoped aggregate observations"}, "503": {"description": "Directory unavailable"}}}},
-            "/api/pools/{slug}": {"get": {"operationId": "poolDetail", "parameters": [{"name": "slug", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": {"description": "A single operator and its observation"}, "404": {"description": "Unknown pool"}}}},
+            "/api/pools": {"get": {"operationId": "listPools", "responses": {"200": pool_response(128), "503": {"description": "Directory unavailable"}}}},
+            "/api/pools/{slug}": {"get": {"operationId": "poolDetail", "parameters": [{"name": "slug", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": pool_response(1), "503": {"description": "Directory unavailable"}, "404": {"description": "Unknown pool"}}}},
             "/api/status": {"get": {"operationId": "getStatus", "summary": "Component health, comparison state, sync stage, peers, short-window hashrate", "responses": {"200": {"description": "Status JSON"}}}},
             "/api/supply": {"get": {"operationId": "getSupply", "summary": "Exact u128 minted, burned, and circulating supply", "responses": {"200": {"description": "Supply JSON"}}}},
             "/api/charts": {"get": {"operationId": "getCharts", "summary": "Recent block sizes, utilization, difficulty, and payout distribution", "responses": {"200": {"description": "Charts JSON"}}}},

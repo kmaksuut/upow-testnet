@@ -3265,9 +3265,11 @@ fn store_actor_loop(
                                         .outputs
                                         .iter()
                                         .fold(0u128, |acc, o| acc.saturating_add(u128::from(o.amount)));
-                                    cb.outputs
-                                        .first()
-                                        .map(|o| (Some(o.owner.to_hex()), Some(total.to_string())))
+                                    let owner = match cb.outputs.as_slice() {
+                                        [only] => Some(only.owner.to_hex()),
+                                        _ => None,
+                                    };
+                                    Some((owner, Some(total.to_string())))
                                 }
                                 _ => None,
                             })
