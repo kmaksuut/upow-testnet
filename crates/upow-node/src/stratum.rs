@@ -1144,6 +1144,55 @@ pub async fn run_stratum_miner_with_policy(
     .await
 }
 
+/// A fresh review belongs to one pinned connection. No wallet information is requested.
+#[derive(Default)]
+pub struct PoolReview {
+    pending: Mutex<Option<(String, Hash384, oneshot::Sender<()>)>>,
+}
+
+impl PoolReview {
+    pub fn pending(&self) -> Option<(String, Hash384)> {
+        self.pending.lock().ok()?.as_ref().and_then(|(id, owner, tx)| {
+            (!tx.is_closed()).then(|| (id.clone(), *owner))
+        })
+    }
+
+    pub fn approve(&self, id: &str) -> Result<(), String> {
+        let mut lock = self.pending.lock().map_err(|_| "review unavailable")?;
+        if !lock.as_ref().is_some_and(|v| v.0 == id) {
+            return Err("stale or missing pool review".into());
+        }
+        let (_, _, tx) = lock.take().ok_or("missing pool review")?;
+        tx.send(()).map_err(|_| "pool review expired".into())
+    }
+
+    async fn wait(&self, owner: Hash384) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut lock = self.pending.lock().map_err(|_| "review unavailable")?;
+            if lock.is_some() {
+                return Err("pool review already requested".into());
+            }
+            *lock = Some((random_hex_id(), owner, tx));
+        }
+        tokio::time::timeout(Duration::from_secs(60), rx)
+            .await
+            .map_err(|_| "pool review timed out")?
+            .map_err(|_| "pool review cancelled".to_string())
+    }
+}
+
+pub enum PoolConsent {
+    Expected(Hash384),
+    Interactive(Arc<PoolReview>),
+}
+
+async fn wait_for_stop(stop: &AtomicBool) {
+    while !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_observed_miner(
     server_addr: SocketAddr,
@@ -1156,68 +1205,108 @@ pub async fn run_observed_miner(
     reader_stats: Arc<Mutex<StratumClientStats>>,
     profile: WorkerProfile,
 ) -> Result<StratumClientStats, String> {
+    // Callers without an interactive review can only accept their own fallback.
+    run_reviewed_miner(
+        server_addr, payout_owner, worker_name, threads, cpu_duty_pct, stop, peer_policy,
+        reader_stats, profile, PoolConsent::Expected(payout_owner),
+    ).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_reviewed_miner(
+    server_addr: SocketAddr,
+    payout_owner: Hash384,
+    worker_name: String,
+    threads: usize,
+    cpu_duty_pct: u8,
+    stop: Arc<AtomicBool>,
+    peer_policy: PeerAuthPolicy,
+    reader_stats: Arc<Mutex<StratumClientStats>>,
+    profile: WorkerProfile,
+    consent: PoolConsent,
+) -> Result<StratumClientStats, String> {
     let manifest = ChainManifest::active_network();
-    if peer_policy.expected_peer_id.is_none() {
-        return Err("pool ID pin is required".into());
-    }
-    let stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(server_addr))
-        .await
-        .map_err(|_| "pool connection timed out".to_string())?
-        .map_err(|e| format!("connect stratum {server_addr}: {e}"))?;
-    let id =
-        NodeIdentity::generate().map_err(|e| format!("stratum identity generate failed: {e}"))?;
-    let bind = TransportBindContext::stratum_with_genesis(
-        STRATUM_PROTOCOL_VERSION,
-        manifest.chain_id,
-        manifest.genesis_id,
-    );
-    let transport = PqTlsTransport::connect_with_policy(stream, &id, &bind, peer_policy)
-        .await
-        .map_err(|e| format!("PQ TLS stratum handshake failed: {e}"))?;
-    let (mut reader, mut writer) = transport.into_split();
-
-    send_stratum_msg(
-        &mut writer,
-        &StratumMsg::Subscribe {
-            worker_name,
-            payout_owner_hex: payout_owner.to_hex(),
-            protocol_version: STRATUM_PROTOCOL_VERSION,
-            profile,
-        },
-    )
-    .await?;
-
-    let sub_raw = reader
-        .recv_app_frame(MAX_STRATUM_MSG_BYTES, Duration::from_secs(15))
-        .await
-        .map_err(|e| e.to_string())?;
-    let sub_ack: StratumMsg = serde_json::from_slice(&sub_raw).map_err(|e| e.to_string())?;
-    // O18: verify advertised chain_id matches expected network BEFORE starting any worker.
-    match sub_ack {
-        StratumMsg::Subscribed {
-            chain_id_hex,
-            profile: selected,
-            fee_bps,
-            min_payout,
-            fallback_owner_hex,
-            ..
-        } => {
-            if selected != profile
-                || fee_bps != 0
-                || min_payout != 0
-                || Hash384::from_hex(&fallback_owner_hex).is_err()
-            {
-                return Err("unexpected pool terms".into());
-            }
-            if chain_id_hex != manifest.chain_id.to_hex() {
-                return Err(format!(
-                    "pool chain_id mismatch: got {chain_id_hex}, expected {}",
-                    manifest.chain_id.to_hex()
-                ));
-            }
+    let connect = async {
+        if peer_policy.expected_peer_id.is_none() {
+            return Err("pool ID pin is required".into());
         }
-        other => return Err(format!("expected Subscribed, got {other:?}")),
-    }
+        let stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(server_addr))
+            .await
+            .map_err(|_| "pool connection timed out".to_string())?
+            .map_err(|e| format!("connect stratum {server_addr}: {e}"))?;
+        let id =
+            NodeIdentity::generate().map_err(|e| format!("stratum identity generate failed: {e}"))?;
+        let bind = TransportBindContext::stratum_with_genesis(
+            STRATUM_PROTOCOL_VERSION,
+            manifest.chain_id,
+            manifest.genesis_id,
+        );
+        let transport = PqTlsTransport::connect_with_policy(stream, &id, &bind, peer_policy)
+            .await
+            .map_err(|e| format!("PQ TLS stratum handshake failed: {e}"))?;
+        let (mut reader, mut writer) = transport.into_split();
+
+        send_stratum_msg(
+            &mut writer,
+            &StratumMsg::Subscribe {
+                worker_name,
+                payout_owner_hex: payout_owner.to_hex(),
+                protocol_version: STRATUM_PROTOCOL_VERSION,
+                profile,
+            },
+        )
+        .await?;
+
+        let sub_raw = reader
+            .recv_app_frame(MAX_STRATUM_MSG_BYTES, Duration::from_secs(15))
+            .await
+            .map_err(|e| e.to_string())?;
+        let sub_ack: StratumMsg = serde_json::from_slice(&sub_raw).map_err(|e| e.to_string())?;
+        // O18: verify advertised chain_id matches expected network BEFORE starting any worker.
+        let fallback = match sub_ack {
+            StratumMsg::Subscribed {
+                chain_id_hex,
+                profile: selected,
+                fee_bps,
+                min_payout,
+                fallback_owner_hex,
+                ..
+            } => {
+                if selected != profile
+                    || fee_bps != 0
+                    || min_payout != 0
+                {
+                    return Err("unexpected pool terms".into());
+                }
+                if chain_id_hex != manifest.chain_id.to_hex() {
+                    return Err(format!(
+                        "pool chain_id mismatch: got {chain_id_hex}, expected {}",
+                        manifest.chain_id.to_hex()
+                    ));
+                }
+                let fallback = Hash384::from_hex(&fallback_owner_hex).map_err(|_| "invalid pool fallback")?;
+                if fallback == Hash384::ZERO || fallback.to_hex() != fallback_owner_hex {
+                    return Err("invalid pool fallback address".into());
+                }
+                fallback
+            }
+            _ => return Err("expected a pool subscription response".into()),
+        };
+        match consent {
+            PoolConsent::Expected(expected) if expected != fallback => {
+                return Err("operator fallback does not match approved address".into())
+            }
+            PoolConsent::Interactive(review) => review.wait(fallback).await?,
+            _ => {}
+        }
+        Ok::<_, String>((reader, writer))
+    };
+    // Cancel dialing, authentication and review without allocating worker memory.
+    let (mut reader, mut writer) = tokio::select! {
+        biased;
+        _ = wait_for_stop(&stop) => return Ok(StratumClientStats::default()),
+        result = connect => result?,
+    };
 
     let worker_threads = threads.clamp(1, 64);
     let duty = cpu_duty_pct.clamp(10, 100);
@@ -1341,6 +1430,7 @@ pub async fn run_observed_miner(
                         continue;
                     }
                     let mut st = reader_stats_c.lock().unwrap_or_else(|e| e.into_inner());
+                    st.shares_unresolved = st.shares_unresolved.saturating_sub(1);
                     if accepted {
                         st.shares_accepted += 1;
                     } else {
@@ -1358,6 +1448,7 @@ pub async fn run_observed_miner(
     });
 
     let writer_stop = Arc::clone(&stop);
+    let writer_stats = reader_stats.clone();
     let writer_task = tokio::spawn(async move {
         let mut submitted = 0u64;
         while !writer_stop.load(Ordering::Relaxed) {
@@ -1370,7 +1461,17 @@ pub async fn run_observed_miner(
                         if !set.insert((job_id.clone(), nonce)) { continue; }
                     }
                     submitted += 1;
-                    if send_stratum_msg(&mut writer, &StratumMsg::SubmitShare { job_id, nonce }).await.is_err() {
+                    {
+                        let mut st = writer_stats.lock().unwrap_or_else(|e| e.into_inner());
+                        st.shares_submitted = submitted;
+                        st.shares_unresolved += 1;
+                    }
+                    let message = StratumMsg::SubmitShare { job_id, nonce };
+                    let result = tokio::select! {
+                        _ = wait_for_stop(&writer_stop) => break,
+                        result = send_stratum_msg(&mut writer, &message) => result,
+                    };
+                    if result.is_err() {
                         writer_stop.store(true, Ordering::SeqCst);
                         break;
                     }

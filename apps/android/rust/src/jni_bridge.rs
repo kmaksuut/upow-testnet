@@ -497,6 +497,8 @@ pub unsafe extern "C" fn Java_local_upow_testnet1_UpowNative_nativePoolControl(
                 req["duty"].as_u64().unwrap_or(0).try_into().unwrap_or(0),
                 "mini",
             ).map(|v| v.to_string()).unwrap_or_else(|e| json_err(&e)),
+            "approve" => crate::pool_session::approve(field("review"))
+                .map(|v| v.to_string()).unwrap_or_else(|e| json_err(&e)),
             "status" => crate::pool_session::status(false).to_string(),
             "stop" => crate::pool_session::status(true).to_string(),
             _ => json_err("Unknown pool action"),

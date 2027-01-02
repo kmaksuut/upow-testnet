@@ -328,6 +328,8 @@ data class MinerLogEvent(
 data class MinerUiState(
     val isRunning: Boolean = false,
     val stateLabel: String = "idle",
+    val reviewId: String = "",
+    val operatorFallback: String = "",
     val payoutAddress: String = "",
     val dutyPct: Int = 50,
     val threadCount: Int = 1,
@@ -340,6 +342,7 @@ data class MinerUiState(
     val found: Long = 0L,
     val accepted: Long = 0L,
     val stale: Long = 0L,
+    val unresolved: Long = 0L,
     val sessionHps: Double = 0.0,
     val lastStopReason: String = "—",
     val providerUrl: String = "",

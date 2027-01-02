@@ -868,6 +868,7 @@ async fn pool_control(
     server: Option<String>,
     pin: Option<String>,
     profile: Option<String>,
+    review: Option<String>,
     payout: Option<String>,
     threads: Option<usize>,
     duty: Option<u8>,
@@ -876,6 +877,7 @@ async fn pool_control(
     match action.as_str() {
         "status" => Ok(pool_session::status(false)),
         "stop" => Ok(pool_session::status(true)),
+        "approve" => pool_session::approve(review.as_deref().unwrap_or("")),
         "start" => {
             let cfg = current_cfg(&state).await?;
             let solo = adapter::fetch_miner_status(&cfg).await?;

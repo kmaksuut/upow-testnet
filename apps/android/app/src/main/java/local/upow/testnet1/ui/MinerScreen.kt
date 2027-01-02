@@ -173,8 +173,21 @@ fun MinerScreen(
 
             // Fixed Start / Stop button slot
             if (miner.isRunning) {
+                if (miner.stateLabel == "review" && miner.reviewId.isNotBlank() && miner.operatorFallback.isNotBlank()) {
+                    Text("Check the first payout", style = MaterialTheme.typography.titleMedium)
+                    Text("An empty work window pays the entire block reward to this operator address.")
+                    Text(miner.operatorFallback, style = MonoStyle, color = UpowColors.Accent)
+                    Text("Verify the address with the operator. Approval expires in 60 seconds. No mining has started.")
+                    PrimaryActionButton(
+                        label = "Approve and start mining",
+                        icon = UpowIcons.Play,
+                        enabled = miner.consentGranted,
+                        onClick = { MinerController.approve(context, miner.reviewId)?.let { onPostMessage(it) } },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 PrimaryActionButton(
-                    label = "Stop mining",
+                    label = if (miner.stateLabel == "hashing") "Stop mining" else "Cancel connection",
                     icon = UpowIcons.Stop,
                     containerColor = UpowColors.Neg,
                     contentColor = UpowColors.Text,
@@ -183,7 +196,7 @@ fun MinerScreen(
                 )
             } else {
                 PrimaryActionButton(
-                    label = "Start mining",
+                    label = "Connect and review",
                     icon = UpowIcons.Play,
                     enabled = miner.consentGranted && selectedServer.isNotBlank() && selectedPin.length == 64,
                     onClick = {
@@ -395,6 +408,7 @@ fun MinerScreen(
                     KeyValueRow("Attempts", "${miner.attempts}")
                     KeyValueRow("Blocks / accepted shares", "${miner.found} / ${miner.accepted}")
                     KeyValueRow("Rejected shares", "${miner.stale}")
+                    KeyValueRow("Unacknowledged shares", "${miner.unresolved}")
                     KeyValueRow("Last stop reason", miner.lastStopReason)
                     KeyValueRow("Pool", miner.providerUrl.ifBlank { selectedServer.ifBlank { "Unavailable" } }, monospace = true)
                     Text(

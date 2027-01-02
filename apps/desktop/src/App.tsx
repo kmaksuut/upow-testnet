@@ -103,7 +103,7 @@ export function App() {
   const [poolMode, setPoolMode] = useState(false);
   const [poolServer, setPoolServer] = useState(import.meta.env.VITE_UPOW_POOL_ADDRESS ?? "");
   const [poolPin, setPoolPin] = useState(import.meta.env.VITE_UPOW_POOL_PIN ?? "");
-  type PoolStatus = { state: string; active: boolean; accepted?: number; rejected?: number; hps?: number; attempts?: number };
+  type PoolStatus = { state: string; active: boolean; review?: string; fallback?: string; unresolved?: number; accepted?: number; rejected?: number; hps?: number; attempts?: number };
   const [pool, setPool] = useState<PoolStatus>({ state: "idle", active: false });
   const poolRequest = useRef(0);
   const confirmedPool = useRef<{server:string;pin:string;profile:"standard"|"mini"} | null>(null);
@@ -399,15 +399,16 @@ export function App() {
     }
   };
 
-  const changePool = async (action: "start" | "stop") => {
+  const changePool = async (action: "start" | "stop" | "approve") => {
     setMinerBusy(true);
     poolRequest.current++;
     try {
-      const next = await callBackend<PoolStatus>("pool_control", action === "stop" ? {action} : {
+      const next = await callBackend<PoolStatus>("pool_control", action === "approve"
+        ? {action, review: pool.review} : action === "stop" ? {action} : {
         action, profile: poolProfile, server: poolServer.trim(), pin: poolPin.trim(), payout: minerPayout.trim(),
         threads: minerThreads || 1, duty: minerDuty,
       });
-      confirmedPool.current = action === "start" && next.active
+      if (action !== "approve") confirmedPool.current = action === "start" && next.active
         ? {server:poolServer.trim(),pin:poolPin.trim(),profile:poolProfile} : null;
       setPool(next);
     } catch (err) {
@@ -695,6 +696,7 @@ export function App() {
                       <MetricCard label="Session rate" value={formatHashrateAuto(pool.hps ?? 0)} />
                       <MetricCard label="Accepted shares" value={pool.accepted ?? 0} />
                       <MetricCard label="Rejected shares" value={pool.rejected ?? 0} />
+                      <MetricCard label="Unacknowledged shares" value={pool.unresolved ?? 0} />
                       <MetricCard label="Attempts" value={pool.attempts ?? 0} />
                     </div>
                     <div className="upow-card responsive-form-stack">
@@ -722,11 +724,21 @@ export function App() {
                       <label>CPU duty {minerDuty}%
                         <input type="range" min={10} max={100} value={minerDuty} disabled={pool.active || minerBusy} onChange={e => setMinerDuty(Number(e.target.value))} />
                       </label>
+                      {pool.state === "review" && pool.review && pool.fallback && (
+                        <section aria-label="Review pool payout" aria-live="polite">
+                          <h3>Check the first payout</h3>
+                          <p>An empty work window pays the full block reward to this operator address.</p>
+                          <p className="mono" style={{overflowWrap:"anywhere"}}>{pool.fallback}</p>
+                          <p>Verify it with the operator. Approval expires in 60 seconds. No mining has started.</p>
+                          <button type="button" className="upow-btn primary" disabled={minerBusy}
+                            onClick={() => void changePool("approve")}>Approve and start mining</button>
+                        </section>
+                      )}
                       {pool.state === "pool_error" && <p role="alert">Connection failed. Check the endpoint, network and pool ID.</p>}
                       <button type="button" className={pool.active ? "upow-btn danger" : "upow-btn primary"}
                         disabled={minerBusy || (!pool.active && (!poolServer || !minerPayout || !/^[a-fA-F0-9]{64}$/.test(poolPin) || minerThreads > 16 || minerThreads < 0))}
                         onClick={() => void changePool(pool.active ? "stop" : "start")}>
-                        {pool.active ? "Stop pool mining" : "Start pool mining"}
+                        {pool.active ? (pool.state === "hashing" ? "Stop pool mining" : "Cancel connection") : "Connect and review"}
                       </button>
                     </div>
                   </> : <>

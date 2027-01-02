@@ -157,8 +157,8 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-resume when plugged in", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
-                            Text("Only resumes sessions paused by battery/unplug (never after manual stop).", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
+                            Text("Reconnect for review when plugged in", style = MaterialTheme.typography.bodyMedium, color = UpowColors.Text)
+                            Text("Only after a power pause. Mining still needs a new approval.", style = MaterialTheme.typography.labelSmall, color = UpowColors.Subtle)
                         }
                         Switch(
                             checked = settings.autoResumeOnCharge,

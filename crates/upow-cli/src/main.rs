@@ -91,7 +91,7 @@ fn print_usage() {
          \x20 node run            --data-dir <dir> [--listen <addr>] [--api <loopback>] [--peer <addr>] [--archive|--prune-horizon <n>]\n\
          \x20 pool run            --closed-pilot --data-dir <dir> --stratum-listen <addr> --payout-address <address> [--listen <addr>] [--api <loopback>] [--peer <addr>] [--profile low1g|bal2g|desktop] [--target-share-secs <n>] [--window-work <attempts>] [--min-payout-atomic 0]\n\
          \x20 miner workers       (estimate local automatic worker budget)\n\
-         \x20 miner pool          --closed-pilot --server <ip:port> --pool-id <hex64> --payout-address <address> [--worker-profile mini|standard] [--worker <name>] [--threads <n>] [--cpu-duty 10..100]\n\
+         \x20 miner pool          --closed-pilot --server <ip:port> --pool-id <hex64> --pool-fallback <address> --payout-address <address> [--worker-profile mini|standard] [--worker <name>] [--threads <n>] [--cpu-duty 10..100]\n\
          \x20 miner remote        [--gateway https://host:port] --payout-address <address> [--work-token-file <file>] [--cpu-duty 10..85] [--once]\n\
          \x20 node status         --api <loopback>\n\
          \x20 node identity show  --data-dir <dir> [--file <path>]\n\

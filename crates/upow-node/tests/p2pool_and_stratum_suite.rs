@@ -446,3 +446,90 @@ fn mini_standard_and_wrong_evaluation() {
         )
         .is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn payout_review_is_explicit_single_use_and_cancellable() {
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+    use std::time::Duration;
+    use upow_net::{NodeIdentity, PeerAuthPolicy};
+    use upow_node::stratum::{PoolConsent, PoolReview, StratumClientStats, WorkerProfile,
+        run_reviewed_miner, start_stratum_server, StratumServerConfig};
+    use upow_node::{NodeConfig, RunningNode};
+    use upow_storage::StorageProfile;
+
+    let root = tempfile::tempdir().unwrap();
+    let local = "127.0.0.1:0".parse().unwrap();
+    let node = RunningNode::start(NodeConfig::for_profile(
+        root.path().join("node"), local, StorageProfile::LowMem1GiB,
+    )).await.unwrap();
+    let fallback = Hash384([0x44; 48]);
+    let beneficiary = Hash384([0x33; 48]);
+    let id_path = root.path().join("identity.json");
+    let mut cfg = StratumServerConfig::pilot_default(local, fallback);
+    cfg.identity_path = Some(id_path.clone());
+    cfg.state_path = Some(root.path().join("ledger.json"));
+    let server = start_stratum_server(node.handle.clone(), cfg).await.unwrap();
+    let peer = NodeIdentity::load_from_file(&id_path).unwrap().peer_id();
+    let start = |consent, stop, stats| tokio::spawn(run_reviewed_miner(
+        server.local_addr(), beneficiary, "review".into(), 1, 10, stop,
+        PeerAuthPolicy { expected_peer_id: Some(peer), ..Default::default() },
+        stats, WorkerProfile::Mini, consent,
+    ));
+    let refusal = start(PoolConsent::Expected(beneficiary), Arc::new(AtomicBool::new(false)),
+                        Arc::new(Mutex::new(StratumClientStats::default())));
+    assert!(tokio::time::timeout(Duration::from_secs(10), refusal).await
+        .unwrap().unwrap().unwrap_err().contains("fallback"));
+    let mut old_id = String::new();
+    for approve in [false, true] {
+        let review = Arc::new(PoolReview::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stats = Arc::new(Mutex::new(StratumClientStats::default()));
+        let task = start(PoolConsent::Interactive(review.clone()), stop.clone(), stats.clone());
+        let (id, owner) = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(request) = review.pending() { break request; }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(owner, fallback);
+        assert_eq!(*stats.lock().unwrap(), StratumClientStats::default());
+        assert!(review.approve(&old_id).is_err());
+        if approve {
+            review.approve(&id).unwrap();
+            assert!(review.approve(&id).is_err());
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while stats.lock().unwrap().jobs_received == 0 {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+            }).await.unwrap();
+        }
+        stop.store(true, Ordering::SeqCst);
+        let result = tokio::time::timeout(Duration::from_secs(5), task).await
+            .unwrap().unwrap().unwrap();
+        if !approve { assert_eq!(result, StratumClientStats::default()); }
+        assert!(review.pending().is_none());
+        assert!(review.approve(&id).is_err());
+        old_id = id;
+    }
+    server.shutdown().await;
+    node.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_cancels_an_incomplete_pool_handshake() {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use std::time::Duration;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let task = tokio::spawn(upow_node::stratum::run_stratum_miner_with_policy(
+        listener.local_addr().unwrap(), Hash384([2; 48]), "cancel".into(), 1, 10,
+        stop.clone(), upow_net::PeerAuthPolicy {
+            expected_peer_id: Some(upow_net::PeerId([1; 32])), ..Default::default()
+        },
+    ));
+    let (_silent_peer, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await.unwrap().unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let result = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap().unwrap();
+    assert_eq!(result, upow_node::stratum::StratumClientStats::default());
+}

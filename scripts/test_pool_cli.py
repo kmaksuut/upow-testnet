@@ -5,12 +5,18 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
+from unittest.mock import patch
 import tempfile
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target" / "debug" / ("upow-cli.exe" if os.name == "nt" else "upow-cli")
+
+
+sys.path.insert(0, str(ROOT / "apps" / "explorer"))
+import pools
 
 
 class PoolCLI(unittest.TestCase):
@@ -37,6 +43,10 @@ class PoolCLI(unittest.TestCase):
             rejected(cmd[:-1] + ["200"])
             rejected(cmd + ["--window-work", "0"])
             rejected(cmd + ["--api", "0.0.0.0:20001"])
+            miner = [CLI, "miner", "pool", "--closed-pilot", "--server", "127.0.0.1:1",
+                     "--pool-id", "aa"*32, "--worker-profile", "mini", "--payout-address", address]
+            self.assertIn("--pool-fallback", rejected(miner))
+            self.assertIn("invalid operator fallback", rejected(miner + ["--pool-fallback", "invalid"]))
             sample = pool / "pool-public.json"
 
             def startup():
@@ -54,7 +64,28 @@ class PoolCLI(unittest.TestCase):
                         out, err = child.communicate(timeout=10)
                 self.assertIn("POOL_READY", out, err)
                 pin = re.search(r"POOL_ID ([a-f0-9]{64})", out).group(1)
-                self.assertEqual(json.loads(sample.read_text())["pool_id"], pin)
+                export = json.loads(sample.read_text())
+                self.assertEqual(export["pool_id"], pin)
+                self.assertNotIn(address, sample.read_text())
+                # Use the real Rust export with the Python reader in a disposable registry.
+                registry = root / "moderators.json"
+                registry.write_text(json.dumps({"official_pin": pin, "official_review": {
+                    "state": "reviewed", "approved_by": ["one", "two"],
+                    "expires_at": int(time.time()) + 3600, "evidence": "fixture"
+                }}))
+                (root / "upow.json").write_bytes(sample.read_bytes())
+                with patch.dict(os.environ, {"UPOW_POOL_DIRECTORY": str(registry),
+                                            "UPOW_POOL_SAMPLES": str(root),
+                                            "UPOW_POOL_CONTACT": ""}):
+                    status, document = pools.response("upow")
+                    self.assertEqual(status, 200)
+                    row = document["pools"][0]
+                    self.assertEqual(row["status"], "reported")
+                    self.assertEqual(row["window_work"], "120000000")
+                    self.assertEqual(row["workers"], 0)
+                    self.assertIsNone(row["hashrate"])
+                    self.assertNotIn("session_counts", pools.response()[1]["pools"][0])
+                    self.assertEqual(pools.sample(row, export["observed_at"] + 61)["status"], "stale")
                 return pin
 
             self.assertEqual(startup(), startup())

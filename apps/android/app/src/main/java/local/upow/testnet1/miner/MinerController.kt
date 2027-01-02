@@ -105,7 +105,7 @@ object MinerController {
             (snap.isPluggedIn || snap.isCharging) &&
             params != null
         ) {
-            appendEvent("info", "Power connected — resuming mining (auto-resume enabled in Settings).")
+            appendEvent("info", "Power connected. Reconnecting for a new pool payout review.")
             start(context, params.first, params.second)
         }
         return snap
@@ -287,11 +287,14 @@ object MinerController {
             it.copy(
                 isRunning = true,
                 stateLabel = "connecting",
+                reviewId = "",
+                operatorFallback = "",
                 pausedForPower = false,
                 attempts = 0L,
                 found = 0L,
                 accepted = 0L,
                 stale = 0L,
+                unresolved = 0L,
                 sessionHps = 0.0,
                 lastStopReason = "—",
                 providerUrl = server,
@@ -300,7 +303,7 @@ object MinerController {
         }
         appendEvent(
             "info",
-            "Starting pooled Argon2d worker (${effThreads} thread${if (effThreads > 1) "s" else ""} × 128 MiB scratchpad, CPU duty ${effDutyInit}%).",
+            "Connecting to the pool. Check the operator address before starting CPU work.",
         )
 
         val monitor = Thread {
@@ -319,8 +322,11 @@ object MinerController {
                         if (runningFlag && activeSessionGen == sessionGen) {
                             _state.update { it.copy(
                                 stateLabel = v.optString("state", "connecting"),
+                                reviewId = v.optString("review").takeIf { v.optString("state") == "review" }.orEmpty(),
+                                operatorFallback = v.optString("fallback").takeIf { it.startsWith("ut21") }.orEmpty(),
                                 attempts = v.optLong("attempts"), found = v.optLong("blocks"),
                                 accepted = v.optLong("accepted"), stale = v.optLong("rejected"),
+                                unresolved = v.optLong("unresolved"),
                                 sessionHps = v.optDouble("hps", 0.0),
                             ) }
                             if (!saved && v.optLong("jobs") > 0L && guard == null) {
@@ -391,6 +397,8 @@ object MinerController {
             it.copy(
                 isRunning = false,
                 stateLabel = "stopped",
+                reviewId = "",
+                operatorFallback = "",
                 lastStopReason = reason,
                 pausedForPower = pausedPower,
             )
@@ -399,6 +407,25 @@ object MinerController {
         threads.forEach { it.interrupt() }
         appendEvent("info", "Miner stopped ($reason).")
         stopForegroundService(context)
+    }
+
+    @Synchronized
+    fun approve(context: Context, reviewId: String): String? {
+        val snap = _state.value
+        if (!BuildConfig.MINING_ENABLED || !runningFlag || !snap.consentGranted ||
+            snap.stateLabel != "review" || snap.operatorFallback.isBlank() ||
+            reviewId.isBlank() || reviewId != snap.reviewId
+        ) return "Pool review expired. Reconnect and verify the address again."
+        val reason = checkSafetyStopReason(context.applicationContext, allowScreenOff = false)
+        if (reason != null) {
+            stopInternal(context.applicationContext, reason)
+            return "Safety limit active: $reason"
+        }
+        val request = JSONObject().put("action", "approve").put("review", reviewId)
+        val reply = runCatching { JSONObject(UpowNative.nativePoolControl(request.toString())) }.getOrNull()
+        if (reply?.optBoolean("active") != true) return "Approval expired. Connect again."
+        _state.update { it.copy(stateLabel = "connecting", reviewId = "", operatorFallback = "") }
+        return null
     }
 
     fun stop(context: Context, reason: String = "user_stop") {

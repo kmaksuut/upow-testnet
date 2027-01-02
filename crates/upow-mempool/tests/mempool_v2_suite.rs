@@ -707,3 +707,71 @@ fn o04_fee_tiers_match_non_promissory_wording_and_multi_payout_caps() {
     assert_eq!(est.economy_uni, 2);
     assert!(!est.note.to_lowercase().contains("enters the very next block"));
 }
+
+#[test]
+fn pool_template_exact_fee_burn_and_coinbase_spend_boundary() {
+    use upow_primitives::{validate_block_structure, TxBody};
+    let mut view = TestView::new(10);
+    let (source, recipient, miner) = (kp(1), kp(2), kp(3));
+    let mut mp = Mempool::new(MempoolConfig::desktop(), view.tip().block_id, view.tip().height);
+    let h = view.tip.height + 1;
+    let subsidy = upow_consensus::block_subsidy(h);
+    let ts = view.tip.timestamp + 120;
+    let job = |mp: &Mempool, view: &TestView| {
+        mp.build_pool_template(view, &view.timestamps, 2, 1, ts, |reward| {
+            vec![TxOutput { owner: miner.owner(), amount: reward - 1 },
+                 TxOutput { owner: recipient.owner(), amount: 1 }]
+        }).expect("valid two-owner template")
+    };
+    let before = job(&mp, &view);
+    let (op, rec) = view.seed(0x51, source.owner(), 100_099_999_997, 4);
+    let spend = build_signed_tx(
+        view.manifest.chain_id, vec![(op, &source, &rec)],
+        vec![TxOutput { owner: recipient.owner(), amount: 12_200_000_000 },
+             TxOutput { owner: source.owner(), amount: 87_899_999_996 }], 1, 0);
+    mp.admit_raw_tx(&view, &spend.encode_framed().unwrap(), None, Instant::now()).unwrap();
+    let after = job(&mp, &view);
+    assert_eq!(before.transactions.len(), 1);
+    assert_eq!(after.transactions.len(), 2);
+    assert_eq!(after.transactions[1], spend);
+    assert_ne!(before.header.tx_root, after.header.tx_root);
+    validate_block_structure(&after).unwrap();
+    let TxBody::Coinbase(cb) = &after.transactions[0].body else { panic!("coinbase missing") };
+    assert_eq!(cb.claimed_subsidy, subsidy);
+    assert_eq!(cb.claimed_fee, 1);
+    assert_eq!(cb.outputs[0].amount, subsidy);
+    assert_eq!(cb.outputs[1].amount, 1);
+    assert_eq!(cb.outputs.iter().map(|v| v.amount).sum::<u64>(), subsidy + 1);
+    assert!(mp.build_pool_template(&view, &view.timestamps, 1, 2, ts, |amount|
+        vec![TxOutput { owner: miner.owner(), amount: amount - 1 }]).is_none());
+    assert!(mp.build_pool_template(&view, &view.timestamps, 257, 2, ts, |_| unreachable!()).is_none());
+
+    // A distinct burn reduces supply. Only the explicit fees enter the reward.
+    let (op, rec) = view.seed(0x52, source.owner(), 10_002, 5);
+    let burn = build_signed_tx(view.manifest.chain_id, vec![(op, &source, &rec)], vec![], 2, 10_000);
+    mp.admit_raw_tx(&view, &burn.encode_framed().unwrap(), None, Instant::now()).unwrap();
+    let with_burn = job(&mp, &view);
+    let TxBody::Coinbase(with_burn_cb) = &with_burn.transactions[0].body else { panic!("coinbase missing") };
+    assert_eq!(with_burn_cb.claimed_fee, 3);
+    assert_eq!(with_burn_cb.outputs.iter().map(|v| v.amount).sum::<u64>(), subsidy + 3);
+
+    // Insert the actual template's output in a synthetic canonical view. This
+    // exercises consensus validation without simulating 100 blocks of PoW.
+    let out = OutPoint { txid: txid_of(&after.transactions[0]), output_index: 0 };
+    let coin = UtxoRecord { amount: cb.outputs[0].amount, owner: miner.owner(),
+                            created_height: h, is_coinbase: true };
+    view.utxos.insert(out, coin.clone());
+    let reward_spend = build_signed_tx(view.manifest.chain_id, vec![(out, &miner, &coin)],
+        vec![TxOutput { owner: recipient.owner(), amount: coin.amount - 10 }], 10, 0);
+    for delta in [99, 100, 101, 99] {
+        view.advance_tip(h + delta - 1);
+        let result = validate_normal_tx_against_view(&view, &reward_spend, h + delta);
+        if delta < 100 {
+            assert!(matches!(result, Err(ConsensusError::ImmatureCoinbase { .. })));
+        } else {
+            result.unwrap();
+        }
+    }
+    view.utxos.remove(&out);
+    assert!(validate_normal_tx_against_view(&view, &reward_spend, h + 101).is_err());
+}

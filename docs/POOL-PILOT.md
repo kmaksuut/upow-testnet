@@ -15,10 +15,14 @@ Confirm the correct genesis, synchronized tip and peer state independently befor
 ## Miner
 
 ```sh
-upow-cli miner pool --closed-pilot --server 127.0.0.1:3333 --pool-id <64-hex-id> --payout-address <testnet-address> --worker-profile standard --worker pc-01 --threads 1 --cpu-duty 25
+upow-cli miner pool --closed-pilot --server 127.0.0.1:3333 --pool-id <64-hex-id> --pool-fallback <operator-testnet-address> --payout-address <testnet-address> --worker-profile standard --worker pc-01 --threads 1 --cpu-duty 25
 ```
 
-Verify the operator key separately. A pool receives your payout address and can observe connection metadata. It never needs a wallet passphrase. Use a private network for all pilot traffic. A pool can misrepresent work or payouts. Check actual confirmed rewards independently.
+Verify the operator key and empty-window payout address separately. The CLI requires both before dialing and refuses a mismatched subscription, even if the key is correct. The fallback is the operator's address supplied to pool run. Your payout address belongs to your own wallet. After the first accepted share, later jobs use the current contribution window.
+
+Desktop and Direct Android first connect to the pinned operator. The review shows the full testnet address reported for the first empty-window reward. Check it against an independent operator statement and approve only if you agree. The request expires in 60 seconds. Stop cancels the connection or review. The review identifier is local, single-use and scoped to this connection. No worker scratch memory is allocated before approval. An optional reconnection on charging still needs fresh approval. A connected session may therefore be idle. Unacknowledged shares are awaiting a correlated response and must not be counted as accepted.
+
+A pin and a matching declaration do not prove that every job pays as advertised. A pool receives your payout address and can observe connection metadata. It never needs a wallet passphrase. Use a private network for all pilot traffic. A pool can misrepresent work or payouts. Check actual confirmed rewards independently.
 
 - Desktop offers Solo and Pool in Miner. Stop one before starting the other. The pool client uses one 128 MiB scratch area per worker. Begin with a single thread. Start is always explicit.
 - Direct Android offers Pool only. Build with the reviewed Gradle properties `-PupowPoolAddress=<private-ip:port> -PupowPoolPin=<64-lowercase-hex>` to provision Official. Missing values leave Official unavailable. Custom targets require a private address and separate pin. Neither mode falls back to solo. The Play Store build disables device mining.

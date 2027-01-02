@@ -6,12 +6,13 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::Instant;
-use upow_node::stratum::{run_observed_miner, StratumClientStats};
+use upow_node::stratum::{run_reviewed_miner, PoolConsent, PoolReview, StratumClientStats};
 
 struct Session {
     stop: Arc<AtomicBool>,
     stats: Arc<Mutex<StratumClientStats>>,
     started: Instant,
+    review: Arc<PoolReview>,
     end: Option<(&'static str, Instant)>,
 }
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
@@ -44,6 +45,18 @@ pub fn active() -> bool {
         .is_some_and(|s| s.end.is_none())
 }
 
+pub fn approve(id: &str) -> Result<Value, String> {
+    let mut lock = SESSION.lock().map_err(|_| "Pool session unavailable")?;
+    let session = lock.as_mut().ok_or("No pending pool session")?;
+    if session.end.is_some() || session.stop.load(Ordering::SeqCst) {
+        return Err("Pool session stopped".into());
+    }
+    session.review.approve(id)?;
+    session.started = Instant::now();
+    drop(lock);
+    Ok(status(false))
+}
+
 pub fn status(stop: bool) -> Value {
     let lock = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let Some(s) = lock.as_ref() else {
@@ -52,10 +65,15 @@ pub fn status(stop: bool) -> Value {
     if stop {
         s.stop.store(true, Ordering::SeqCst);
     }
+    let pending = s.review.pending();
+    let fallback = pending.as_ref().and_then(|(_, owner)| {
+        upow_wallet::encode_owner_address(upow_wallet::AddressNetwork::active(), owner).ok()
+    });
     let stats = s.stats.lock().unwrap_or_else(|e| e.into_inner());
     let state = match s.end {
         Some((label, _)) => label,
         None if s.stop.load(Ordering::SeqCst) => "stopping",
+        None if pending.is_some() => "review",
         None if stats.jobs_received > 0 => "hashing",
         None => "connecting",
     };
@@ -64,7 +82,8 @@ pub fn status(stop: bool) -> Value {
         .map(|(_, t)| t)
         .unwrap_or_else(Instant::now)
         .duration_since(s.started);
-    json!({"state":state,"active":s.end.is_none(),"accepted":stats.shares_accepted,
+    json!({"state":state,"active":s.end.is_none(),
+        "review":pending.map(|(id,_)| id), "fallback":fallback, "unresolved":stats.shares_unresolved,"accepted":stats.shares_accepted,
         "rejected":stats.shares_rejected,"blocks":stats.blocks_found,"jobs":stats.jobs_received,
         "attempts":stats.attempts,"hps":stats.attempts as f64 / elapsed.as_secs_f64().max(1.0)})
 }
@@ -90,7 +109,9 @@ pub fn start(
     }
     let stop = Arc::new(AtomicBool::new(false));
     let stats = Arc::new(Mutex::new(StratumClientStats::default()));
+    let review = Arc::new(PoolReview::default());
     let session = Session {
+        review: review.clone(),
         stop: stop.clone(),
         stats: stats.clone(),
         started: Instant::now(),
@@ -109,7 +130,7 @@ pub fn start(
                     expected_peer_id: Some(peer),
                     ..Default::default()
                 };
-                runtime.block_on(run_observed_miner(
+                runtime.block_on(run_reviewed_miner(
                     addr,
                     owner,
                     "pilot".into(),
@@ -119,6 +140,7 @@ pub fn start(
                     policy,
                     stats,
                     profile,
+                    PoolConsent::Interactive(review),
                 ))?;
                 Ok(())
             });

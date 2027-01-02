@@ -1744,6 +1744,13 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
     match args[0].as_str() {
         "pool" => {
             let server = parse_addr(&require_flag(sub, "--server")?)?;
+            if server.port() == 0 || !(server.ip().is_loopback() ||
+                matches!(server.ip(), std::net::IpAddr::V4(ip) if ip.is_private())) {
+                return Err("closed pilot requires a private IPv4 or loopback pool and a port".into());
+            }
+            let fallback = upow_wallet::decode_owner_address(
+                AddressNetwork::active(), &require_flag(sub, "--pool-fallback")?
+            ).map_err(|_| "invalid operator fallback address")?;
             let payout_addr = require_flag(sub, "--payout-address")?;
             let payout_owner =
                 upow_wallet::decode_owner_address(AddressNetwork::active(), &payout_addr)
@@ -1779,7 +1786,7 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
                 );
                 let profile = upow_node::stratum::WorkerProfile::parse(
                     &get_flag(sub, "--worker-profile").unwrap_or_else(|| "standard".into()))?;
-                let stats = upow_node::stratum::run_observed_miner(
+                let stats = upow_node::stratum::run_reviewed_miner(
                     server,
                     payout_owner,
                     worker,
@@ -1789,6 +1796,7 @@ pub fn run_miner_cmd(args: &[String]) -> Result<(), String> {
                     policy,
                     Arc::new(std::sync::Mutex::new(Default::default())),
                     profile,
+                    upow_node::stratum::PoolConsent::Expected(fallback),
                 )
                 .await?;
                 println!(
